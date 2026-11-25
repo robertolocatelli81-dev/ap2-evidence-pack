@@ -5,8 +5,8 @@
 with alg and pub, FIPS 204 ML-DSA pure with the empty context), beside ES256, in `build` and in both verifiers. The
 RFC's own ML-DSA-65 example (Appendix A.1) verifies in both.
 
-Up to 1.11.0 an issuer header naming ML-DSA-65 was `issuer_alg_not_es256` (SPEC §6 step 2, 1.10.0). Positive control:
-the tests that state the new behaviour fail on v1.11.0."""
+Up to 1.11.1 an issuer header naming ML-DSA-65 was `issuer_alg_not_es256` (SPEC §6 step 2, 1.10.0). Positive control:
+the tests that state the new behaviour fail on v1.11.1."""
 import base64
 import copy
 import json
@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
@@ -27,7 +28,7 @@ from test_ap2_chains import _js_many, _rehash  # noqa: E402
 
 try:
     from cryptography.hazmat.primitives.asymmetric import mldsa
-except ImportError:   # cryptography < 50: no ML-DSA here
+except ImportError:   # cryptography without the mldsa module: no ML-DSA here
     mldsa = None
 _VEC = os.path.join(_HERE, "spec", "vectors", "rfc9964", "a1_mldsa65.json")
 _JS = pathlib.Path(_HERE, "verifiers", "js", "ap2-verify.mjs").as_uri()
@@ -37,7 +38,7 @@ def _b64d(s):
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 
 
-@unittest.skipUnless(mldsa is not None, "cryptography >= 50 (FIPS 204 ML-DSA) required")
+@unittest.skipUnless(mldsa is not None, "cryptography >= 48 (FIPS 204 ML-DSA) required")
 class IssuerMlDsa(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp(prefix="ap2-mldsa-"); self.addCleanup(shutil.rmtree, self.d, ignore_errors=True)
@@ -113,6 +114,22 @@ class IssuerMlDsa(unittest.TestCase):
         with self.assertRaisesRegex(ap2.Ap2EvidenceError, "unsupported"):
             ap2.build_evidence([{"name": "a", "sd_jwt": t44}], os.path.join(self.d, "r.json"), keys={"a": self.jwk})
 
+    def test_another_alg_is_named_whatever_the_key(self):
+        esk, ejwk = _make_signer()
+        si, algs = b"e30.e30", ["RS256", "none", "ES384", "ML-DSA-87", "ml-dsa-65", "", None, 5]
+        for alg in algs:
+            for k in (self.jwk, ejwk):
+                with self.assertRaisesRegex(ap2.Ap2EvidenceError, "^issuer_alg_not_es256:"):
+                    ap2.verify_issuer(alg, si, self.sk.sign(si), k)
+        js = self._node("const out = []; for (const a of " + json.dumps(algs) + ") for (const k of " + json.dumps([self.jwk, ejwk]) +
+                        ") { try { out.push(verifyIssuer(a, Buffer.from('e30.e30'), Buffer.alloc(3309), k)); } catch (e) { out.push(String(e.message).split(':')[0]); } }"
+                        " process.stdout.write(JSON.stringify(out));")
+        self.assertEqual(js, ["issuer_alg_not_es256"] * 16)
+        with self.assertRaisesRegex(ap2.Ap2EvidenceError, "^issuer_key_alg_mismatch:"):
+            ap2.verify_issuer("ES256", si, b"\0" * 64, self.jwk)
+        self.assertEqual(self._node("try { verifyIssuer('ES256', Buffer.from('e30.e30'), Buffer.alloc(64), " + json.dumps(self.jwk) +
+                                    "); } catch (e) { process.stdout.write(JSON.stringify(String(e.message).split(':')[0])); }"), "issuer_key_alg_mismatch")
+
     def test_tampered_packs_in_both(self):
         t = self.tok({"alg": "ML-DSA-65", "jwk": self.jwk}, {"iss": "u"})
         out = os.path.join(self.d, "b.json")
@@ -167,6 +184,16 @@ class IssuerMlDsa(unittest.TestCase):
             ap2._sigsuite.MLDSA_AVAILABLE = saved
         self.assertFalse(r["valid"])
         self.assertIn("issuer_mldsa_backend_absent", r["artifacts"][0]["error"])
+        from cryptography.exceptions import UnsupportedAlgorithm   # the module without an OpenSSL that has ML-DSA
+
+        class NoBackend:
+            @staticmethod
+            def from_public_bytes(b):
+                raise UnsupportedAlgorithm("ML-DSA-65 is not supported by this version of OpenSSL")
+        with mock.patch.object(mldsa, "MLDSA65PublicKey", NoBackend):
+            self.assertIn("issuer_mldsa_backend_absent", ap2.verify_evidence(out)["artifacts"][0]["error"])
+            with self.assertRaisesRegex(ap2.Ap2EvidenceError, "issuer_mldsa_backend_absent"):
+                ap2.build_evidence([{"name": "a", "sd_jwt": t}], os.path.join(self.d, "nb2.json"))
 
     def test_generative_signatures_and_keys(self):
         """Random single-byte changes of the signing input, the signature and pub, random lengths, and key members of

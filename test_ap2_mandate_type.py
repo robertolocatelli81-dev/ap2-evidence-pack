@@ -6,8 +6,8 @@
 
 AP2 at e1ea56d: "Implementations MUST match the exact vct string, including the version suffix" (specification.md,
 "Mandate Versioning"); the SDK validates the vct against the payload type its caller chooses (the generated models'
-`Literal`). Up to 1.11.0 this package did not check it (README, 2026-11-24: "What this package does NOT yet do is validate
-the vct against the mandate type"). Positive control: the tests that state the new behaviour fail on v1.11.0 (aedfee6),
+`Literal`). Up to 1.11.1 this package did not check it (README, 2026-11-24: "What this package does NOT yet do is validate
+the vct against the mandate type"). Positive control: the tests that state the new behaviour fail on v1.11.1 (b00df7e),
 measured with this file run against that commit's ap2_evidence.py (the build has no `mandate_types`)."""
 import copy
 import json
@@ -24,7 +24,7 @@ import ap2_evidence as ap2  # noqa: E402
 from test_ap2_evidence import _b64u, _disclosure, _make_signer, _sign_jwt  # noqa: E402
 from test_ap2_chains import _js_many, _rehash  # noqa: E402
 
-# written out, not read from the module: the positive control runs this file against v1.11.0, which has no such constant
+# written out, not read from the module: the positive control runs this file against v1.11.1, which has no such constant
 TYPES = ("mandate.checkout.1", "mandate.checkout.open.1", "mandate.payment.1", "mandate.payment.open.1")
 
 
@@ -103,6 +103,12 @@ class MandateType(unittest.TestCase):
         js = _js_many(self, [(n, p, []) for n, p in entries])
         return py, js
 
+    def test_the_library_call_is_closed_too(self):
+        for bad in ("mandate.payment.2", None, 1, [], ["mandate.payment.1"], "x" * 100):
+            with self.assertRaisesRegex(ap2.Ap2EvidenceError, "^mandate_type_unknown: .{1,40} is not an AP2 mandate type"):
+                ap2.check_mandate_type(bad, dict(CLOSED_PAY, vct=bad))
+        ap2.check_mandate_type("mandate.payment.1", CLOSED_PAY)   # control
+
     def test_declared_types_verify_and_are_reported_by_both(self):
         res, out = self._build({"pay.0": "mandate.payment.open.1", "pay.1": "mandate.payment.1"})
         self.assertEqual(res["mandate_types"], {"pay.0": "mandate.payment.open.1", "pay.1": "mandate.payment.1"})
@@ -155,6 +161,28 @@ class MandateType(unittest.TestCase):
         ap2.build_evidence([{"name": "m", "sd_jwt": plain}], out, keys={"m": jwk}, mandate_types={"m": "mandate.payment.1"})
         self.assertTrue(ap2.verify_evidence(out)["valid"])
 
+    def test_forms_without_a_mandate_content_in_both(self):
+        sk, jwk = _make_signer()
+        entries = []
+        for i, dp in enumerate((None, 1, "x", [], [1], [[]], [None], [{}, {}], {"vct": "mandate.payment.1"}, [{"vct": "mandate.payment.1"}], [{"x": 1}])):
+            out = os.path.join(self.d, f"fm{i}.json")
+            ap2.build_evidence([{"name": "m", "sd_jwt": _sign_jwt(sk, {"alg": "ES256"}, {"vct": "mandate.payment.1", "delegate_payload": dp}) + "~"}], out, keys={"m": jwk})
+            with open(out, encoding="utf-8") as f:
+                e = json.load(f)
+            e["artifacts"][0]["mandate_type"] = "mandate.payment.1"
+            with open(out, "w", encoding="utf-8") as f:
+                json.dump(_rehash(e), f)
+            entries.append((str(i), out))
+        py, js = self._both(entries)
+        for n, _ in entries:
+            for r in (py[n], js[n]):
+                if n == "10":
+                    self.assertRegex(r["artifacts"][0].get("error", ""), "^(Ap2EvidenceError: )?vct_missing:")
+                elif n == "9":   # the control: exactly one object
+                    self.assertTrue(r["valid"], r["artifacts"])
+                else:
+                    self.assertRegex(r["artifacts"][0].get("error", ""), "^(Ap2EvidenceError: )?vct_form_unsupported:")
+
     def test_chain_rule(self):
         root, _, chain = self.m.chain([OPEN_PAY, dict(OPEN_PAY), CLOSED_PAY])   # open -> open -> closed, one family
         _, out = self._build({"pay.0": "mandate.payment.open.1", "pay.1": "mandate.payment.open.1", "pay.2": "mandate.payment.1"},
@@ -176,14 +204,14 @@ class MandateType(unittest.TestCase):
         with open(k, "w", encoding="utf-8") as f:
             json.dump(_pub(self.root), f)
         cli = [sys.executable, "-B", os.path.join(_HERE, "ap2_evidence.py"), "build", os.path.join(self.d, "o.json"), "pay=" + p, "--key", "pay=" + k]
-        ok = subprocess.run(cli + ["--mandate-type", "pay.1=mandate.payment.1"], capture_output=True, text=True, encoding="utf-8")
+        ok = subprocess.run(cli + ["--mandate-type", "pay.1=mandate.payment.1"], capture_output=True, text=True, encoding="utf-8", timeout=120)
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
-        bad = subprocess.run(cli + ["--mandate-type", "pay.1=mandate.payment.open.1"], capture_output=True, text=True, encoding="utf-8")
+        bad = subprocess.run(cli + ["--mandate-type", "pay.1=mandate.payment.open.1"], capture_output=True, text=True, encoding="utf-8", timeout=120)
         self.assertEqual(bad.returncode, 1)
         self.assertIn("vct_mismatch", bad.stdout + bad.stderr)
         for argv in (["--mandate-type", "pay.1"], ["--mandate-type", "=x"], ["--mandate-type"], ["--mandate-type", ""],
                      ["--mandate-type", "pay.1=mandate.payment.1", "--mandate-type", "pay.1=mandate.payment.1"]):
-            r = subprocess.run(cli + argv, capture_output=True, text=True, encoding="utf-8")
+            r = subprocess.run(cli + argv, capture_output=True, text=True, encoding="utf-8", timeout=120)
             self.assertEqual(r.returncode, 2, (argv, r.stdout, r.stderr))
 
     def test_tampered_member_is_that_artifacts_error_in_both(self):

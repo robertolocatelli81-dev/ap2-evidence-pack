@@ -83,10 +83,10 @@ def ours(k):
     """This package's verdict on the case: the closed payment last of the pack, after the prior ones (SPEC §14.3, §14.4)."""
     res = []
     o = {x: v for x, v in k["open"].items() if x != "cnf"}
-    ap2._eval_payment(o, k["closed"], [], res)
+    ap2._eval_payment(o, k["closed"], [], res, set())
     pays = [{"name": f"prior{i}", "index": i, "iat": p["iat"], "amount": {"currency": k["closed"]["payment_amount"]["currency"], "amount": p["amount"]},
-             "issuer_jwt_hash": f"h{i}", "same_payment": []} for i, p in enumerate(k["prior"])]
-    pays.append({"name": "this", "index": len(pays), "iat": k["now"], "amount": k["closed"]["payment_amount"], "issuer_jwt_hash": "h", "same_payment": []})
+             "issuer_jwt_hash": f"h{i}", "same_payment": [], "hidden": False} for i, p in enumerate(k["prior"])]
+    pays.append({"name": "this", "index": len(pays), "iat": k["now"], "amount": k["closed"]["payment_amount"], "issuer_jwt_hash": "h", "same_payment": [], "hidden": False})
     res += ap2._aggregate(["o"], "oh", o, pays)["per"]["this"]
     st = ap2._state_of(res)
     return ("ok" if st == "verified" else "fail" if st == "contradicted" else "undetermined"), [x["reason"] for x in res if x["state"] != "verified"]

@@ -45,7 +45,7 @@ vendor-free, years later. It does NOT prove the issuer authorised the key (that 
 provenance class's job to DECLARE), does NOT confer eIDAS art. 45j qualified-archive legal
 presumption (a QTSP service does), and validates x5c chains only when the relying party supplies a trust anchor
 (`--trust-anchor`, SPEC §6.7): nothing about a chain is sealed in the file itself.
-ES256 only, by design; other algs are rejected loudly, never half-verified.
+ES256, and since 1.12.0 ML-DSA-65 (SPEC §2.4); other algs are rejected, never half-verified.
 
 Usage:
   python3 ap2_evidence.py build out.json checkout=checkout.sdjwt payment=payment.sdjwt \
@@ -176,7 +176,8 @@ def _integral_literal(text: str) -> Optional[int]:
     ex_digits = ex.lstrip("+-").lstrip("0")
     if len(ex_digits) > 9:                           # an exponent of ten digits or more: far outside the range, either way
         return None
-    shift = int(ex) - len(fp)                        # value = int(digits) * 10**shift
+    shift = int(ex_digits or "0") * (-1 if ex[0] == "-" else 1) - len(fp)   # value = int(digits) * 10**shift; 1.12.0: without
+    # the exponent's leading zeros, which int() refuses past 4300 digits on some Pythons (1e00…01 was "not JSON" there, 10 in JS)
     if shift < 0:
         if len(digits) <= -shift or digits[shift:].strip("0"):
             return None                              # a non-zero digit below the units: not an integer
@@ -209,10 +210,19 @@ def _token_number(text: str):
 
 
 def _bounded_int(text: str) -> int:
-    v = int(text)
-    if abs(v) > _SAFE_INT:
+    # 1.12.0: the length first (-9007199254740991 has 17 characters): int() of a long literal is refused past 4300 digits by
+    # some Pythons, with another reason, and takes quadratic time on those that do not (3.9.13, 3.10.6: 3 million digits, 5 s)
+    if len(text) > 17 or abs(int(text)) > _SAFE_INT:
         raise Ap2EvidenceError("integer outside the portable range +/-(2^53-1)")
-    return v
+    return int(text)
+
+
+def _int_4300(text: str) -> int:
+    """1.12.0: the bound of Python's int() (4300 digits) on every Python, for the JSON whose integers §3.1 does not bound:
+    a --key / --status-key file, a fetched JWKS."""
+    if len(text.lstrip("-")) > 4300:
+        raise ValueError("an integer of more than 4300 digits")
+    return int(text)
 
 
 def _no_constant(name: str):
@@ -280,6 +290,19 @@ def loads_strict(text: str, token: bool = False):
 _OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0) | getattr(os, "O_CLOEXEC", 0)
 
 
+def _read_bounded(f, limit: int) -> bytes:
+    """At most `limit` + 1 bytes of the open file `f`, with a buffer of its size, not of the bound: f.read(limit + 1) reserves
+    64 MiB to read a file of 7 bytes (1.12.0)."""
+    parts, n, want = [], 0, os.fstat(f.fileno()).st_size + 1   # one more than the size: the end, or a file that grew
+    while n <= limit:
+        b = f.read(min(want, limit + 1 - n))
+        if not b:
+            break
+        parts.append(b)
+        n, want = n + len(b), 1 << 20
+    return b"".join(parts)
+
+
 def read_evidence_file(path: str):
     """Read + decode + parse the evidence file under the profile. UTF-8 strict (a raw byte is a refusal, never U+FFFD),
     a size bound before reading, an unreadable path is a refusal — all Ap2EvidenceError, never a traceback.
@@ -301,7 +324,7 @@ def read_evidence_file(path: str):
             if st.st_size > MAX_EVIDENCE_BYTES:
                 raise Ap2EvidenceError(f"evidence file exceeds {MAX_EVIDENCE_BYTES} bytes")
             with os.fdopen(os.dup(fd), "rb") as f:
-                raw = f.read(MAX_EVIDENCE_BYTES + 1)
+                raw = _read_bounded(f, MAX_EVIDENCE_BYTES)
         finally:
             os.close(fd)
         if len(raw) > MAX_EVIDENCE_BYTES:   # a file that grows while it is read is refused, never buffered past the bound
@@ -590,6 +613,7 @@ def resolve_disclosures(payload: Dict, disclosures: List[str], census: Optional[
         by_digest[dig] = (d, arr)
     used = set()
     reserved: List[str] = []   # a plain "..." key met outside an array placeholder (RFC 9901 §4.1 item 7), reported
+    hidden: List = []   # 1.12.0 (SPEC §14.1): the resolved containers (by identity) that hold a digest with no disclosure
     encountered: List[str] = []   # 1.7.0: every digest value met, matched or decoy (RFC 9901 §7.1 step 4 says "encountered")
     seen = set()
 
@@ -635,6 +659,8 @@ def resolve_disclosures(payload: Dict, disclosures: List[str], census: Optional[
                         raise Ap2EvidenceError(f"disclosed claim {arr[1]!r} collides")
                     out[arr[1]] = yield (arr[2], depth + 1)
                     used.add(dig)
+                else:
+                    hidden.append(out)
             return out
         if isinstance(node, list):
             out_l = []
@@ -650,7 +676,8 @@ def resolve_disclosures(payload: Dict, disclosures: List[str], census: Optional[
                             raise Ap2EvidenceError("array disclosure must be [salt,value]")
                         out_l.append((yield (arr[1], depth + 1)))
                         used.add(dig)
-                    # undisclosed array element: omitted (that is selective disclosure)
+                    else:   # undisclosed array element: omitted (that is selective disclosure)
+                        hidden.append(out_l)
                 else:
                     out_l.append((yield (item, depth + 1)))
             return out_l
@@ -677,6 +704,7 @@ def resolve_disclosures(payload: Dict, disclosures: List[str], census: Optional[
     if census is not None:
         census["encountered"] = encountered
         census["matched"] = used
+        census["hidden"] = hidden
         census["reserved_names_in_clear"] = {k: reserved.count(k) for k in sorted(set(reserved))}
     return resolved
 
@@ -1152,6 +1180,16 @@ def _key_fields(jwk) -> Tuple[str, ...]:
     return ("kty", "alg", "pub") if isinstance(jwk, dict) and jwk.get("kty") == "AKP" else ("kty", "crv", "x", "y")
 
 
+_JWK_PRIVATE = ("d", "p", "q", "dp", "dq", "qi", "oth", "k", "priv")   # RFC 7518 §6.2.2, §6.3.2, §6.4; RFC 9964 §3
+
+
+def _no_private_member(jwk: Dict, what: str) -> None:
+    """1.12.0 — a key the caller gives is sealed as given: one that carries a private member is refused before it is written."""
+    for m in _JWK_PRIVATE:
+        if m in jwk:
+            raise Ap2EvidenceError(f"issuer_key_private: {what} carries {m}, a private key member (RFC 7518 §6, RFC 9964 §3); give its public half")
+
+
 def akp_public_key(jwk) -> bytes:
     """1.12.0 — SPEC §2.4, RFC 9964 §3/§5: an ML-DSA-65 public key as a JWK — kty "AKP", alg "ML-DSA-65" (REQUIRED for
     AKP keys), pub the base64url of the 1952-byte FIPS 204 public key; "priv … MUST NOT be present in public keys"."""
@@ -1181,15 +1219,18 @@ def verify_issuer(alg: str, signing_input: bytes, signature: bytes, jwk: Dict) -
     if alg != "ML-DSA-65":
         raise Ap2EvidenceError(f"issuer_alg_not_es256: the signed header names {_jkey(alg)[:30]}, neither ES256 nor ML-DSA-65 (SPEC §2.4)")
     pub = akp_public_key(jwk)
+    absent = "issuer_mldsa_backend_absent: this verifier cannot check ML-DSA-65 (cryptography >= 48 on OpenSSL >= 3.5 needed): no verdict on this artifact"
     if not _sigsuite.MLDSA_AVAILABLE:
-        raise Ap2EvidenceError("issuer_mldsa_backend_absent: this verifier cannot check ML-DSA-65 (cryptography >= 50 needed): no verdict on this artifact")
-    from cryptography.exceptions import InvalidSignature
+        raise Ap2EvidenceError(absent)
+    from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
     from cryptography.hazmat.primitives.asymmetric import mldsa
     if len(signature) != 3309:
         return False
     try:
         mldsa.MLDSA65PublicKey.from_public_bytes(pub).verify(signature, signing_input)
         return True
+    except UnsupportedAlgorithm as e:   # the module is there and the OpenSSL under it has no ML-DSA
+        raise Ap2EvidenceError(absent) from e
     except (InvalidSignature, ValueError):
         return False
 
@@ -1639,7 +1680,7 @@ def _snapshot_key(parsed: Dict, supplied_jwk: Optional[Dict] = None,
             text = raw.decode()
             if _nesting_depth(text) > MAX_JSON_DEPTH:   # 1.11.0 (SPEC §3.1): counted before the parser, the same on every Python
                 raise Ap2EvidenceError(f"JWKS body is not JSON: json_too_deep: nesting exceeds {MAX_JSON_DEPTH}")
-            jwks = json.loads(text)
+            jwks = json.loads(text, parse_int=_int_4300)
         except Ap2EvidenceError:
             raise
         except Exception as e:  # noqa: BLE001
@@ -1819,10 +1860,12 @@ def receipt_references(artifacts: List[Dict]) -> List[Dict]:
     and AP2 PR #406; `sd_hash` = BASE64URL(SHA-256(`issuer-JWT~disclosure*~`)), "calculated in the same manner as the
     sd_hash would be" (docs/ap2/specification.md, Dispute, at e1ea56d). `artifacts`: [{name, compact, resolved_claims}]
     of artifacts that verified, in pack order."""
-    forms = []
+    by_issuer_jwt: Dict[str, List[str]] = {}
+    by_sd_hash: Dict[str, List[str]] = {}
     for a in artifacts:
         c = a["compact"]
-        forms.append((a["name"], _sha256_b64url(c.split("~", 1)[0].encode("ascii")), _sha256_b64url(c[:c.rindex("~") + 1].encode("ascii"))))
+        by_issuer_jwt.setdefault(_sha256_b64url(c.split("~", 1)[0].encode("ascii")), []).append(a["name"])
+        by_sd_hash.setdefault(_sha256_b64url(c[:c.rindex("~") + 1].encode("ascii")), []).append(a["name"])
     out = []
     for a in artifacts:
         rc = a["resolved_claims"]
@@ -1830,8 +1873,8 @@ def receipt_references(artifacts: List[Dict]) -> List[Dict]:
             continue
         v = rc["reference"]
         out.append({"in": a["name"], "reference": v,
-                    "issuer_jwt": [n for n, ij, _ in forms if ij == v and n != a["name"]],
-                    "sd_hash": [n for n, _, sh in forms if sh == v and n != a["name"]]})
+                    "issuer_jwt": [n for n in by_issuer_jwt.get(v, ()) if n != a["name"]],
+                    "sd_hash": [n for n in by_sd_hash.get(v, ()) if n != a["name"]]})
     return out
 
 
@@ -2898,6 +2941,7 @@ def _build_evidence(artifacts: List[Dict], out_path: str,
         except Ap2EvidenceError as ex:
             raise Ap2EvidenceError(f"artifact {e['name']!r}: {ex} (build refused)") from ex
         snapshots.append(dict(sorted(snap.items())))
+    refs = receipt_references(for_bindings)
     evidence = {
         "evidence_format": EVIDENCE_FORMAT, "subject": subject,
         "created_utc": created, "artifacts": entries,
@@ -2959,7 +3003,7 @@ def _build_evidence(artifacts: List[Dict], out_path: str,
             **({"mandate_types": dict(sorted(mandate_types.items()))} if mandate_types else {}),   # 1.12.0 (SPEC §2.2)
             **({"status_captured": [x["artifact"] for x in snapshots]} if snapshots else {}),   # 1.12.0 (SPEC §2.3)
             **({"status_not_captured": not_captured} if not_captured else {}),
-            **({"receipt_references": receipt_references(for_bindings)} if receipt_references(for_bindings) else {}),   # 1.12.0 (SPEC §4.1)
+            **({"receipt_references": refs} if refs else {}),   # 1.12.0 (SPEC §4.1)
             **({"key_material_not_used": not_used} if not_used else {}),   # 1.7.3 (SPEC §2 (d))
             **({"key_members_not_sealed": not_sealed} if not_sealed else {}),   # 1.11.2 (SPEC §2)
             **({"reserved_names_in_clear": in_clear} if in_clear else {})}   # SPEC §6 step 2: reported, not refused
@@ -3773,12 +3817,14 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
             _check_unknown(e, f"producer_signatures.signatures[{i}]", _sigsuite.ENTRY_KEYS)
         if "not_before" in ev:   # 1.8.0 — SPEC §12.2: closed at every level, IBANs checked, before any check runs
             parse_not_before(ev["not_before"])
+        snaps: Dict[str, Dict] = {}
+        name_set = set(names)
         for i, sn in enumerate(ev.get("status_snapshots", [])):   # 1.12.0 — SPEC §2.3: closed entries, one per artifact of the pack
             _check_closed(sn, f"status_snapshots[{i}]", _SNAP_KEYS)
             _check_closed(sn["key"], f"status_snapshots[{i}].key", _SNAP_KEY_KEYS)
-            if sn["artifact"] not in names:
+            if sn["artifact"] not in name_set:
                 raise Ap2EvidenceError(f"status_snapshots[{i}]: no artifact named {_jkey(sn['artifact'])} (SPEC §2.3)")
-            if sum(1 for x in ev["status_snapshots"] if x["artifact"] == sn["artifact"]) > 1:
+            if snaps.setdefault(sn["artifact"], sn) is not sn:
                 raise Ap2EvidenceError(f"status_snapshots[{i}]: a second snapshot of artifact {_jkey(sn['artifact'])} (SPEC §2.3)")
             if (sn["captured"] == "fetched") != ("fetched_utc" in sn):
                 raise Ap2EvidenceError(f"status_snapshots[{i}]: fetched_utc goes with captured fetched, and only with it (SPEC §2.3)")
@@ -3878,7 +3924,7 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
                 mt_checked = a["mandate_type"]
             status_rep = None   # 1.12.0 — SPEC §2.3: the status at the snapshot's time, or "not_captured"; no network here
             if sig_ok and claims_ok:
-                snap = next((x for x in ev.get("status_snapshots", []) if x["artifact"] == a["name"]), None)
+                snap = snaps.get(a["name"])
                 ref = status_reference(resolved)
                 if not isinstance(ref, tuple):
                     if snap is not None:
@@ -4094,6 +4140,14 @@ def status_reference(resolved):
     return sl["uri"], sl["idx"]
 
 
+MAX_EPOCH = 253402300799   # 9999-12-31T23:59:59Z, the last second of the four-digit years
+
+
+def _utc_of(t: int) -> datetime:
+    """A Unix time from 0 to MAX_EPOCH as a UTC datetime. Not fromtimestamp: on Windows it refuses a time after the year 3000."""
+    return datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=t)
+
+
 def _epoch_utc(s: str) -> int:
     """SPEC §2.3: the capture time, `created_utc` as a Unix time; a string that is no calendar time is the snapshot's error."""
     try:
@@ -4150,7 +4204,12 @@ def check_status_snapshot(snap: Dict, ref: Tuple[str, int], captured_at: int) ->
     hj = check_jose_header(header, "statuslist+jwt", ["ES256"])
     if not hj["ok"]:
         raise Ap2EvidenceError(f"status_token_header: {hj['why']} (typ statuslist+jwt, alg ES256; draft-21 §5.1)")
-    if not verify_es256(f"{parts[0]}.{parts[1]}".encode("ascii"), sig, snap["key"]["jwk"]):
+    _no_private_member(snap["key"]["jwk"], "the snapshot's key")
+    try:
+        sig_ok = verify_es256(f"{parts[0]}.{parts[1]}".encode("ascii"), sig, snap["key"]["jwk"])
+    except Ap2EvidenceError as e:
+        raise Ap2EvidenceError(f"status_key_malformed: not a P-256 key: {e} (SPEC §2.3)") from e
+    if not sig_ok:
         raise Ap2EvidenceError("status_token_signature_invalid: the Status List Token does not verify under the snapshot's key (draft-21 §5.1 rule 2)")
     if payload.get("sub") != uri:
         raise Ap2EvidenceError("status_token_sub_mismatch: sub is not the referenced token's uri (draft-21 §8.3 step 4.a)")
@@ -4166,8 +4225,8 @@ def check_status_snapshot(snap: Dict, ref: Tuple[str, int], captured_at: int) ->
         raise Ap2EvidenceError("status_token_claims: status_list needs bits (1, 2, 4 or 8) and lst (string) (draft-21 §4.2)")
     value = status_list_value(sl["lst"], sl["bits"], idx)
     state = STATUS_NAMES.get(value, "application_specific" if value == 3 or 0x0C <= value <= 0x0F else "reserved")
-    out = {"state": state, "value": value, "at": datetime.fromtimestamp(payload["iat"], timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-           if 0 <= payload["iat"] <= 253402300799 else None, "iat": payload["iat"], "exp": payload.get("exp"), "uri": uri, "idx": idx,
+    out = {"state": state, "value": value, "at": _utc_of(payload["iat"]).strftime("%Y-%m-%dT%H:%M:%SZ")
+           if 0 <= payload["iat"] <= MAX_EPOCH else None, "iat": payload["iat"], "exp": payload.get("exp"), "uri": uri, "idx": idx,
            "captured": snap["captured"], "key_source": snap["key"]["source"], "draft": STATUS_LIST_DRAFT}
     if "fetched_utc" in snap:
         out["fetched_utc"] = snap["fetched_utc"]
@@ -4753,21 +4812,30 @@ def merchant_matches(candidate, target) -> bool:
             and isinstance(cw, str) and bool(cw) and cw == target.get("website"))
 
 
+def _is_epoch(t) -> bool:
+    """SPEC §14.4: a time this profile orders and measures periods on — an integer from 0 to MAX_EPOCH (the years 1970-9999)."""
+    return _is_int(t) and 0 <= t <= MAX_EPOCH
+
+
 def _add_period(t: int, freq: str) -> Optional[int]:
-    """SPEC §14.4: the earliest time (Unix seconds, UTC) the next payment may carry after one at `t`; None for ON_DEMAND.
-    Months are calendar months, the day clamped to the last of a shorter month (31 January + 1 month = 28/29 February)."""
+    """SPEC §14.4: the earliest time (Unix seconds, UTC) the next payment may carry after one at `t` (_is_epoch); None for
+    ON_DEMAND. Months are calendar months, the day clamped to the last of a shorter month (31 January + 1 month = 28/29
+    February). A time after the year 9999 is MAX_EPOCH + 1: no later payment can carry it."""
     import calendar
     if freq == "ON_DEMAND":
         return None
-    d = datetime.fromtimestamp(t, timezone.utc)
     if freq in _PERIOD_DAYS:
         return t + 86400 * _PERIOD_DAYS[freq]
+    d = _utc_of(t)
     m = d.month - 1 + _PERIOD_MONTHS[freq]
     y, m = d.year + m // 12, m % 12 + 1
     if y > 9999:
-        return None
+        return MAX_EPOCH + 1
     nd = d.replace(year=y, month=m, day=min(d.day, calendar.monthrange(y, m)[1]))
-    return int(nd.timestamp())
+    return calendar.timegm(nd.timetuple())
+
+
+MAX_LINE_ITEM_NODES = 256   # SPEC §14.5: `items` entries plus distinct checkout item ids of one line-items graph
 
 
 def max_flow_line_items(requirements: List[Dict], line_items: List[Dict]) -> Tuple[int, int, int]:
@@ -4816,12 +4884,65 @@ def _is_amount(v) -> bool:
     return isinstance(v, dict) and isinstance(v.get("currency"), str) and _is_int(v.get("amount"))
 
 
-def _eval_payment(o: Dict, c: Dict, arts: List[Dict], res: List[Dict]) -> None:
+MANDATE_CLOCK_SKEW = 300   # SPEC §14.3: the AP2 SDK's default clock_skew_seconds at e1ea56d (sdjwt/chain.py)
+
+
+def _hides(content, hidden: set, sd_arrays: bool) -> bool:
+    """SPEC §14.1: a digest with no disclosure anywhere in this Mandate Content; `sd_arrays`: but for the elements of an
+    `allowed` or `acceptable_items` array, which AP2 evaluates as revealed."""
+    stack = [(content, None)]
+    while stack:
+        node, key = stack.pop()
+        if id(node) in hidden and not (sd_arrays and isinstance(node, list) and key in ("allowed", "acceptable_items")):
+            return True
+        if isinstance(node, dict):
+            stack += [(v, k) for k, v in node.items() if isinstance(v, (dict, list))]
+        elif isinstance(node, list):
+            stack += [(v, None) for v in node if isinstance(v, (dict, list))]
+    return False
+
+
+def _eval_pair(o: Dict, c: Dict, res: List[Dict]) -> None:
+    """SPEC §14.1 and §14.3, before any constraint, on the two artifacts: what either hides, and the closed hop's `iat`
+    against the `exp` and the `iat` of the open mandate (its payload and its Mandate Content, as the SDK's chain.py)."""
+    def r(check, at, state, reason=None):
+        res.append({"check": check, "at": at, "state": state, "reason": reason})
+    for side, x in (("open", o), ("closed", c)):
+        if x["hides"]:
+            r("disclosure", side, "not_evaluated", "undisclosed_digests")
+    for where, p in [("payload", o["resolved"])] + ([] if o["form"] == "payload" else [("content", o["content"])]):
+        for k in ("exp", "iat"):
+            if k not in p:
+                continue
+            at, v = f"{where}.{k}", p[k]
+            if not _is_int(v):
+                r("mandate_time", at, "not_evaluated", "open_time_malformed")
+            elif not _is_int(c["iat"]):
+                r("mandate_time", at, "not_evaluated", "closed_iat_unknown")
+            elif k == "exp" and c["iat"] > v + MANDATE_CLOCK_SKEW:
+                r("mandate_time", at, "contradicted", "open_mandate_expired")
+            elif k == "iat" and v > c["iat"] + MANDATE_CLOCK_SKEW:
+                r("mandate_time", at, "contradicted", "before_open_mandate")
+            else:
+                r("mandate_time", at, "verified")
+
+
+def _eval_payment(o: Dict, c: Dict, arts: List[Dict], res: List[Dict], hidden: set) -> None:
     """SPEC §14.3: the constraints of the open payment mandate content `o` and its preset properties against the closed
     content `c`, one result per check into `res` ({"check", "at", "state", "reason"}). Budget and recurrence are counted
     across payments in `_aggregate`; here only their shape and the rule that recurrence needs a budget."""
     def r(check, at, state, reason=None):
+        if reason == "closed_missing" and id(c) in hidden:   # it may be under a digest of C with no disclosure
+            state, reason = "not_evaluated", "undisclosed_digests"
         res.append({"check": check, "at": at, "state": state, "reason": reason})
+
+    def in_allowed(t, at, x, ok):
+        if not ok and id(x["allowed"]) in hidden:   # an element not revealed may be the one
+            r(t, at, "not_evaluated", "allowed_undisclosed")
+        else:
+            r(t, at, *(("verified",) if ok else ("contradicted", "not_allowed")))
+    if _is_amount(c.get("payment_amount")) and c["payment_amount"]["amount"] < 0:
+        r("payment_amount", "closed", "not_evaluated", "amount_negative")
     for k in sorted(o):
         if k in _PRESET:
             if k not in c:
@@ -4862,7 +4983,7 @@ def _eval_payment(o: Dict, c: Dict, arts: List[Dict], res: List[Dict]) -> None:
         if t == "payment.amount_range":
             a = c.get("payment_amount")
             if not _is_amount(a):
-                r(t, at, "contradicted", "closed_missing" if a is None else "closed_malformed")
+                r(t, at, "contradicted", "closed_malformed" if "payment_amount" in c else "closed_missing")
             elif a["currency"] != x["currency"]:
                 r(t, at, "contradicted", "currency_mismatch")
             elif "min" in x and a["amount"] < x["min"]:
@@ -4875,26 +4996,25 @@ def _eval_payment(o: Dict, c: Dict, arts: List[Dict], res: List[Dict]) -> None:
             if "payee" not in c:
                 r(t, at, "contradicted", "closed_missing")
             else:
-                r(t, at, *(("verified",) if any(merchant_matches(m, c["payee"]) for m in x["allowed"]) else ("contradicted", "not_allowed")))
+                in_allowed(t, at, x, any(merchant_matches(m, c["payee"]) for m in x["allowed"]))
         elif t == "payment.allowed_payment_instruments":
             pi = c.get("payment_instrument")
             if not isinstance(pi, dict):
-                r(t, at, "contradicted", "closed_missing")
+                r(t, at, "contradicted", "closed_malformed" if "payment_instrument" in c else "closed_missing")
             else:
-                ok = isinstance(pi.get("id"), str) and any(m.get("id") == pi["id"] for m in x["allowed"])
-                r(t, at, *(("verified",) if ok else ("contradicted", "not_allowed")))
+                in_allowed(t, at, x, isinstance(pi.get("id"), str) and any(m.get("id") == pi["id"] for m in x["allowed"]))
         elif t == "payment.allowed_pisps":
             p = c.get("pisp")
             if not isinstance(p, dict):
-                r(t, at, "contradicted", "closed_missing")
-            else:
-                ok = any(all(m.get(f) == p.get(f) for f in ("domain_name", "legal_name", "brand_name")) for m in x["allowed"])
-                r(t, at, *(("verified",) if ok else ("contradicted", "not_allowed")))
+                r(t, at, "contradicted", "closed_malformed" if "pisp" in c else "closed_missing")
+            else:   # pisp.json at e1ea56d requires the three strings
+                in_allowed(t, at, x, any(all(isinstance(p.get(f), str) and m.get(f) == p[f]
+                                             for f in ("domain_name", "legal_name", "brand_name")) for m in x["allowed"]))
         elif t == "payment.execution_date":
-            ed = c.get("execution_date")
-            if ed is None:
+            if "execution_date" not in c:
                 r(t, at, "not_evaluated", "execution_date_absent")
                 continue
+            ed = c["execution_date"]
             if not isinstance(ed, str):
                 r(t, at, "contradicted", "closed_malformed"); continue
             fe, verdict = _date_form(ed), "verified"
@@ -4915,14 +5035,16 @@ def _eval_payment(o: Dict, c: Dict, arts: List[Dict], res: List[Dict]) -> None:
                        else ("not_evaluated", "checkout_not_in_pack")))
 
 
-def _eval_checkout(o: Dict, c: Dict, res: List[Dict]) -> None:
+def _eval_checkout(o: Dict, c: Dict, res: List[Dict], hidden: set) -> None:
     """SPEC §14.5: the open checkout mandate content `o` against the checkout of the closed one (`checkout_jwt`, its
     payload read without the merchant's signature, which this format does not verify — reported)."""
     def r(check, at, state, reason=None):
         res.append({"check": check, "at": at, "state": state, "reason": reason})
     cj = c.get("checkout_jwt")
     co = None
-    if not isinstance(cj, str) or not cj.isascii() or len(cj.split(".")) != 3:
+    if "checkout_jwt" not in c and id(c) in hidden:
+        r("checkout_jwt", "checkout_jwt", "not_evaluated", "undisclosed_digests")
+    elif not isinstance(cj, str) or not cj.isascii() or len(cj.split(".")) != 3:
         r("checkout_jwt", "checkout_jwt", "contradicted", "checkout_jwt_malformed")
     else:
         try:
@@ -4933,7 +5055,9 @@ def _eval_checkout(o: Dict, c: Dict, res: List[Dict]) -> None:
             r("checkout_jwt", "checkout_jwt", "contradicted", "checkout_jwt_malformed"); co = None
         else:
             r("checkout_jwt", "checkout_jwt", "verified", "merchant_signature_not_verified")
-        if c.get("checkout_hash") != _sha256_b64url(cj.encode("ascii")):
+        if "checkout_hash" not in c and id(c) in hidden:
+            r("checkout_hash", "checkout_hash", "not_evaluated", "undisclosed_digests")
+        elif c.get("checkout_hash") != _sha256_b64url(cj.encode("ascii")):
             r("checkout_hash", "checkout_hash", "contradicted", "checkout_hash_mismatch")
     cons = o.get("constraints")
     if not isinstance(cons, list):
@@ -4966,8 +5090,15 @@ def _eval_checkout(o: Dict, c: Dict, res: List[Dict]) -> None:
             if not (isinstance(li, list) and all(isinstance(e, dict) and isinstance(e.get("item"), dict) and isinstance(e["item"].get("id"), str)
                                                  and _is_int(e.get("quantity")) and e["quantity"] >= 1 for e in li)):
                 r(t, at, "contradicted", "closed_malformed"); continue
+            if len(x["items"]) + len({e["item"]["id"] for e in li}) > MAX_LINE_ITEM_NODES:
+                r(t, at, "not_evaluated", "line_items_too_many"); continue
             flow, need, have = max_flow_line_items(x["items"], li)
             r(t, at, *(("verified",) if flow == need == have else ("contradicted", "line_items_unmatched")))
+
+
+def _counted(a) -> bool:
+    """SPEC §14.4: an amount the budget sums; a negative one never lowers the sum of the others."""
+    return _is_amount(a) and a["amount"] >= 0
 
 
 def _aggregate(open_names: List[str], open_hash: str, o: Dict, payments: List[Dict]) -> Dict:
@@ -4976,11 +5107,11 @@ def _aggregate(open_names: List[str], open_hash: str, o: Dict, payments: List[Di
     cons = [x for x in (o.get("constraints") if isinstance(o.get("constraints"), list) else []) if isinstance(x, dict)]
     per: Dict[str, List[Dict]] = {p["name"]: [] for p in payments}
     iats = [p["iat"] for p in payments]
-    ordered = all(_is_int(t) for t in iats)
+    ordered = all(_is_epoch(t) for t in iats)
     seq = sorted(payments, key=lambda p: (p["iat"], p["index"])) if ordered else list(payments)
     entry = {"open": open_names, "open_issuer_jwt_hash": open_hash,
              "payments": [{"closed": p["name"], "amount": p["amount"], "iat": p["iat"], "issuer_jwt_hash": p["issuer_jwt_hash"],
-                           "same_payment": p["same_payment"]} for p in seq],
+                           "same_payment": list(p["same_payment"])} for p in seq],
              "order": "iat" if ordered else "unknown", "budget": [], "recurrence": []}
     for i, x in enumerate(cons):
         at = f"constraints[{i}]"
@@ -4989,20 +5120,23 @@ def _aggregate(open_names: List[str], open_hash: str, o: Dict, payments: List[Di
             continue
         if t == "payment.budget":
             exp = MINOR_UNITS.get(x["currency"])
-            info = {"currency": x["currency"], "max": x["max"], "max_minor": None if exp is None else x["max"] * 10 ** exp,
+            big = exp is not None and abs(x["max"]) * 10 ** exp > _SAFE_INT   # one integer range in every verifier (SPEC §3.1)
+            info = {"currency": x["currency"], "max": x["max"], "max_minor": None if exp is None or big else x["max"] * 10 ** exp,
                     "spent_minor": None, "at": at}
             entry["budget"].append(info)
-            if exp is None or info["max_minor"] > _SAFE_INT or sum(p["amount"]["amount"] for p in seq if _is_amount(p["amount"])) > _SAFE_INT:
-                why = "currency_exponent_unknown" if exp is None else "amount_out_of_range"   # one integer range in every verifier (SPEC §3.1)
+            if info["max_minor"] is None or sum(p["amount"]["amount"] for p in seq if _counted(p["amount"])) > _SAFE_INT:
+                why = "currency_exponent_unknown" if exp is None else "amount_out_of_range"
                 for p in seq:
                     per[p["name"]].append({"check": t, "at": at, "state": "not_evaluated", "reason": why})
                 continue
             total = 0
             for p in seq:
                 a = p["amount"]
-                if not _is_amount(a) or a["currency"] != x["currency"]:
-                    per[p["name"]].append({"check": t, "at": at, "state": "contradicted",
-                                           "reason": "currency_mismatch" if _is_amount(a) else "closed_malformed"})
+                why = "undisclosed_digests" if a is None and p["hidden"] else "closed_malformed" if not _is_amount(a) \
+                    else "currency_mismatch" if a["currency"] != x["currency"] else "amount_negative" if not _counted(a) else None
+                if why is not None:
+                    per[p["name"]].append({"check": t, "at": at, "reason": why,
+                                           "state": "not_evaluated" if why in ("undisclosed_digests", "amount_negative") else "contradicted"})
                     continue
                 total += a["amount"]
                 if not ordered:
@@ -5013,7 +5147,7 @@ def _aggregate(open_names: List[str], open_hash: str, o: Dict, payments: List[Di
             info["spent_minor"] = total
             if not ordered:
                 for p in seq:
-                    if not any(e["check"] == t for e in per[p["name"]]):
+                    if not any(e["check"] == t and e["at"] == at for e in per[p["name"]]):
                         ok = total <= info["max_minor"]
                         per[p["name"]].append({"check": t, "at": at, "state": "verified" if ok else "not_evaluated",
                                                "reason": None if ok else "order_unknown"})
@@ -5099,16 +5233,20 @@ def _evaluate_payments(ev: Dict, out: Dict) -> None:
     arts, by_name = [], {}
     for i, a in enumerate(ev["artifacts"]):   # a valid pack: every artifact parses and verified
         parsed = parse_sd_jwt(a["sd_jwt_compact"])
-        resolved = resolve_disclosures(parsed["payload"], parsed["disclosures"])
+        census: Dict = {}
+        resolved = resolve_disclosures(parsed["payload"], parsed["disclosures"], census=census)
+        hidden = {id(h) for h in census["hidden"]}   # the resolved value below keeps them alive
         form, content = _mandate_form(resolved)
         c = parsed["compact"]
         x = {"name": a["name"], "index": i, "resolved": resolved, "content": content, "form": form,
              "vct": content.get("vct") if isinstance(content, dict) else None,
              "from": a["key"].get("chain_from"), "issuer_jwt_hash": issuer_jwt_hash(c),
              "sd_hash_form": _sha256_b64url(c[:c.rindex("~") + 1].encode("ascii")),
-             "iat": resolved.get("iat") if isinstance(resolved, dict) else None}
+             "iat": resolved.get("iat"), "hidden": hidden, "keep": census["hidden"],
+             "hides": isinstance(content, dict) and _hides(content, hidden, content.get("vct") in ("mandate.payment.open.1", "mandate.checkout.open.1"))}
         arts.append(x); by_name[x["name"]] = x
-    under: Dict[str, List[Dict]] = {}
+    under: Dict[str, Dict] = {}
+    evals = []   # (entry, group or None, closed issuer JWT hash)
     for x in arts:
         if x["vct"] not in ("mandate.payment.1", "mandate.checkout.1"):
             continue
@@ -5120,36 +5258,43 @@ def _evaluate_payments(ev: Dict, out: Dict) -> None:
                 opens.append(by_name[up])
             up = by_name[up]["from"]
         if not opens:
-            out["evaluations"].append({"closed": x["name"], "open": None, "kind": fam, "state": "not_evaluated",
-                                       "results": [{"check": "open_mandate", "at": "closed", "state": "not_evaluated",
-                                                    "reason": "open_mandate_not_in_pack"}]})
+            evals.append(({"closed": x["name"], "open": None, "kind": fam, "state": None,
+                           "results": [{"check": "open_mandate", "at": "closed", "state": "not_evaluated",
+                                        "reason": "open_mandate_not_in_pack"}]}, None, None))
             continue
         for o in opens:
             res: List[Dict] = []
+            grp = None
+            _eval_pair(o, x, res)
             if fam == "payment":
-                _eval_payment(o["content"], x["content"], arts, res)
+                _eval_payment(o["content"], x["content"], arts, res, o["hidden"] | x["hidden"])
                 # one open mandate = one issuer JWT, whatever chain of the pack carries it (each payment is its own chain)
-                grp = under.setdefault(o["issuer_jwt_hash"], {"opens": [], "content": o["content"], "pays": {}})
-                if o["name"] not in grp["opens"]:
-                    grp["opens"].append(o["name"])
+                grp = under.setdefault(o["issuer_jwt_hash"], {"opens": {}, "pays": {}})
+                grp["opens"][o["name"]] = o
                 pay = grp["pays"].setdefault(x["issuer_jwt_hash"], {"name": x["name"], "index": x["index"], "iat": x["iat"],
-                                                                     "amount": x["content"].get("payment_amount"),
-                                                                     "issuer_jwt_hash": x["issuer_jwt_hash"], "same_payment": []})
+                                                                     "amount": None, "hidden": True,
+                                                                     "issuer_jwt_hash": x["issuer_jwt_hash"], "same_payment": {}})
                 if pay["name"] != x["name"]:   # the same closed mandate twice in the pack: one payment, counted once
-                    pay["same_payment"].append(x["name"])
+                    pay["same_payment"][x["name"]] = True
+                if pay["hidden"] and "payment_amount" in x["content"]:   # the amount of the first presentation that reveals it
+                    pay["amount"], pay["hidden"] = x["content"]["payment_amount"], False
+                elif id(x["content"]) not in x["hidden"]:   # nothing hidden there: the closed mandate has no payment_amount
+                    pay["hidden"] = False
             else:
-                _eval_checkout(o["content"], x["content"], res)
-            out["evaluations"].append({"closed": x["name"], "open": o["name"], "kind": fam, "state": None, "results": res})
+                _eval_checkout(o["content"], x["content"], res, o["hidden"] | x["hidden"])
+            evals.append(({"closed": x["name"], "open": o["name"], "kind": fam, "state": None, "results": res}, grp, x["issuer_jwt_hash"]))
     for oh, grp in under.items():
         pays = list(grp["pays"].values())
-        ag = _aggregate(grp["opens"], oh, grp["content"], pays)
+        # its budget and recurrence are read where the open mandate hides least (SPEC §14.4): the first presentation that hides nothing
+        content = next((o["content"] for o in grp["opens"].values() if not o["hides"]), next(iter(grp["opens"].values()))["content"])
+        ag = _aggregate(list(grp["opens"]), oh, content, pays)
         out["budgets"].append(ag["entry"])
-        alias = {n: p["name"] for p in pays for n in [p["name"]] + p["same_payment"]}
-        for e in out["evaluations"]:
-            if e["open"] in grp["opens"] and e["closed"] in alias:
-                e["results"] += ag["per"].get(alias[e["closed"]], [])
-    for e in out["evaluations"]:
+        grp["per"] = {h: ag["per"][p["name"]] for h, p in grp["pays"].items()}
+    for e, grp, closed_hash in evals:
+        if grp is not None:
+            e["results"] += grp["per"][closed_hash]
         e["state"] = _state_of(e["results"])
+        out["evaluations"].append(e)
     out["met"] = bool(out["evaluations"]) and all(e["state"] == "verified" for e in out["evaluations"])
 
 
@@ -5535,11 +5680,13 @@ def _main(argv: Optional[List[str]] = None) -> int:
             shown = repr(path) if flag == "artifact" else "the file given"   # 1.11.2: a key given in place of its file's name is not repeated
             try:
                 with open(path, encoding="utf-8") as f:
-                    text = f.read()
+                    text = f.read(MAX_EVIDENCE_BYTES + 1)   # 1.12.0: bounded (a device read until memory ran out); no pack holds more
             except OSError as e:
                 p.error(f"{flag}: cannot read {shown} ({type(e).__name__})")
             except ValueError as e:
                 p.error(f"{flag}: {shown} is not valid JSON ({e})")
+            if len(text) > MAX_EVIDENCE_BYTES:
+                p.error(f"{flag}: {shown} exceeds {MAX_EVIDENCE_BYTES} characters")
             if not as_json:
                 return text
             # 1.11.0 (SPEC §3.1): the nesting is counted on the text before the parser, bound MAX_JSON_DEPTH: a pack holding
@@ -5551,7 +5698,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
                 raise Ap2EvidenceError(f"the pack would be refused by verify (SPEC §3.1): json_too_deep: nesting exceeds "
                                        f"{MAX_JSON_DEPTH} — not built")
             try:
-                return json.loads(text)
+                return json.loads(text, parse_int=_int_4300)
             except ValueError as e:
                 p.error(f"{flag}: {shown} is not valid JSON ({e})")
 

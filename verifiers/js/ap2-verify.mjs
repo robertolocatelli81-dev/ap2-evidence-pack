@@ -11,9 +11,7 @@
 // `not_before` as the reference; `paymentCommitment` / `checkDisclosure` exported. No TSA verification here, so NB3 never
 // closes the window (declared, as tsa_verified).
 // Usage: ap2-verify.mjs <evidence.json> [--trusted-producer-key ALG=B64]... [--require-producer] [--require-pq] [--require-anchor] [--min-anchors N] [--tsa-cert PEM] [--trust-set-complete] [--accept-integral-floats]
-import { statSync, accessSync, readFileSync, openSync, fstatSync, readSync, closeSync, writeSync, mkdtempSync, writeFileSync, rmSync, constants as FS } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { statSync, accessSync, readFileSync, openSync, fstatSync, readSync, closeSync, writeSync, constants as FS } from "node:fs";
 import { createHash, createPublicKey, verify as cryptoVerify } from "node:crypto";
 import { inflateSync } from "node:zlib";
 
@@ -134,7 +132,7 @@ function resolveDisclosures(payload, disclosures, census = null) {
   for (const d of disclosures) { let arr; try { arr = jsonOf(b64uDecode(d)); } catch (e) { throw new Refused("malformed disclosure: " + e.message); }
     if (!Array.isArray(arr) || ![2, 3].includes(arr.length)) throw new Refused("disclosure must be [salt,name,value] or [salt,value]");
     const dig = b64u(sha256(Buffer.from(d, "ascii"))); if (byDigest.has(dig)) throw new Refused("duplicate disclosure digest"); byDigest.set(dig, arr); }
-  const used = new Set(); const seen = new Set();
+  const used = new Set(); const seen = new Set(); const hidden = new Set();   // hidden: 1.12.0 (SPEC §14.1), the resolved containers holding a digest with no disclosure
   // 1.7.0 — SPEC §6 step 2: a digest value encountered more than once (an `_sd` entry or an array placeholder, in the payload or inside a disclosed
   // value, matched or decoy) is refused at the second encounter, before anything under it is resolved (RFC 9901 §7.1 step 4; up to 1.6.0 a
   // repeated placeholder expanded the mandate twice); a disclosed claim named `_sd` or `...` is refused (§7.1 step 3.c.ii.2; up to 1.6.0 inserted as a claim)
@@ -150,16 +148,16 @@ function resolveDisclosures(payload, disclosures, census = null) {
       if (Object.hasOwn(node, "_sd_alg") && depth > 1) throw new Refused("sd_alg_not_top_level: a key _sd_alg below the top level of the issuer payload (RFC 9901 §4.1.1, rejected fail-closed)");
       for (const k of Object.keys(node)) { if (k === "_sd" || k === "_sd_alg") continue; out[k] = yield [node[k], depth + 1]; }
       const sd = "_sd" in node ? node._sd : []; if (!Array.isArray(sd) || sd.some((x) => typeof x !== "string")) throw new Refused("_sd must be a list of digest strings");
-      for (const dig of sd) { meet(dig); if (byDigest.has(dig)) { const arr = byDigest.get(dig); if (arr.length !== 3) throw new Refused("object disclosure must be [salt,name,value]"); if (typeof arr[1] !== "string") throw new Refused("disclosed claim name must be a string"); if (arr[1] === "_sd" || arr[1] === "...") throw new Refused("disclosed claim name is reserved (RFC 9901 §7.1 step 3.c.ii.2, rejected fail-closed)"); if (arr[1] in out) throw new Refused("disclosed claim collides"); out[arr[1]] = yield [arr[2], depth + 1]; used.add(dig); } }
+      for (const dig of sd) { meet(dig); if (byDigest.has(dig)) { const arr = byDigest.get(dig); if (arr.length !== 3) throw new Refused("object disclosure must be [salt,name,value]"); if (typeof arr[1] !== "string") throw new Refused("disclosed claim name must be a string"); if (arr[1] === "_sd" || arr[1] === "...") throw new Refused("disclosed claim name is reserved (RFC 9901 §7.1 step 3.c.ii.2, rejected fail-closed)"); if (arr[1] in out) throw new Refused("disclosed claim collides"); out[arr[1]] = yield [arr[2], depth + 1]; used.add(dig); } else hidden.add(out); }
       return out; }
-    if (Array.isArray(node)) { const out = []; for (const item of node) { if (item !== null && typeof item === "object" && !Array.isArray(item) && Object.keys(item).length === 1 && "..." in item) { const dig = item["..."]; if (typeof dig !== "string") throw new Refused("array disclosure placeholder must be a digest string"); meet(dig); if (byDigest.has(dig)) { const arr = byDigest.get(dig); if (arr.length !== 2) throw new Refused("array disclosure must be [salt,value]"); out.push(yield [arr[1], depth + 1]); used.add(dig); } } else out.push(yield [item, depth + 1]); } return out; }
+    if (Array.isArray(node)) { const out = []; for (const item of node) { if (item !== null && typeof item === "object" && !Array.isArray(item) && Object.keys(item).length === 1 && "..." in item) { const dig = item["..."]; if (typeof dig !== "string") throw new Refused("array disclosure placeholder must be a digest string"); meet(dig); if (byDigest.has(dig)) { const arr = byDigest.get(dig); if (arr.length !== 2) throw new Refused("array disclosure must be [salt,value]"); out.push(yield [arr[1], depth + 1]); used.add(dig); } else hidden.add(out); } else out.push(yield [item, depth + 1]); } return out; }
     return node;
   }
   function run(root) { const stack = [walk(root, 1)]; let value;
     while (stack.length) { const r = stack[stack.length - 1].next(value); if (r.done) { stack.pop(); value = r.value; } else { stack.push(walk(r.value[0], r.value[1])); } }   // a fresh generator ignores the value of its first next()
     return value; }
   const resolved = run(payload); for (const dig of byDigest.keys()) if (!used.has(dig)) throw new Refused("disclosure(s) match no digest");
-  if (census !== null) census.reserved = reservedDots;
+  if (census !== null) { census.reserved = reservedDots; census.hidden = hidden; }
   return resolved;
 }
 // 1.12.0 — SPEC §2.4: the issuer signature under ES256 or ML-DSA-65 (RFC 9964), the reference's verify_issuer
@@ -503,13 +501,16 @@ function checkMandateType(declared, resolved, prevDeclared) {   // 1.12.0 — SP
     throw new Refused("mandate_type_chain: " + declared + " cannot follow " + prevDeclared + " (SPEC §2.2)");
 }
 function receiptReferences(arts) {   // 1.12.0 — SPEC §4.1, the reference's receipt_references: both definitions, never one chosen
-  const forms = arts.map((a) => [a.name, b64u(sha256(Buffer.from(a.compact.split("~")[0], "ascii"))), b64u(sha256(Buffer.from(a.compact.slice(0, a.compact.lastIndexOf("~") + 1), "ascii")))]);
+  const byIssuerJwt = new Map(), bySdHash = new Map(); const add = (m, k, n) => { if (m.has(k)) m.get(k).push(n); else m.set(k, [n]); };
+  for (const a of arts) { add(byIssuerJwt, b64u(sha256(Buffer.from(a.compact.split("~")[0], "ascii"))), a.name); add(bySdHash, b64u(sha256(Buffer.from(a.compact.slice(0, a.compact.lastIndexOf("~") + 1), "ascii"))), a.name); }
   const out = [];
   for (const a of arts) { const rc = a.resolved; if (!isObj(rc) || typeof rc.reference !== "string") continue; const v = rc.reference;
-    out.push({ in: a.name, reference: v, issuer_jwt: forms.filter(([n, ij]) => ij === v && n !== a.name).map(([n]) => n), sd_hash: forms.filter(([n, , sh]) => sh === v && n !== a.name).map(([n]) => n) }); }
+    out.push({ in: a.name, reference: v, issuer_jwt: (byIssuerJwt.get(v) ?? []).filter((n) => n !== a.name), sd_hash: (bySdHash.get(v) ?? []).filter((n) => n !== a.name) }); }
   return out;
 }
 // ---- Token Status List snapshot (SPEC §2.3, 1.12.0): the reference's status_reference / check_status_snapshot ----
+const JWK_PRIVATE = ["d", "p", "q", "dp", "dq", "qi", "oth", "k", "priv"];   // RFC 7518 §6.2.2, §6.3.2, §6.4; RFC 9964 §3
+const MAX_EPOCH = 253402300799;   // 9999-12-31T23:59:59Z
 const STATUS_NAMES = { 0: "valid", 1: "invalid", 2: "suspended" };
 const MAX_STATUS_LIST_BYTES = 16 * 1024 * 1024;
 const SNAP_KEYS = { artifact: [[(v) => typeof v === "string" && v !== "", "a non-empty string"], 1], uri: [T.str, 1],
@@ -548,7 +549,10 @@ function checkStatusSnapshot(snap, [uri, idx], capturedAt) {
   const why = !Object.hasOwn(header, "alg") ? "alg_missing" : typeof header.alg !== "string" ? "alg_not_string" : header.alg !== "ES256" ? "alg_not_allowed"
     : !Object.hasOwn(header, "typ") ? "typ_missing" : typeof header.typ !== "string" ? "typ_not_string" : !sameMedia(header.typ, "statuslist+jwt") ? "typ_mismatch" : null;
   if (why) throw new Refused("status_token_header: " + why + " (typ statuslist+jwt, alg ES256; draft-21 §5.1)");
-  if (!es256Verify(Buffer.from(parts[0] + "." + parts[1], "ascii"), sig, snap.key.jwk)) throw new Refused("status_token_signature_invalid: the Status List Token does not verify under the snapshot's key (draft-21 §5.1 rule 2)");
+  for (const m of JWK_PRIVATE) if (Object.hasOwn(snap.key.jwk, m)) throw new Refused("issuer_key_private: the snapshot's key carries " + m + ", a private key member (RFC 7518 §6, RFC 9964 §3); give its public half");
+  let sigOk; try { sigOk = es256Verify(Buffer.from(parts[0] + "." + parts[1], "ascii"), sig.length === 64 ? sig : Buffer.alloc(64), snap.key.jwk); }   // a signature of another length is no signature, as in the reference
+  catch (e) { throw new Refused("status_key_malformed: not a P-256 key: " + String(e.message ?? e) + " (SPEC §2.3)"); }
+  if (!sigOk) throw new Refused("status_token_signature_invalid: the Status List Token does not verify under the snapshot's key (draft-21 §5.1 rule 2)");
   if (payload.sub !== uri) throw new Refused("status_token_sub_mismatch: sub is not the referenced token's uri (draft-21 §8.3 step 4.a)");
   if (!Number.isSafeInteger(payload.iat)) throw new Refused("status_token_claims: iat is REQUIRED, an integer (draft-21 §5.1)");
   for (const k of ["exp", "ttl"]) if (Object.hasOwn(payload, k) && !(Number.isSafeInteger(payload[k]) && (k !== "ttl" || payload[k] > 0))) throw new Refused("status_token_claims: " + k + " must be " + (k === "ttl" ? "a positive" : "an") + " integer (draft-21 §5.1)");
@@ -557,7 +561,7 @@ function checkStatusSnapshot(snap, [uri, idx], capturedAt) {
   if (!(isObj(sl) && [1, 2, 4, 8].includes(sl.bits) && typeof sl.lst === "string")) throw new Refused("status_token_claims: status_list needs bits (1, 2, 4 or 8) and lst (string) (draft-21 §4.2)");
   const value = statusListValue(sl.lst, sl.bits, idx);
   const state = Object.hasOwn(STATUS_NAMES, value) ? STATUS_NAMES[value] : (value === 3 || (value >= 0x0c && value <= 0x0f)) ? "application_specific" : "reserved";
-  const out = { state, value, at: payload.iat >= 0 && payload.iat <= 253402300799 ? new Date(payload.iat * 1000).toISOString().replace(/\.\d{3}Z$/, "Z") : null,
+  const out = { state, value, at: payload.iat >= 0 && payload.iat <= MAX_EPOCH ? new Date(payload.iat * 1000).toISOString().replace(/\.\d{3}Z$/, "Z") : null,
     iat: payload.iat, exp: Object.hasOwn(payload, "exp") ? payload.exp : null, uri, idx, captured: snap.captured, key_source: snap.key.source, draft: "draft-ietf-oauth-status-list-21" };
   if (Object.hasOwn(snap, "fetched_utc")) out.fetched_utc = snap.fetched_utc;
   return out;
@@ -868,6 +872,7 @@ function tstInfoHex(tsrB64) {
 // must not hang the verifier, a symlink to /dev/zero (a device reports size 0) must not be read until memory runs out.
 // null = above the bound; a FIFO / device / directory throws "unreadable evidence file: not a regular file".
 function readEvidenceBytes(path) {
+  if (Buffer.isBuffer(path)) return path.length > MAX_BYTES ? null : path;   // 1.12.0: the bytes evaluatePayments has read (one read, two uses)
   if (!statSync(path).isFile()) throw new Refused("unreadable evidence file: not a regular file");   // refused BEFORE it is opened (opening a device can act on it)
   const fd = openSync(path, FS.O_RDONLY | (FS.O_NONBLOCK ?? 0) | (FS.O_NOCTTY ?? 0));
   try {
@@ -1182,6 +1187,7 @@ function verifyEvidenceInner(path, opts) {
   if ("bindings" in ev && !Array.isArray(ev.bindings)) return refuse("bindings must be a list");
   if ("rfc3161_timestamp" in ev && (ev.rfc3161_timestamp === null || typeof ev.rfc3161_timestamp !== "object" || Array.isArray(ev.rfc3161_timestamp))) return refuse("rfc3161_timestamp must be an object");
   if ("rfc3161_timestamp" in ev && typeof ev.rfc3161_timestamp.anchored !== "boolean") return refuse("rfc3161_timestamp.anchored must be a boolean");   // r2: [] / {} were "anchored, unverified" here and "not anchored" in the reference
+  const snaps = new Map();   // 1.12.0 — SPEC §2.3: the snapshot of each artifact
   if ("producer_signatures" in ev && (ev.producer_signatures === null || typeof ev.producer_signatures !== "object" || Array.isArray(ev.producer_signatures))) return refuse("producer_signatures must be an object");
   try {   // 1.4.0 — SPEC §9.1: the top-level object, the anchor block, the producer block and every binding entry are CLOSED
     checkClosed(ev, "top level", TOP_KEYS);
@@ -1202,10 +1208,12 @@ function verifyEvidenceInner(path, opts) {
       for (const [sub, keys] of [["key", KEY_KEYS], ["kb_jwt", KB_COPY_KEYS], ["verified_at_build", VAB_KEYS]]) checkUnknown(a[sub], "artifacts[" + i + "]." + sub, keys); });
     const sigs = ev.producer_signatures?.signatures; if (Array.isArray(sigs)) sigs.forEach((e, i) => checkUnknown(e, "producer_signatures.signatures[" + i + "]", ENTRY_KEYS));
     if ("not_before" in ev) parseNotBefore(ev.not_before);   // 1.8.0 — SPEC §12.2: closed at every level, before any check runs
+    const nameSet = new Set(names);
     (ev.status_snapshots ?? []).forEach((sn, i) => {   // 1.12.0 — SPEC §2.3: closed entries, one per artifact of the pack
       checkClosed(sn, "status_snapshots[" + i + "]", SNAP_KEYS); checkClosed(sn.key, "status_snapshots[" + i + "].key", SNAP_KEY_KEYS);
-      if (!names.includes(sn.artifact)) throw new Refused("status_snapshots[" + i + "]: no artifact named " + JSON.stringify(sn.artifact) + " (SPEC §2.3)");
-      if (ev.status_snapshots.filter((x) => x.artifact === sn.artifact).length > 1) throw new Refused("status_snapshots[" + i + "]: a second snapshot of artifact " + JSON.stringify(sn.artifact) + " (SPEC §2.3)");
+      if (!nameSet.has(sn.artifact)) throw new Refused("status_snapshots[" + i + "]: no artifact named " + JSON.stringify(sn.artifact) + " (SPEC §2.3)");
+      if (snaps.has(sn.artifact)) throw new Refused("status_snapshots[" + i + "]: a second snapshot of artifact " + JSON.stringify(sn.artifact) + " (SPEC §2.3)");
+      snaps.set(sn.artifact, sn);
       if ((sn.captured === "fetched") !== Object.hasOwn(sn, "fetched_utc")) throw new Refused("status_snapshots[" + i + "]: fetched_utc goes with captured fetched, and only with it (SPEC §2.3)"); });
   } catch (e) { return refuse(String(e.message ?? e), e instanceof UnknownMember ? "unknown_member" : e instanceof FormatUnsupported ? "format_unsupported" : "malformed"); }
   const e2 = Object.create(null); for (const k of Object.keys(ev)) if (!DIGEST_EXCLUDED.includes(k)) e2[k] = ev[k];
@@ -1240,7 +1248,7 @@ function verifyEvidenceInner(path, opts) {
       let mtChecked = null;   // 1.12.0 — SPEC §2.2: the sealed type against the signed vct
       if (Object.hasOwn(a, "mandate_type") && sigOk && claimsOk) { checkMandateType(a.mandate_type, resolved, prevHop === null ? null : prevHop.mandateType); mtChecked = a.mandate_type; }
       let statusRep = null;   // 1.12.0 — SPEC §2.3: the status at the snapshot's time, or "not_captured"; no network here
-      if (sigOk && claimsOk) { const snap = (ev.status_snapshots ?? []).find((x) => x.artifact === a.name) ?? null; const ref = statusReference(resolved);
+      if (sigOk && claimsOk) { const snap = snaps.get(a.name) ?? null; const ref = statusReference(resolved);
         if (!Array.isArray(ref)) { if (snap !== null) throw new Refused("status_snapshot_without_status_list: the artifact names no status_list (SPEC §2.3)");
           statusRep = ref === null ? null : { state: ref === "other" ? "mechanism_not_supported" : "claim_malformed" }; }
         else if (snap === null) statusRep = { state: "not_captured", uri: ref[0], idx: ref[1] };
@@ -1375,13 +1383,14 @@ export function merchantMatches(candidate, target) {   // the reference's mercha
   const cn = candidate.name, cw = candidate.website;
   return isStr(cn) && cn !== "" && cn === target.name && isStr(cw) && cw !== "" && cw === target.website;
 }
+const isEpoch = (t) => isInt(t) && t >= 0 && t <= MAX_EPOCH;
 function addPeriod(t, freq) {   // the reference's _add_period: calendar months clamped, fixed days, null for ON_DEMAND
   if (freq === "ON_DEMAND") return null;
   const days = { DAILY: 1, WEEKLY: 7, BIWEEKLY: 14 }[freq];
   if (days) return t + 86400 * days;
   const d = new Date(t * 1000); const months = { MONTHLY: 1, QUARTERLY: 3, ANNUALLY: 12 }[freq];
   let m = d.getUTCMonth() + months; const y = d.getUTCFullYear() + Math.floor(m / 12); m %= 12;
-  if (y > 9999) return null;
+  if (y > 9999) return MAX_EPOCH + 1;
   const dim = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
   return Math.floor(Date.UTC(y, m, Math.min(d.getUTCDate(), dim), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()) / 1000);
 }
@@ -1403,8 +1412,31 @@ export function maxFlowLineItems(reqs, lineItems) {   // the reference's max_flo
   return [flow, need, have];
 }
 const isAmount = (v) => isObj(v) && isStr(v.currency) && isInt(v.amount);
-function evalPayment(o, c, arts, res) {   // the reference's _eval_payment
+const counted = (a) => isAmount(a) && a.amount >= 0;   // the reference's _counted
+const MAX_LINE_ITEM_NODES = 256, MANDATE_CLOCK_SKEW = 300;
+function hidesDigest(content, hidden, sdArrays) {   // the reference's _hides
+  const stack = [[content, null]];
+  while (stack.length) { const [node, key] = stack.pop();
+    if (hidden.has(node) && !(sdArrays && Array.isArray(node) && (key === "allowed" || key === "acceptable_items"))) return true;
+    if (Array.isArray(node)) { for (const v of node) if (v !== null && typeof v === "object") stack.push([v, null]); }
+    else for (const k of Object.keys(node)) if (node[k] !== null && typeof node[k] === "object") stack.push([node[k], k]); }
+  return false;
+}
+function evalPair(o, c, res) {   // the reference's _eval_pair
   const r = (check, at, state, reason = null) => res.push({ check, at, state, reason });
+  for (const [side, x] of [["open", o], ["closed", c]]) if (x.hides) r("disclosure", side, "not_evaluated", "undisclosed_digests");
+  for (const [where, p] of [["payload", o.resolved], ...(o.form === "payload" ? [] : [["content", o.content]])]) for (const k of ["exp", "iat"]) { if (!Object.hasOwn(p, k)) continue;
+    const at = where + "." + k, v = p[k];
+    if (!isInt(v)) r("mandate_time", at, "not_evaluated", "open_time_malformed");
+    else if (!isInt(c.iat)) r("mandate_time", at, "not_evaluated", "closed_iat_unknown");
+    else if (k === "exp" && c.iat > v + MANDATE_CLOCK_SKEW) r("mandate_time", at, "contradicted", "open_mandate_expired");
+    else if (k === "iat" && v > c.iat + MANDATE_CLOCK_SKEW) r("mandate_time", at, "contradicted", "before_open_mandate");
+    else r("mandate_time", at, "verified"); }
+}
+function evalPayment(o, c, arts, res, hidden) {   // the reference's _eval_payment
+  const r = (check, at, state, reason = null) => { if (reason === "closed_missing" && hidden.has(c)) { state = "not_evaluated"; reason = "undisclosed_digests"; } res.push({ check, at, state, reason }); };
+  const inAllowed = (t, at, x, ok) => { if (!ok && hidden.has(x.allowed)) r(t, at, "not_evaluated", "allowed_undisclosed"); else if (ok) r(t, at, "verified"); else r(t, at, "contradicted", "not_allowed"); };
+  if (isAmount(c.payment_amount) && c.payment_amount.amount < 0) r("payment_amount", "closed", "not_evaluated", "amount_negative");
   for (const k of Object.keys(o).sort(byCodePoint)) {
     if (PRESET.includes(k)) { if (!Object.hasOwn(c, k)) r("preset", k, "contradicted", "closed_missing");
       else if (!(k === "payee" ? merchantMatches(c[k], o[k]) : canon(c[k]) === canon(o[k]))) r("preset", k, "contradicted", "preset_changed");
@@ -1425,22 +1457,21 @@ function evalPayment(o, c, arts, res) {   // the reference's _eval_payment
     if (shape === "unknown_name") { r(t, at + "." + what, "not_evaluated", "unknown_name"); return; }
     if (t === "payment.budget" || t === "payment.agent_recurrence") return;
     if (t === "payment.amount_range") { const a = c.payment_amount;
-      if (!isAmount(a)) r(t, at, "contradicted", a === undefined ? "closed_missing" : "closed_malformed");
+      if (!isAmount(a)) r(t, at, "contradicted", Object.hasOwn(c, "payment_amount") ? "closed_malformed" : "closed_missing");
       else if (a.currency !== x.currency) r(t, at, "contradicted", "currency_mismatch");
       else if (Object.hasOwn(x, "min") && a.amount < x.min) r(t, at, "contradicted", "below_min");
       else if (a.amount > x.max) r(t, at, "contradicted", "above_max");
       else r(t, at, "verified"); }
     else if (t === "payment.allowed_payees") { if (!Object.hasOwn(c, "payee")) r(t, at, "contradicted", "closed_missing");
-      else if (x.allowed.some((m) => merchantMatches(m, c.payee))) r(t, at, "verified"); else r(t, at, "contradicted", "not_allowed"); }
+      else inAllowed(t, at, x, x.allowed.some((m) => merchantMatches(m, c.payee))); }
     else if (t === "payment.allowed_payment_instruments") { const pi = c.payment_instrument;
-      if (!isObj(pi)) r(t, at, "contradicted", "closed_missing");
-      else if (isStr(pi.id) && x.allowed.some((m) => m.id === pi.id)) r(t, at, "verified"); else r(t, at, "contradicted", "not_allowed"); }
+      if (!isObj(pi)) r(t, at, "contradicted", Object.hasOwn(c, "payment_instrument") ? "closed_malformed" : "closed_missing");
+      else inAllowed(t, at, x, isStr(pi.id) && x.allowed.some((m) => m.id === pi.id)); }
     else if (t === "payment.allowed_pisps") { const p = c.pisp;
-      if (!isObj(p)) r(t, at, "contradicted", "closed_missing");
-      else if (x.allowed.some((m) => ["domain_name", "legal_name", "brand_name"].every((f) => canon(m[f] ?? null) === canon(p[f] ?? null)))) r(t, at, "verified");
-      else r(t, at, "contradicted", "not_allowed"); }
+      if (!isObj(p)) r(t, at, "contradicted", Object.hasOwn(c, "pisp") ? "closed_malformed" : "closed_missing");
+      else inAllowed(t, at, x, x.allowed.some((m) => ["domain_name", "legal_name", "brand_name"].every((f) => isStr(p[f]) && m[f] === p[f]))); }
     else if (t === "payment.execution_date") { const ed = c.execution_date;
-      if (ed === undefined || ed === null) { r(t, at, "not_evaluated", "execution_date_absent"); return; }
+      if (!Object.hasOwn(c, "execution_date")) { r(t, at, "not_evaluated", "execution_date_absent"); return; }
       if (!isStr(ed)) { r(t, at, "contradicted", "closed_malformed"); return; }
       const fe = dateForm(ed); let verdict = "verified";
       for (const b of ["not_before", "not_after"]) { if (!Object.hasOwn(x, b)) continue;
@@ -1452,15 +1483,17 @@ function evalPayment(o, c, arts, res) {   // the reference's _eval_payment
       if (hits.length) r(t, at, "verified", "checkout_in_pack:" + hits.join(",")); else r(t, at, "not_evaluated", "checkout_not_in_pack"); }
   });
 }
-function evalCheckout(o, c, res) {   // the reference's _eval_checkout
+function evalCheckout(o, c, res, hidden) {   // the reference's _eval_checkout
   const r = (check, at, state, reason = null) => res.push({ check, at, state, reason });
   const cj = c.checkout_jwt; let co = null;
-  if (!isStr(cj) || !/^[\x00-\x7f]*$/.test(cj) || cj.split(".").length !== 3) r("checkout_jwt", "checkout_jwt", "contradicted", "checkout_jwt_malformed");
+  if (!Object.hasOwn(c, "checkout_jwt") && hidden.has(c)) r("checkout_jwt", "checkout_jwt", "not_evaluated", "undisclosed_digests");
+  else if (!isStr(cj) || !/^[\x00-\x7f]*$/.test(cj) || cj.split(".").length !== 3) r("checkout_jwt", "checkout_jwt", "contradicted", "checkout_jwt_malformed");
   else {
     try { co = jsonOf(b64uDecode(cj.split(".")[1])); } catch { co = null; }
     if (!isObj(co)) { r("checkout_jwt", "checkout_jwt", "contradicted", "checkout_jwt_malformed"); co = null; }
     else r("checkout_jwt", "checkout_jwt", "verified", "merchant_signature_not_verified");
-    if (c.checkout_hash !== b64u(sha256(Buffer.from(cj, "ascii")))) r("checkout_hash", "checkout_hash", "contradicted", "checkout_hash_mismatch");
+    if (!Object.hasOwn(c, "checkout_hash") && hidden.has(c)) r("checkout_hash", "checkout_hash", "not_evaluated", "undisclosed_digests");
+    else if (c.checkout_hash !== b64u(sha256(Buffer.from(cj, "ascii")))) r("checkout_hash", "checkout_hash", "contradicted", "checkout_hash_mismatch");
   }
   const cons = o.constraints;
   if (!Array.isArray(cons)) { r("constraints", "constraints", "contradicted", "constraints_malformed"); return; }
@@ -1479,6 +1512,7 @@ function evalCheckout(o, c, res) {   // the reference's _eval_checkout
       else if (x.allowed.some((m) => merchantMatches(m, co.merchant))) r(t, at, "verified"); else r(t, at, "contradicted", "not_allowed");
     } else { const li = co.line_items;
       if (!(Array.isArray(li) && li.every((e) => isObj(e) && isObj(e.item) && isStr(e.item.id) && isInt(e.quantity) && e.quantity >= 1))) { r(t, at, "contradicted", "closed_malformed"); return; }
+      if (x.items.length + new Set(li.map((e) => e.item.id)).size > MAX_LINE_ITEM_NODES) { r(t, at, "not_evaluated", "line_items_too_many"); return; }
       const [flow, need, have] = maxFlowLineItems(x.items, li);
       if (flow === need && need === have) r(t, at, "verified"); else r(t, at, "contradicted", "line_items_unmatched"); }
   });
@@ -1486,10 +1520,10 @@ function evalCheckout(o, c, res) {   // the reference's _eval_checkout
 function aggregate(openNames, openHash, o, payments) {   // the reference's _aggregate
   const cons = (Array.isArray(o.constraints) ? o.constraints : []).filter(isObj);
   const per = new Map(payments.map((p) => [p.name, []]));
-  const ordered = payments.every((p) => isInt(p.iat));
+  const ordered = payments.every((p) => isEpoch(p.iat));
   const seq = ordered ? [...payments].sort((a, b) => (a.iat - b.iat) || (a.index - b.index)) : [...payments];
   const entry = { open: openNames, open_issuer_jwt_hash: openHash,
-    payments: seq.map((p) => ({ closed: p.name, amount: p.amount, iat: p.iat, issuer_jwt_hash: p.issuerJwtHash, same_payment: p.samePayment })),
+    payments: seq.map((p) => ({ closed: p.name, amount: p.amount, iat: p.iat, issuer_jwt_hash: p.issuerJwtHash, same_payment: [...p.samePayment] })),
     order: ordered ? "iat" : "unknown", budget: [], recurrence: [] };
   const push = (name, check, at, state, reason = null) => per.get(name).push({ check, at, state, reason });
   cons.forEach((x, i) => {
@@ -1497,17 +1531,18 @@ function aggregate(openNames, openHash, o, payments) {   // the reference's _agg
     if (!(t === "payment.budget" || t === "payment.agent_recurrence") || constraintShape(x)[0] !== "ok") return;
     if (t === "payment.budget") {
       const exp = Object.hasOwn(MINOR, x.currency) ? MINOR[x.currency] : null;
-      const info = { currency: x.currency, max: x.max, max_minor: exp === null ? null : x.max * 10 ** exp, spent_minor: null, at };
+      const info = { currency: x.currency, max: x.max, max_minor: exp === null || Math.abs(x.max) * 10 ** exp > SAFE ? null : x.max * 10 ** exp, spent_minor: null, at };
       entry.budget.push(info);
-      if (exp === null || info.max_minor > SAFE || seq.reduce((acc, p) => acc + (isAmount(p.amount) ? BigInt(p.amount.amount) : 0n), 0n) > BigInt(SAFE)) {
+      if (info.max_minor === null || seq.reduce((acc, p) => acc + (counted(p.amount) ? BigInt(p.amount.amount) : 0n), 0n) > BigInt(SAFE)) {
         const why = exp === null ? "currency_exponent_unknown" : "amount_out_of_range"; for (const p of seq) push(p.name, t, at, "not_evaluated", why); return; }
       let total = 0;
       for (const p of seq) { const a = p.amount;
-        if (!isAmount(a) || a.currency !== x.currency) { push(p.name, t, at, "contradicted", isAmount(a) ? "currency_mismatch" : "closed_malformed"); continue; }
+        const why = a === null && p.hidden ? "undisclosed_digests" : !isAmount(a) ? "closed_malformed" : a.currency !== x.currency ? "currency_mismatch" : !counted(a) ? "amount_negative" : null;
+        if (why !== null) { push(p.name, t, at, why === "undisclosed_digests" || why === "amount_negative" ? "not_evaluated" : "contradicted", why); continue; }
         total += a.amount; if (!ordered) continue;
         const ok = total <= info.max_minor; push(p.name, t, at, ok ? "verified" : "contradicted", ok ? null : "budget_exceeded"); }
       info.spent_minor = total;
-      if (!ordered) for (const p of seq) if (!per.get(p.name).some((e) => e.check === t)) { const ok = total <= info.max_minor; push(p.name, t, at, ok ? "verified" : "not_evaluated", ok ? null : "order_unknown"); }
+      if (!ordered) for (const p of seq) if (!per.get(p.name).some((e) => e.check === t && e.at === at)) { const ok = total <= info.max_minor; push(p.name, t, at, ok ? "verified" : "not_evaluated", ok ? null : "order_unknown"); }
     } else {
       entry.recurrence.push({ frequency: x.frequency, max_occurrences: Object.hasOwn(x, "max_occurrences") ? x.max_occurrences : null, count: seq.length, at });
       const mo = Object.hasOwn(x, "max_occurrences") ? x.max_occurrences : null;
@@ -1521,15 +1556,12 @@ function aggregate(openNames, openHash, o, payments) {   // the reference's _agg
   return { entry, per };
 }
 const stateOf = (results) => { const s = new Set(results.map((x) => x.state)); return s.has("contradicted") ? "contradicted" : s.has("not_evaluated") ? "not_evaluated" : "verified"; };
-// SPEC §14.2 — the reference's evaluate_payments: the pack read once, verified from a private copy of the bytes read
+// SPEC §14.2 — the reference's evaluate_payments: the pack read once, the bytes read verified and evaluated
 export function evaluatePayments(path, opts = {}) {
   if (opts.acceptIntegralFloats !== undefined && typeof opts.acceptIntegralFloats !== "boolean") throw new TypeError("acceptIntegralFloats must be a boolean");
-  const raw = readEvidenceBytes(path);
-  const dir = mkdtempSync(join(tmpdir(), "ap2-payments-")); let receipt, ev = null;
-  try { const copy = join(dir, "pack.json"); writeFileSync(copy, raw === null ? Buffer.alloc(0) : raw, { mode: 0o600 });
-    receipt = raw === null ? verifyEvidence(path, { acceptIntegralFloats: opts.acceptIntegralFloats }) : verifyEvidence(copy, { acceptIntegralFloats: opts.acceptIntegralFloats });
-    if (receipt.valid === true) { const saved = INTEGRAL_READ; INTEGRAL_READ = opts.acceptIntegralFloats ? [] : null; try { ev = parseStrict(UTF8.decode(raw)); } finally { INTEGRAL_READ = saved; } } }
-  finally { rmSync(dir, { recursive: true, force: true }); }
+  let raw = null, ev = null; try { raw = readEvidenceBytes(path); } catch { raw = null; }   // unreadable or too big: verifyEvidence's own refusal
+  const receipt = verifyEvidence(raw ?? path, { acceptIntegralFloats: opts.acceptIntegralFloats });
+  if (receipt.valid === true && raw !== null) { const saved = INTEGRAL_READ; INTEGRAL_READ = opts.acceptIntegralFloats ? [] : null; try { ev = parseStrict(UTF8.decode(raw)); } finally { INTEGRAL_READ = saved; } }
   const out = { payment_profile: PAYMENT_PROFILE, admission: receipt.admission ?? null, refusal_class: receipt.refusal_class ?? null, valid: receipt.valid ?? null,
     time_anchor: receipt.states ? receipt.states.time_anchor : null, existed_by: null, evaluations: [], budgets: [], met: false };
   if (ev !== null) { const saved = INTEGRAL_READ; INTEGRAL_READ = opts.acceptIntegralFloats ? [] : null; try { evaluateInto(ev, out); } finally { INTEGRAL_READ = saved; } }
@@ -1538,31 +1570,34 @@ export function evaluatePayments(path, opts = {}) {
 }
 function evaluateInto(ev, out) {
   const arts = [], byName = new Map();
-  ev.artifacts.forEach((a, i) => { const parsed = parseSdJwt(a.sd_jwt_compact); const resolved = resolveDisclosures(parsed.payload, parsed.disclosures);
-    const [form, content] = mandateForm(resolved); const c = parsed.compact;
-    const x = { name: a.name, index: i, content, form, vct: isObj(content) && Object.hasOwn(content, "vct") ? content.vct : null, from: Object.hasOwn(a.key, "chain_from") ? a.key.chain_from : null,
+  ev.artifacts.forEach((a, i) => { const parsed = parseSdJwt(a.sd_jwt_compact); const census = {}; const resolved = resolveDisclosures(parsed.payload, parsed.disclosures, census);
+    const [form, content] = mandateForm(resolved); const c = parsed.compact; const vct = isObj(content) && Object.hasOwn(content, "vct") ? content.vct : null;
+    const x = { name: a.name, index: i, resolved, content, form, vct, from: Object.hasOwn(a.key, "chain_from") ? a.key.chain_from : null,
       issuerJwtHash: b64u(sha256(Buffer.from(c.split("~")[0], "ascii"))), sdHashForm: b64u(sha256(Buffer.from(c.slice(0, c.lastIndexOf("~") + 1), "ascii"))),
-      iat: isObj(resolved) && Object.hasOwn(resolved, "iat") ? resolved.iat : null };
+      iat: Object.hasOwn(resolved, "iat") ? resolved.iat : null, hidden: census.hidden,
+      hides: isObj(content) && hidesDigest(content, census.hidden, vct === "mandate.payment.open.1" || vct === "mandate.checkout.open.1") };
     arts.push(x); byName.set(x.name, x); });
-  const under = new Map();
+  const under = new Map(), evals = [];
   for (const x of arts) {
     if (x.vct !== "mandate.payment.1" && x.vct !== "mandate.checkout.1") continue;
     const fam = x.vct.split(".")[1]; const opens = [], seen = new Set(); let up = x.from;
     while (up !== null && byName.has(up) && !seen.has(up)) { seen.add(up); if (byName.get(up).vct === "mandate." + fam + ".open.1") opens.push(byName.get(up)); up = byName.get(up).from; }
-    if (!opens.length) { out.evaluations.push({ closed: x.name, open: null, kind: fam, state: "not_evaluated", results: [{ check: "open_mandate", at: "closed", state: "not_evaluated", reason: "open_mandate_not_in_pack" }] }); continue; }
-    for (const o of opens) { const res = [];
-      if (fam === "payment") { evalPayment(o.content, x.content, arts, res);
-        if (!under.has(o.issuerJwtHash)) under.set(o.issuerJwtHash, { opens: [], content: o.content, pays: new Map() });
-        const grp = under.get(o.issuerJwtHash); if (!grp.opens.includes(o.name)) grp.opens.push(o.name);
-        if (!grp.pays.has(x.issuerJwtHash)) grp.pays.set(x.issuerJwtHash, { name: x.name, index: x.index, iat: x.iat, amount: Object.hasOwn(x.content, "payment_amount") ? x.content.payment_amount : null, issuerJwtHash: x.issuerJwtHash, samePayment: [] });
-        const pay = grp.pays.get(x.issuerJwtHash); if (pay.name !== x.name) pay.samePayment.push(x.name); }
-      else evalCheckout(o.content, x.content, res);
-      out.evaluations.push({ closed: x.name, open: o.name, kind: fam, state: null, results: res }); }
+    if (!opens.length) { evals.push([{ closed: x.name, open: null, kind: fam, state: null, results: [{ check: "open_mandate", at: "closed", state: "not_evaluated", reason: "open_mandate_not_in_pack" }] }, null, null]); continue; }
+    for (const o of opens) { const res = []; let grp = null; const hidden = new Set([...o.hidden, ...x.hidden]);
+      evalPair(o, x, res);
+      if (fam === "payment") { evalPayment(o.content, x.content, arts, res, hidden);
+        if (!under.has(o.issuerJwtHash)) under.set(o.issuerJwtHash, { opens: new Map(), pays: new Map() });
+        grp = under.get(o.issuerJwtHash); grp.opens.set(o.name, o);
+        if (!grp.pays.has(x.issuerJwtHash)) grp.pays.set(x.issuerJwtHash, { name: x.name, index: x.index, iat: x.iat, amount: null, hidden: true, issuerJwtHash: x.issuerJwtHash, samePayment: new Set() });
+        const pay = grp.pays.get(x.issuerJwtHash); if (pay.name !== x.name) pay.samePayment.add(x.name);
+        if (pay.hidden && Object.hasOwn(x.content, "payment_amount")) { pay.amount = x.content.payment_amount; pay.hidden = false; }
+        else if (!x.hidden.has(x.content)) pay.hidden = false; }
+      else evalCheckout(o.content, x.content, res, hidden);
+      evals.push([{ closed: x.name, open: o.name, kind: fam, state: null, results: res }, grp, x.issuerJwtHash]); }
   }
-  for (const [oh, grp] of under) { const pays = [...grp.pays.values()]; const ag = aggregate(grp.opens, oh, grp.content, pays); out.budgets.push(ag.entry);
-    const alias = new Map(); for (const p of pays) for (const n of [p.name, ...p.samePayment]) alias.set(n, p.name);
-    for (const e of out.evaluations) if (grp.opens.includes(e.open) && alias.has(e.closed)) e.results.push(...(ag.per.get(alias.get(e.closed)) ?? [])); }
-  for (const e of out.evaluations) e.state = stateOf(e.results);
+  for (const [oh, grp] of under) { const all = [...grp.opens.values()]; const content = (all.find((o) => !o.hides) ?? all[0]).content;
+    const ag = aggregate([...grp.opens.keys()], oh, content, [...grp.pays.values()]); out.budgets.push(ag.entry); grp.per = ag.per; }
+  for (const [e, grp, h] of evals) { if (grp !== null) e.results.push(...grp.per.get(grp.pays.get(h).name)); e.state = stateOf(e.results); out.evaluations.push(e); }
   out.met = out.evaluations.length > 0 && out.evaluations.every((e) => e.state === "verified");
 }
 function main(argv) {

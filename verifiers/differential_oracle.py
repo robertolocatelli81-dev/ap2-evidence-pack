@@ -241,7 +241,7 @@ V112_REASONS = ("vct_form_unsupported", "vct_missing", "vct_mismatch", "mandate_
                 "status_token_malformed", "status_token_crit", "status_token_header", "status_token_signature_invalid",
                 "status_token_sub_mismatch", "status_token_claims", "status_token_expired_at_capture", "status_list_malformed",
                 "status_list_too_large", "status_index_out_of_bounds", "status_snapshot_without_status_list", "status_capture_time_invalid",
-                "issuer_key_alg_mismatch", "issuer_key_private", "issuer_key_malformed", "issuer_mldsa_key_source",
+                "status_key_malformed", "issuer_key_alg_mismatch", "issuer_key_private", "issuer_key_malformed", "issuer_mldsa_key_source",
                 "issuer_mldsa_backend_absent", "issuer_alg_not_es256")
 V112_PREFIXES = ("mt-", "rr-", "chain-", "st-", "ml-")
 
@@ -598,12 +598,19 @@ def payments_parity(d):
               {"type": "payment.agent_recurrence", "frequency": "MONTHLY", "max_occurrences": 2}, {"type": "payment.allowed_payees", "allowed": [{"id": "m1"}]},
               {"type": "payment.allowed_payment_instruments", "allowed": [{"id": "pi-1", "type": "card"}]},
               {"type": "payment.execution_date", "not_before": "2026-01-01"}, {"type": "com.example.x"}, {"type": "checkout.line_items"},
-              {"type": "payment.budget", "currency": "JPY", "max": 9}, {"type": "payment.amount_range", "currency": "EUR", "max": 5000, "z": 1}]
-    for i in range(40):
+              {"type": "payment.budget", "currency": "JPY", "max": 9}, {"type": "payment.amount_range", "currency": "EUR", "max": 5000, "z": 1},
+              {"type": "payment.budget", "currency": "EUR", "max": 2 ** 53 - 3}, {"type": "payment.allowed_pisps", "allowed": [{}]}]
+    for i in range(60):
         o = {"vct": "mandate.payment.open.1", "constraints": rnd.sample(shapes, rnd.randint(0, 4))}
-        pays = [(closed_pay(rnd.choice([5, 2000, 4000, 6000]), **({"execution_date": "2026-02-01"} if rnd.random() < 0.5 else {})),
+        if i >= 40:   # the limits: times, negative and null amounts, a member of the wrong type
+            o["exp"] = rnd.choice([ts("2026-02-01T00:00:00Z"), 2 ** 53 - 1, -1, "x"])
+        pays = [(closed_pay(rnd.choice([5, 2000, 4000, 6000, -4000 if i >= 40 else 5]), **dict({"execution_date": "2026-02-01"} if rnd.random() < 0.5 else {},
+                           **(rnd.choice([{"payment_amount": None}, {"pisp": {}}, {"execution_date": None}, {}]) if i >= 40 else {}))),
+                 rnd.choice([0, 253402300799, 253402300800, 2 ** 53 - 1]) if i >= 40 and rnd.random() < 0.4 else
                  ts("2026-01-31T00:00:00Z") + rnd.choice([0, 28, 29, 60]) * 86400) for _ in range(rnd.randint(1, 3))]
         entries.append(("pay-%d" % i, pk.build(o, pays, name="pay%d" % i)))
+    vdir = os.path.join(ROOT, "spec", "vectors", "ap2")
+    entries += [(n[:-5], os.path.join(vdir, n)) for n in sorted(os.listdir(vdir)) if n.startswith("payments_") and not n.endswith(".expected.json") and n.endswith(".json")]
     man = os.path.join(d, "pay_manifest.json")
     with open(man, "w", encoding="utf-8") as fh:
         json.dump([{"name": n, "path": p, "flags": []} for n, p in entries], fh)
@@ -737,6 +744,12 @@ def _status_cases(d, w):
     mut("idx-out-of-bounds", lambda e: sn(e).__setitem__("token", resign(lst="eJwDAAAAAAE")))   # zlib of b"": an empty list
     mut("extra-claim", lambda e: sn(e).__setitem__("token", resign(extra=True)))
     mut("key-other", lambda e: sn(e)["key"].__setitem__("jwk", sm.other_jwk))
+    for m in ("d", "k", "priv"):
+        mut("key-private-" + m, lambda e, m=m: sn(e)["key"]["jwk"].__setitem__(m, "AA"))
+    for k, v in (("kty", "AKP"), ("crv", "P-384"), ("x", "AA"), ("x", 1), ("y", None)):
+        mut("key-%s-%s" % (k, v), lambda e, k=k, v=v: sn(e)["key"]["jwk"].__setitem__(k, v))
+    for t in (0, -1, 253402300799, 253402300800, 2 ** 53 - 1):
+        mut("iat-%d" % t, lambda e, t=t: sn(e).__setitem__("token", resign(iat=t)))
     mut("captured-fetched-no-time", lambda e: sn(e).__setitem__("captured", "fetched"))
     mut("fetched-time-supplied", lambda e: sn(e).__setitem__("fetched_utc", "2026-01-01T00:00:00Z"))
     mut("unknown-key", lambda e: sn(e).__setitem__("zz", 1))

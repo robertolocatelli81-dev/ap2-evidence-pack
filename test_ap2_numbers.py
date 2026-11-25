@@ -20,6 +20,7 @@ import sys
 import tempfile
 import unittest
 from decimal import Decimal
+from unittest import mock
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
@@ -114,6 +115,37 @@ class LiteralAlgorithm(unittest.TestCase):
         for bad in ("", "abc", "1.", ".5", "1e", "--1.0", "0x10", "1.0 "):
             self.assertIsNone(ap2._integral_literal(bad), bad)   # json never hands these to parse_float; defensive
         self.assertEqual(ap2._integral_literal("10"), 10)        # a plain integer literal is its own integer
+
+    def test_long_literals_are_read_the_same_on_every_python_and_in_js(self):
+        """1.12.0. Python refuses int() past 4300 digits since 3.9.14, 3.10.7 and 3.11, and earlier does not: on 1.11.1 an
+        exponent with 5000 leading zeros was `not JSON` under the limit and 10 without it and in JS, and an integer of three
+        million digits took 5 s without it. Both settings here (where Python has the setting)."""
+        lits = ["1e" + "0" * 5000 + "1", "1e-" + "0" * 5000, "10e-" + "0" * 4400 + "1", "1e" + "9" * 5000, "1e-" + "9" * 5000,
+                "0." + "0" * 5000, "1." + "0" * 5000, "0e" + "9" * 5000, "9" * 5000 + "e0"]
+        want = [10, 1, 1, None, None, 0, 1, 0, None]
+        saved = sys.get_int_max_str_digits() if hasattr(sys, "get_int_max_str_digits") else None
+        try:
+            for limit in ([4300, 0] if saved is not None else [None]):
+                if limit is not None:
+                    sys.set_int_max_str_digits(limit)
+                self.assertEqual([ap2._integral_literal(x) for x in lits], want, limit)
+                asked = []
+                with mock.patch.object(ap2, "int", lambda x, *a: (asked.append(x), int(x, *a))[1], create=True):
+                    for n in (17, 18, 4301, 5000, 3_000_000):
+                        for sign in ("", "-"):
+                            with self.assertRaisesRegex(ap2.Ap2EvidenceError, "^integer outside the portable range"):
+                                ap2.loads_strict('{"x":' + sign + "9" * n + "}")
+                self.assertEqual(asked, ["9" * 17])   # a longer literal is never converted
+                self.assertEqual(ap2.loads_strict('[9007199254740991,-9007199254740991]'), [2 ** 53 - 1, -2 ** 53 + 1])
+                self.assertEqual(ap2._int_4300("-" + "9" * 4300), -(10 ** 4300 - 1))
+                with self.assertRaisesRegex(ValueError, "more than 4300 digits"):
+                    ap2._int_4300("9" * 4301)
+        finally:
+            if saved is not None:
+                sys.set_int_max_str_digits(saved)
+        if shutil.which("node"):
+            js = _js_literal(lits)
+            self.assertEqual([js[x] for x in lits], want)
 
     def test_js_algorithm_agrees(self):
         if not shutil.which("node"):

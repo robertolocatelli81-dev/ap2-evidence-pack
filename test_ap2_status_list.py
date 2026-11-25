@@ -6,11 +6,13 @@ in the RFC Editor queue on 2026-11-25) gets the Status List Token sealed in the 
 fetched then — and both verifiers read it OFFLINE: valid, invalid (revoked), suspended at the token's `iat`, or
 `not_captured`. Nothing is fetched at verify.
 
-Up to 1.11.0 a `status` claim was an ordinary claim: nothing said whether the mandate had been revoked (AP2 has no
+Up to 1.11.1 a `status` claim was an ordinary claim: nothing said whether the mandate had been revoked (AP2 has no
 revocation; AP2#386 asks for the Status List pattern). Positive control: the tests that state the new behaviour fail on
-v1.11.0 (no status_tokens, no `status` member, `status_snapshots` an unknown top-level key)."""
+v1.11.1 (no status_tokens, no `status` member, `status_snapshots` an unknown top-level key)."""
 import base64
+import contextlib
 import copy
+import io
 import json
 import os
 import pathlib
@@ -22,6 +24,7 @@ import sys
 import tempfile
 import unittest
 import zlib
+from unittest import mock
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
@@ -169,6 +172,231 @@ class StatusList(unittest.TestCase):
             with self.assertRaisesRegex(ap2.Ap2EvidenceError, why):
                 ap2.build_evidence([{"name": "o", "sd_jwt": root}], os.path.join(self.d, "r.json"), keys={"o": tok.jwk}, **kw)
 
+    def test_the_fetched_token_and_its_bounds(self):
+        root = self.sm.m.token(self.sm.sk, "ap2-mandate+sd-jwt", {"vct": "mandate.payment.open.1", "constraints": []},
+                               top={"iss": "u", "iat": 1, "status": {"status_list": {"idx": IDX, "uri": URI}}})
+        seen = []
+
+        class Reply:
+            def __init__(self, body, url):
+                self.body, self.url = body, url
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self, n):
+                return self.body[:n]
+
+            def geturl(self):
+                return self.url
+
+        def run(body, url=URI):
+            def fake(req, timeout=None):
+                seen.append((req.full_url, req.get_header("Accept"), timeout))
+                return Reply(body, url)
+            out = os.path.join(self.d, f"f{len(seen)}.json")
+            with mock.patch.object(ap2.urllib.request, "urlopen", fake):
+                ap2.build_evidence([{"name": "o", "sd_jwt": root}], out, keys={"o": {k: self.sm.jwk[k] for k in ("kty", "crv", "x", "y")}}, status_fetch=["o"])
+            return out
+        tok = self.sm.token().encode()
+        out = run(tok + b"\n")
+        for r in self._both([("f", out)])["f"]:
+            self.assertTrue(r["valid"], r["artifacts"])
+            st = r["artifacts"][0]["status"]
+            self.assertEqual((st["captured"], st["state"], st["uri"]), ("fetched", "invalid", URI))
+            self.assertRegex(st["fetched_utc"], r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+        self.assertEqual(seen, [(URI, "application/statuslist+jwt", 20)])
+        for exc in (OSError("no route"), ValueError("x"), socket.timeout("slow")):
+            with mock.patch.object(ap2.urllib.request, "urlopen", mock.Mock(side_effect=exc)):
+                with self.assertRaisesRegex(ap2.Ap2EvidenceError, "status fetch failed: " + type(exc).__name__):
+                    ap2._fetch_status_token(URI)
+        for body, url, why in ((tok, "http://status.example/lists/1", "not https"), (b"a" * (1 << 20) + b"a", URI, "exceeds 1 MiB"),
+                               (b"\xff", URI, "not ASCII"), (b"a" * (1 << 20), URI, "status_token_malformed")):
+            with self.assertRaisesRegex(ap2.Ap2EvidenceError, why):
+                run(body, url)
+
+    def test_a_private_key_is_never_sealed(self):
+        """A --status-key or a --key is sealed as given: on v1.11.1 a private --key JWK went into the pack (measured 2026-11-25)."""
+        root = self.sm.m.token(self.sm.sk, "ap2-mandate+sd-jwt", {"vct": "mandate.payment.open.1", "constraints": []},
+                               top={"iss": "u", "iat": 1, "status": {"status_list": {"idx": IDX, "uri": URI}}})
+        self.sm.signer = self.sm.ssk
+        pub, spub = {k: self.sm.jwk[k] for k in ("kty", "crv", "x", "y")}, {k: self.sm.sjwk[k] for k in ("kty", "crv", "x", "y")}
+        out = os.path.join(self.d, "k.json")
+        for m in ("d", "p", "q", "dp", "dq", "qi", "oth", "k", "priv"):
+            for keys, skeys in (({"o": dict(pub, **{m: "AA"})}, {"o": spub}), ({"o": pub}, {"o": dict(spub, **{m: "AA"})})):
+                with self.assertRaisesRegex(ap2.Ap2EvidenceError, "issuer_key_private"):
+                    ap2.build_evidence([{"name": "o", "sd_jwt": root}], out, keys=keys, status_tokens={"o": self.sm.token()}, status_keys=skeys)
+                self.assertFalse(os.path.exists(out))
+        ap2.build_evidence([{"name": "o", "sd_jwt": root}], out, keys={"o": pub}, status_tokens={"o": self.sm.token()}, status_keys={"o": spub})
+        with open(out, encoding="utf-8") as f:
+            base = json.load(f)
+        entries = [("ok", out)]
+        for n, m in (("d", {"d": "AA"}), ("kty", {"kty": "AKP"}), ("x", {"x": "AA"})):
+            e = copy.deepcopy(base); e["status_snapshots"][0]["key"]["jwk"].update(m)
+            p = os.path.join(self.d, "k_" + n + ".json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(_rehash(e), f)
+            entries.append((n, p))
+        res = self._both(entries)
+        for r in res["ok"]:
+            self.assertTrue(r["valid"])
+        for n, why in (("d", "issuer_key_private"), ("kty", "status_key_malformed"), ("x", "status_key_malformed")):
+            for r in res[n]:
+                self.assertIn(why, r["artifacts"][0]["error"])
+
+    def test_the_reason_of_every_step_in_both(self):
+        """One token per step of draft-21 §8.3 and of §5.1's MUSTs, each with the reason SPEC §2.3 gives it, in both."""
+        base_path = self.sm.pack("rs")
+        with open(base_path, encoding="utf-8") as f:
+            base = json.load(f)
+        sk = self.sm.sk
+        h, p = {"alg": "ES256", "typ": "statuslist+jwt"}, {"sub": URI, "iat": 1764000000, "exp": 4102444800, "status_list": {"bits": 1, "lst": encode({IDX: 1}, 1)}}
+
+        def tok(hh=None, pp=None, **kw):
+            pl = dict(p, **kw)
+            return _sign_jwt(sk, hh or h, pp if pp is not None else {k: v for k, v in pl.items() if v != "absent"})
+        good = tok()
+        a, b, c = good.split(".")
+        far = [("status_token_malformed", x) for x in ("", "a.b", good + ".x", good.replace(".", "", 1), "!." + b + "." + c, a + ".!." + c, a + "." + b + ".!",
+                                                       "W10." + b + "." + c, a + ".W10." + c, good + "\u00e9")]
+        claims = [("status_token_claims", tok(**kw)) for kw in (
+            {"iat": "absent"}, {"iat": "1"}, {"iat": True}, {"exp": "1"}, {"exp": None}, {"ttl": 0}, {"ttl": -1}, {"ttl": "1"}, {"status_list": "absent"}, {"status_list": []},
+            {"status_list": {"bits": 1}}, {"status_list": {"lst": "eNo"}}, {"status_list": {"bits": 3, "lst": "x"}}, {"status_list": {"bits": True, "lst": "x"}},
+            {"status_list": {"bits": "1", "lst": "x"}}, {"status_list": {"bits": 1, "lst": 1}})]
+        others = [("status_token_crit", tok(dict(h, crit=["exp"]))), ("status_token_header", tok(dict(h, typ="jwt"))), ("status_token_header", tok({"alg": "ES256"})),
+                  ("status_token_header", tok({"typ": "statuslist+jwt"})), ("status_token_signature_invalid", a + "." + b + "." + c[:-4] + ("AAAA" if c[-4:] != "AAAA" else "BBBB")),
+                  ("status_token_sub_mismatch", tok(sub="absent")), ("status_token_sub_mismatch", tok(sub=[URI])), ("status_token_expired_at_capture", tok(exp=1)),
+                  ("status_list_malformed", tok(status_list={"bits": 1, "lst": ""})), ("status_list_malformed", tok(status_list={"bits": 1, "lst": "AAAA"})), ("status_list_malformed", tok(status_list={"bits": 1, "lst": "eJw="})),
+                  ("status_index_out_of_bounds", tok(status_list={"bits": 8, "lst": _b64u(zlib.compress(b"\0\0\0"))}))]
+        passes = [(None, tok(ttl=1)), (None, tok(exp="absent")), (None, tok(iat=0)), (None, tok(dict(h, typ="application/statuslist+jwt"))),
+                  (None, tok(status_list={"bits": 8, "lst": _b64u(zlib.compress(b"\0\0\0\x0f"))}))]
+        entries, want = [], {}
+        for i, (why, t) in enumerate(far + claims + others + passes):
+            e = copy.deepcopy(base); e["status_snapshots"][0]["token"] = t
+            path = os.path.join(self.d, f"rs{i}.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(_rehash(e), f)
+            entries.append((str(i), path)); want[str(i)] = (why, t)
+        for n, pair in self._both(entries).items():
+            for who, r in zip(("py", "js"), pair):
+                with self.subTest(n=n, who=who, t=want[n][1][:60]):
+                    art = r["artifacts"][0]
+                    if want[n][0] is None:
+                        self.assertTrue(r["valid"], art)
+                    else:
+                        self.assertRegex(art.get("error", ""), r"^(Ap2EvidenceError: )?" + want[n][0] + ":")
+        for bits, values in ((4, {3: "application_specific", 4: "reserved", 11: "reserved", 12: "application_specific", 15: "application_specific"}),
+                             (8, {3: "application_specific", 16: "reserved", 255: "reserved", 13: "application_specific"})):
+            for v, state in values.items():
+                for r in self._both([("v", self.sm.pack(f"v{bits}_{v}", vals={IDX: v}, bits=bits))])["v"]:
+                    self.assertEqual((r["artifacts"][0]["status"]["state"], r["artifacts"][0]["status"]["value"]), (state, v))
+        for n, e2 in (("exp_eq", 0), ("exp_gt", 1)):   # exp equal to the capture time has passed
+            t0 = ap2._epoch_utc(base["created_utc"])
+            e = copy.deepcopy(base); e["status_snapshots"][0]["token"] = tok(exp=t0 + e2)
+            path = os.path.join(self.d, n + ".json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(_rehash(e), f)
+            for r in self._both([(n, path)])[n]:
+                self.assertEqual(r["valid"], bool(e2))
+
+    def test_a_capture_time_that_is_no_calendar_time(self):
+        with open(self.sm.pack("cc"), encoding="utf-8") as f:
+            base = json.load(f)
+        entries = []
+        for n, created in (("ok", base["created_utc"]), ("feb30", "2026-02-30T00:00:00Z"), ("y0", "0000-01-01T00:00:00Z"), ("h24", "2026-01-01T24:00:00Z")):
+            for exp in (4102444800, None):
+                e = copy.deepcopy(base); e["created_utc"] = created
+                p = {"sub": URI, "iat": 1764000000, "status_list": {"bits": 1, "lst": encode({IDX: 1}, 1)}}
+                e["status_snapshots"][0]["token"] = _sign_jwt(self.sm.sk, {"alg": "ES256", "typ": "statuslist+jwt"}, p if exp is None else dict(p, exp=exp))
+                path = os.path.join(self.d, f"cc_{n}_{exp}.json")
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(_rehash(e), f)
+                entries.append((f"{n}_{exp}", path))
+        for n, pair in self._both(entries).items():
+            for r in pair:
+                if n.startswith("ok"):
+                    self.assertTrue(r["valid"], n)
+                else:
+                    self.assertIn("status_capture_time_invalid", r["artifacts"][0].get("error", ""), n)
+
+    def test_the_whole_range_of_iat(self):
+        """On Windows datetime.fromtimestamp refuses a time after the year 3000: the two verifiers would have disagreed."""
+        for iat, at in ((253402300799, "9999-12-31T23:59:59Z"), (253402300800, None), (0, "1970-01-01T00:00:00Z"), (-1, None),
+                        (32536850400, "3001-01-19T22:00:00Z")):
+            root = self.sm.m.token(self.sm.sk, "ap2-mandate+sd-jwt", {"vct": "mandate.payment.open.1", "constraints": []},
+                                   top={"iss": "u", "iat": 1, "status": {"status_list": {"idx": IDX, "uri": URI}}})
+            out = os.path.join(self.d, f"i{iat}.json")
+            ap2.build_evidence([{"name": "o", "sd_jwt": root}], out, keys={"o": self.sm.jwk}, status_tokens={"o": self.sm.token(iat=iat)})
+            for r in self._both([("i", out)])["i"]:
+                self.assertEqual(r["artifacts"][0]["status"]["at"], at)
+
+    def test_the_bound_of_the_decompressed_list(self):
+        n = ap2.MAX_STATUS_LIST_BYTES
+        entries = []
+        root = self.sm.m.token(self.sm.sk, "ap2-mandate+sd-jwt", {"vct": "mandate.payment.open.1", "constraints": []},
+                               top={"iss": "u", "iat": 1, "status": {"status_list": {"idx": 8 * n - 1, "uri": URI}}})
+        with self.assertRaisesRegex(ap2.Ap2EvidenceError, "status_list_too_large"):
+            ap2.build_evidence([{"name": "o", "sd_jwt": root}], os.path.join(self.d, "z.json"), keys={"o": self.sm.jwk},
+                               status_tokens={"o": self.sm.token(lst=_b64u(zlib.compress(bytes(n + 1))))})
+        out = os.path.join(self.d, "z.json")
+        ap2.build_evidence([{"name": "o", "sd_jwt": root}], out, keys={"o": self.sm.jwk}, status_tokens={"o": self.sm.token(lst=_b64u(zlib.compress(bytes(n))))})
+        entries.append(("max", out))
+        with open(out, encoding="utf-8") as f:
+            e = json.load(f)
+        e["status_snapshots"][0]["token"] = self.sm.token(lst=_b64u(zlib.compress(bytes(n + 1))))
+        p = os.path.join(self.d, "z2.json")
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(_rehash(e), f)
+        entries.append(("over", p))
+        res = self._both(entries)
+        for r in res["max"]:
+            self.assertEqual(r["artifacts"][0]["status"]["state"], "valid")
+        for r in res["over"]:
+            self.assertIn("status_list_too_large", r["artifacts"][0]["error"])
+
+    def test_files_given_to_build_are_read_bounded(self):
+        big = os.path.join(self.d, "big.jwt")
+        with open(big, "wb") as f:
+            f.write(b"a" * 1001)
+        ok = os.path.join(self.d, "ok.jwt")
+        with open(ok, "wb") as f:
+            f.write(b"a" * 1000)
+        for path, why in ((big, "exceeds 1000 characters"), (ok, "")):
+            err = io.StringIO()
+            with mock.patch.object(ap2, "MAX_EVIDENCE_BYTES", 1000), contextlib.redirect_stderr(err):
+                try:
+                    code = ap2._main(["build", os.path.join(self.d, "n.json"), "o=" + path])
+                except SystemExit as e:
+                    code = e.code
+            self.assertEqual(code, 2 if why else 1, err.getvalue())
+            self.assertIn(why, err.getvalue())
+
+        class Spy:
+            def __init__(self, f):
+                self.f, self.asked = f, []
+
+            def fileno(self):
+                return self.f.fileno()
+
+            def read(self, n):
+                self.asked.append(n)
+                return self.f.read(n)
+        with open(ok, "rb") as f:
+            spy = Spy(f)
+            self.assertEqual(ap2._read_bounded(spy, 64 << 20), b"a" * 1000)
+        self.assertEqual(spy.asked[0], 1001)   # its size, not the bound: f.read(limit + 1) reserves 64 MiB
+        with open(big, "rb") as f:
+            self.assertEqual(len(ap2._read_bounded(f, 1000)), 1001)
+
+        class OneByte(Spy):   # a file that gives less than was asked is read on until one byte past the bound
+            def read(self, n):
+                return self.f.read(min(n, 1))
+        with open(big, "rb") as f:
+            self.assertEqual(len(ap2._read_bounded(OneByte(f), 10)), 11)
+
     def test_fetch_is_https_only_and_never_at_verify(self):
         root = self.sm.m.token(self.sm.sk, "ap2-mandate+sd-jwt", {"vct": "mandate.payment.open.1"},
                                top={"iss": "u", "iat": 1, "status": {"status_list": {"idx": IDX, "uri": "http://status.example/1"}}})
@@ -226,6 +454,9 @@ class StatusList(unittest.TestCase):
     def test_other_mechanism_and_malformed_claim_are_reported_not_refused(self):
         entries = [("other", self.sm.pack("other", status={"other_mechanism": {}})), ("bad", self.sm.pack("bad", status="x")),
                    ("badidx", self.sm.pack("badidx", status={"status_list": {"idx": -1, "uri": URI}}))]
+        for py_js in self._both([("idx0", self.sm.pack("idx0", status={"status_list": {"idx": 0, "uri": URI}}))]).values():   # 0 is an index
+            for r in py_js:
+                self.assertEqual(r["artifacts"][0]["status"], {"state": "not_captured", "uri": URI, "idx": 0})
         for n, (py, js) in self._both(entries).items():
             for r in (py, js):
                 self.assertTrue(r["valid"])

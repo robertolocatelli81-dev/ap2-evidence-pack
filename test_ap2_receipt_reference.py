@@ -6,7 +6,7 @@ the same manner as the sd_hash would be", e1ea56d) and the SDK's (`get_closed_ma
 #405, PR #406 open on 2026-11-25). Both verifiers report, for every receipt, which artifacts the value names under EACH
 definition (`receipt_references`), and choose neither; `build` returns the same list.
 
-Positive control: 4 of the 5 tests fail on v1.11.0 (aedfee6), which has no `receipt_references` (measured with this file
+Positive control: 4 of the 5 tests fail on v1.11.1 (b00df7e), which has no `receipt_references` (measured with this file
 run against that commit's ap2_evidence.py and verifiers/js/ap2-verify.mjs); the fifth, no `reference` no member, is the
 control that passes on both."""
 import base64
