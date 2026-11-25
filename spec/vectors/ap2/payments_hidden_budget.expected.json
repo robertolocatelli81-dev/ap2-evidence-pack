@@ -1,0 +1,112 @@
+{
+ "description": "SPEC §14.1: the open mandate's budget is a digest with no disclosure — the payment is not_evaluated, never met.",
+ "normative": {
+  "anchors_verified": 0,
+  "bindings_ok": true,
+  "digest_ok": true,
+  "policy_ok": true,
+  "pq_protected": false,
+  "producer_ok": null,
+  "producer_present": false,
+  "producer_trusted": null,
+  "rfc3161_claimed": false,
+  "rfc3161_verified": null,
+  "self_asserted_only": true,
+  "valid": true
+ },
+ "policy": {},
+ "report": {
+  "payments": {
+   "budgets": [
+    {
+     "budget": [],
+     "open": [
+      "p0.0"
+     ],
+     "open_issuer_jwt_hash": "J7iKOz9cmJK2dQ_y81h7JWxwd0HMMHH3TJQ8V1OIWTw",
+     "order": "iat",
+     "payments": [
+      {
+       "amount": {
+        "amount": 5000,
+        "currency": "EUR"
+       },
+       "closed": "p0.1",
+       "iat": 1767225610,
+       "issuer_jwt_hash": "t_OvjGVZoMEVNxQlttiZA2FDthhOSgMBE6WHQ_kDimM",
+       "same_payment": []
+      }
+     ],
+     "recurrence": []
+    }
+   ],
+   "evaluations": [
+    {
+     "closed": "p0.1",
+     "kind": "payment",
+     "open": "p0.0",
+     "results": [
+      {
+       "at": "open",
+       "check": "disclosure",
+       "reason": "undisclosed_digests",
+       "state": "not_evaluated"
+      },
+      {
+       "at": "payload.iat",
+       "check": "mandate_time",
+       "reason": null,
+       "state": "verified"
+      },
+      {
+       "at": "constraints[0]",
+       "check": "payment.amount_range",
+       "reason": null,
+       "state": "verified"
+      }
+     ],
+     "state": "not_evaluated"
+    }
+   ],
+   "met": false
+  }
+ },
+ "states": {
+  "admission": "admitted",
+  "policy": {
+   "met": true,
+   "unmet": []
+  },
+  "refusal_class": null,
+  "subjects": {
+   "holder_binding": {
+    "reasons": [],
+    "state": "verified"
+   },
+   "issuer_identity": {
+    "reasons": [
+     "self_asserted",
+     "self_asserted"
+    ],
+    "state": "not_evaluated"
+   },
+   "producer_signature": {
+    "reasons": [
+     "not_present"
+    ],
+    "state": "not_evaluated"
+   },
+   "sealed_content": {
+    "reasons": [],
+    "state": "verified"
+   },
+   "time_anchor": {
+    "reasons": [
+     "not_present"
+    ],
+    "state": "not_evaluated"
+   }
+  }
+ },
+ "vector": "payments_hidden_budget"
+}

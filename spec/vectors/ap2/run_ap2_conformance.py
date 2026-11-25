@@ -26,6 +26,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import re
 import shutil
 import sys
 
@@ -56,7 +57,8 @@ REASONS = {"digest_mismatch", "artifact_invalid", "binding_mismatch", "kb_signat
            "signer_certificate_absent",   # 1.8.1 — SPEC §3.2, §6.9: time_anchor, the TSA signer certificate not found
            "key_purpose_not_signing"}     # 1.10.0 — SPEC §6 step 7, §6.9: issuer_identity, a leaf not issued for signing
 UNMET = ("require_producer", "require_pq", "require_anchor", "min_anchors", "trusted_producer_keys", "trust_set_complete")
-REPORT_KEYS = {"ignored", "refused"}
+REPORT_KEYS = {"ignored", "refused",
+               "errors", "mandate_types", "statuses", "receipt_references", "payments"}   # 1.12.0 — SPEC §7
 NORMATIVE_KEYS = {"valid", "digest_ok", "bindings_ok", "policy_ok", "pq_protected", "producer_present", "producer_ok",
                   "producer_trusted", "rfc3161_claimed", "rfc3161_verified", "self_asserted_only", "anchors_verified"}
 BACKENDS = {"ml-dsa-65": lambda: bool(sigsuite.MLDSA_AVAILABLE)}
@@ -112,6 +114,13 @@ def check_expected(exp, name: str, vdir: str = None) -> None:
         raise VectorSetError(f"{name}: normative must carry all twelve fields, missing {sorted(NORMATIVE_KEYS - set(exp['normative']))}")
     if "report" in exp:
         closed(exp["report"], REPORT_KEYS, "report")
+        for k in ("errors", "mandate_types", "statuses", "receipt_references"):
+            if k in exp["report"] and not isinstance(exp["report"][k], list):
+                raise VectorSetError(f"{name}: report.{k} must be a list (SPEC §7)")
+        if "payments" in exp["report"]:
+            closed(exp["report"]["payments"], {"evaluations", "budgets", "met"}, "report.payments")
+            if len(exp["report"]["payments"]) != 3:
+                raise VectorSetError(f"{name}: report.payments must carry evaluations, budgets and met (SPEC §7)")
     if "states" not in exp:
         raise VectorSetError(f"{name}: missing the states block (SPEC §7, 1.6.0)")
     st = exp["states"]
@@ -160,6 +169,23 @@ def _normalize(r: dict) -> dict:
             "anchors_verified": r.get("anchors_verified")}   # 1.5.0 — SPEC §3.3, the twelfth normative field
 
 
+def error_reason(error) -> str:
+    """1.12.0 — SPEC §7: the reason an artifact's error names first (`reason: …`); null without an error, "other" when its
+    text names none. A leading exception class (`Ap2EvidenceError: `) is the reference's own."""
+    if error is None:
+        return None
+    m = re.match(r"(?:[A-Za-z0-9]*Error: )?([a-z][a-z0-9_]*):", str(error))
+    return m.group(1) if m else "other"
+
+
+def reported(r: dict, payments=None) -> dict:
+    """1.12.0 — SPEC §7: the members of a receipt the new `report` keys of an expected file state."""
+    arts = r.get("artifacts") or []
+    return {"errors": [error_reason(a.get("error")) for a in arts], "mandate_types": [a.get("mandate_type") for a in arts],
+            "statuses": [a.get("status") for a in arts], "receipt_references": r.get("receipt_references"),
+            "payments": None if payments is None else {k: payments.get(k) for k in ("evaluations", "budgets", "met")}}
+
+
 def states_block(r: dict) -> dict:
     """1.6.0 — SPEC §7: the part of a receipt the `states` block of an expected file states (`detail` is free text)."""
     subj = r.get("states")
@@ -185,11 +211,13 @@ def verify_with_policy(verify_fn, pack_path: str, pol: dict, vdir: str) -> dict:
                      require_producer=bool(pol.get("require_producer")), require_anchor=bool(pol.get("require_anchor")), **extra)
 
 
-def run(verify_fn=None, honour_requirements: bool = True, backends=None, vector_dir=None, tools=None) -> dict:
-    """`backends` ({name: bool}) states the backends of the verifier under test when it is not the reference (default:
+def run(verify_fn=None, honour_requirements: bool = True, backends=None, vector_dir=None, tools=None, payments_fn=None) -> dict:
+    """`payments_fn` (path -> the receipt of SPEC §14.2) of the verifier under test; without it a vector that states
+    `report.payments` is SKIP for a verifier other than the reference (§14 is a profile of its own). `backends` ({name: bool}) states the backends of the verifier under test when it is not the reference (default:
     the reference's own). `honour_requirements=False` runs every vector whatever it requires — only for measuring what a
     vector depends on (make_vectors_154.py, test_requires_backend_is_the_measured_dependence), never for a claim."""
-    verify_fn = verify_fn or ap2.verify_evidence
+    if verify_fn is None:
+        verify_fn, payments_fn = ap2.verify_evidence, payments_fn or ap2.evaluate_payments
     vdir = vector_dir or _HERE
     have = {b: probe() for b, probe in BACKENDS.items()} if backends is None else dict(backends)
     if set(have) != set(BACKENDS):
@@ -210,6 +238,9 @@ def run(verify_fn=None, honour_requirements: bool = True, backends=None, vector_
         # verifier calls no openssl: its vectors that need openssl are SKIP, never a pass and never a disagreement)
         missing = [t for t in exp.get("requires", []) if not (shutil.which(t) if tools is None else tools.get(t, False))]
         missing += [b for b in exp.get("requires_backend", []) if not have[b]]
+        if "payments" in exp.get("report", {}) and payments_fn is None:
+            results.append({"vector": name, "status": "SKIP", "note": "no payment evaluation (SPEC §14) in this verifier — NOT verified"})
+            continue
         if missing and honour_requirements:
             results.append({"vector": name, "status": "SKIP",
                             "note": f"requires {missing} — NOT verified on this machine"})
@@ -226,6 +257,11 @@ def run(verify_fn=None, honour_requirements: bool = True, backends=None, vector_
         if "refused" in exp.get("report", {}):   # 1.5.0 (SPEC §7): the exact refusal text, not any refusal
             if receipt.get("refused") != exp["report"]["refused"]:
                 diffs["report.refused"] = {"want": exp["report"]["refused"], "got": receipt.get("refused")}
+        pays = payments_fn(os.path.join(vdir, f"{name}.json")) if "payments" in exp.get("report", {}) else None
+        got_rep = reported(receipt, pays)   # 1.12.0 — SPEC §7
+        for k in got_rep:
+            if k in exp.get("report", {}) and got_rep[k] != exp["report"][k]:
+                diffs[f"report.{k}"] = {"want": exp["report"][k], "got": got_rep[k]}
         got_states = states_block(receipt)   # 1.6.0 — SPEC §6.9/§7
         if got_states != exp["states"]:
             diffs["states"] = {"want": exp["states"], "got": got_states}

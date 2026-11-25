@@ -1,0 +1,223 @@
+{
+ "description": "SPEC §14.4: three payments under one open mandate (budget 100 EUR, MONTHLY, at most 3): the first two are within both; the third exceeds the budget by 0.01 EUR and comes 14 days after the second.",
+ "normative": {
+  "anchors_verified": 0,
+  "bindings_ok": true,
+  "digest_ok": true,
+  "policy_ok": true,
+  "pq_protected": false,
+  "producer_ok": null,
+  "producer_present": false,
+  "producer_trusted": null,
+  "rfc3161_claimed": false,
+  "rfc3161_verified": null,
+  "self_asserted_only": true,
+  "valid": true
+ },
+ "policy": {},
+ "report": {
+  "payments": {
+   "budgets": [
+    {
+     "budget": [
+      {
+       "at": "constraints[1]",
+       "currency": "EUR",
+       "max": 100,
+       "max_minor": 10000,
+       "spent_minor": 10001
+      }
+     ],
+     "open": [
+      "p0.0",
+      "p1.0",
+      "p2.0"
+     ],
+     "open_issuer_jwt_hash": "mvCk1VFoOkElmxFFtS9ksWFuvOvFxIsLtuV4IK-8UuY",
+     "order": "iat",
+     "payments": [
+      {
+       "amount": {
+        "amount": 4000,
+        "currency": "EUR"
+       },
+       "closed": "p0.1",
+       "iat": 1767225610,
+       "issuer_jwt_hash": "2IbgYYW7bTkJGrMdJ4q_tSIu0s-ruGerHr0I_O-kYZE",
+       "same_payment": []
+      },
+      {
+       "amount": {
+        "amount": 4000,
+        "currency": "EUR"
+       },
+       "closed": "p1.1",
+       "iat": 1769904010,
+       "issuer_jwt_hash": "dTszSoOXnPCj7UfUo4sRiHbw3Of76duCZ7JGcmJec-M",
+       "same_payment": []
+      },
+      {
+       "amount": {
+        "amount": 2001,
+        "currency": "EUR"
+       },
+       "closed": "p2.1",
+       "iat": 1771113610,
+       "issuer_jwt_hash": "A_63mmmyl4-hlCYyRiTNQI6tRz-Ac8DROiVI82mYOCY",
+       "same_payment": []
+      }
+     ],
+     "recurrence": [
+      {
+       "at": "constraints[2]",
+       "count": 3,
+       "frequency": "MONTHLY",
+       "max_occurrences": 3
+      }
+     ]
+    }
+   ],
+   "evaluations": [
+    {
+     "closed": "p0.1",
+     "kind": "payment",
+     "open": "p0.0",
+     "results": [
+      {
+       "at": "payload.iat",
+       "check": "mandate_time",
+       "reason": null,
+       "state": "verified"
+      },
+      {
+       "at": "constraints[0]",
+       "check": "payment.amount_range",
+       "reason": null,
+       "state": "verified"
+      },
+      {
+       "at": "constraints[1]",
+       "check": "payment.budget",
+       "reason": null,
+       "state": "verified"
+      },
+      {
+       "at": "constraints[2]",
+       "check": "payment.agent_recurrence",
+       "reason": null,
+       "state": "verified"
+      }
+     ],
+     "state": "verified"
+    },
+    {
+     "closed": "p1.1",
+     "kind": "payment",
+     "open": "p1.0",
+     "results": [
+      {
+       "at": "payload.iat",
+       "check": "mandate_time",
+       "reason": null,
+       "state": "verified"
+      },
+      {
+       "at": "constraints[0]",
+       "check": "payment.amount_range",
+       "reason": null,
+       "state": "verified"
+      },
+      {
+       "at": "constraints[1]",
+       "check": "payment.budget",
+       "reason": null,
+       "state": "verified"
+      },
+      {
+       "at": "constraints[2]",
+       "check": "payment.agent_recurrence",
+       "reason": null,
+       "state": "verified"
+      }
+     ],
+     "state": "verified"
+    },
+    {
+     "closed": "p2.1",
+     "kind": "payment",
+     "open": "p2.0",
+     "results": [
+      {
+       "at": "payload.iat",
+       "check": "mandate_time",
+       "reason": null,
+       "state": "verified"
+      },
+      {
+       "at": "constraints[0]",
+       "check": "payment.amount_range",
+       "reason": null,
+       "state": "verified"
+      },
+      {
+       "at": "constraints[1]",
+       "check": "payment.budget",
+       "reason": "budget_exceeded",
+       "state": "contradicted"
+      },
+      {
+       "at": "constraints[2]",
+       "check": "payment.agent_recurrence",
+       "reason": "frequency_too_close",
+       "state": "contradicted"
+      }
+     ],
+     "state": "contradicted"
+    }
+   ],
+   "met": false
+  }
+ },
+ "states": {
+  "admission": "admitted",
+  "policy": {
+   "met": true,
+   "unmet": []
+  },
+  "refusal_class": null,
+  "subjects": {
+   "holder_binding": {
+    "reasons": [],
+    "state": "verified"
+   },
+   "issuer_identity": {
+    "reasons": [
+     "self_asserted",
+     "self_asserted",
+     "self_asserted",
+     "self_asserted",
+     "self_asserted",
+     "self_asserted"
+    ],
+    "state": "not_evaluated"
+   },
+   "producer_signature": {
+    "reasons": [
+     "not_present"
+    ],
+    "state": "not_evaluated"
+   },
+   "sealed_content": {
+    "reasons": [],
+    "state": "verified"
+   },
+   "time_anchor": {
+    "reasons": [
+     "not_present"
+    ],
+    "state": "not_evaluated"
+   }
+  }
+ },
+ "vector": "payments_budget_and_recurrence"
+}

@@ -28,7 +28,7 @@ class TestAp2ConformanceVectors(unittest.TestCase):
         r = rc.run()
         self.assertTrue(r["conformant"], r)
         statuses = {x["vector"]: x["status"] for x in r["results"]}
-        self.assertEqual(len(statuses), 61, statuses)   # 1.11.0: + producer_pq_stripped_pinned, producer_pq_stripped_classical_pin (SPEC §5); 1.10.0: + issuer_alg_not_es256 (SPEC §6 step 2), issuer_x5c_key_purpose_not_signing (§6 step 7); 1.8.1: + sd_jwt_no_separator, sd_jwt_empty_component, sd_jwt_no_trailing_tilde, holder_sd_hash_mismatch_no_key (SPEC §6 step 2, RFC 9901 §4); 1.7.3: + key_header_jwk_differs, key_header_x5c_differs, key_material_not_used (SPEC §2 (d), no producer block); 1.7.2: + sd_number_fraction, sd_number_integral_literal (the SDK budget number) and their two _accepted twins (under accept_integral_floats); 1.7.1: + sd_disclosures_too_deep (SPEC §6 step 2, the depth of the resolved claims); 1.7.0: + 3 SD-JWT processing-rule vectors (SPEC §6 step 2, RFC 9901 §7.1 steps 3.c.ii.2 and 4); 1.1.0: + anchor_valid (real token, probe TSA) and anchor_wrong_digest; 1.4.0: + 9 closed-schema vectors (SPEC §9); 1.5.0: + 9 anchors vectors (SPEC §3.3); 1.5.4: + 3 producer-block vectors (SPEC §5); 1.6.0: + 13 states vectors (SPEC §6.9)
+        self.assertEqual(len(statuses), 90, statuses)   # 1.12.0: + 29 (SPEC §2.2, §2.3, §2.4, §4.1, §14; make_vectors_1120.py); 1.11.0: + producer_pq_stripped_pinned, producer_pq_stripped_classical_pin (SPEC §5); 1.10.0: + issuer_alg_not_es256 (SPEC §6 step 2), issuer_x5c_key_purpose_not_signing (§6 step 7); 1.8.1: + sd_jwt_no_separator, sd_jwt_empty_component, sd_jwt_no_trailing_tilde, holder_sd_hash_mismatch_no_key (SPEC §6 step 2, RFC 9901 §4); 1.7.3: + key_header_jwk_differs, key_header_x5c_differs, key_material_not_used (SPEC §2 (d), no producer block); 1.7.2: + sd_number_fraction, sd_number_integral_literal (the SDK budget number) and their two _accepted twins (under accept_integral_floats); 1.7.1: + sd_disclosures_too_deep (SPEC §6 step 2, the depth of the resolved claims); 1.7.0: + 3 SD-JWT processing-rule vectors (SPEC §6 step 2, RFC 9901 §7.1 steps 3.c.ii.2 and 4); 1.1.0: + anchor_valid (real token, probe TSA) and anchor_wrong_digest; 1.4.0: + 9 closed-schema vectors (SPEC §9); 1.5.0: + 9 anchors vectors (SPEC §3.3); 1.5.4: + 3 producer-block vectors (SPEC §5); 1.6.0: + 13 states vectors (SPEC §6.9)
         self.assertEqual(statuses.get("kb_jwt_valid"), "PASS", statuses)   # 1.4.0: the KB-JWT positive control
         # the set must contain the positive control — an always-reject verifier must fail
         self.assertEqual(statuses.get("valid_signed"), "PASS", statuses)
@@ -387,9 +387,18 @@ class TestAp2ConformanceVectors(unittest.TestCase):
                 flags += ["--min-anchors", str(min_anchors)]
             out = subprocess.run(["node", os.path.join(_HERE, "verifiers", "js", "ap2-verify.mjs"), path] + flags, capture_output=True, text=True, encoding="utf-8")
             return json.loads(out.stdout)
-        r = rc.run(verify_fn=js_verify, backends={"ml-dsa-65": True}, tools={"openssl": False})   # the probe above: this Node checks ML-DSA-65; it calls no openssl
+        jd = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, jd, ignore_errors=True)
+
+        def js_payments(path):   # SPEC §14, the JS verifier's library function
+            m = os.path.join(jd, "m.json")
+            with open(m, "w", encoding="utf-8") as f:
+                json.dump([{"name": "v", "path": path, "flags": []}], f)
+            out = subprocess.run(["node", os.path.join(_HERE, "verifiers", "js", "payments_many.mjs"), os.path.join(_HERE, "verifiers", "js", "ap2-verify.mjs"), m],
+                                 capture_output=True, text=True, encoding="utf-8", timeout=120)
+            return json.loads(out.stdout)["v"]
+        r = rc.run(verify_fn=js_verify, backends={"ml-dsa-65": True}, tools={"openssl": False}, payments_fn=js_payments)   # the probe above: this Node checks ML-DSA-65; it calls no openssl
         self.assertTrue(r["conformant"], r)
-        self.assertEqual(len(r["results"]), 61)   # 1.11.0: + producer_pq_stripped_pinned, producer_pq_stripped_classical_pin; 1.10.0: + issuer_alg_not_es256, issuer_x5c_key_purpose_not_signing (SKIP here: openssl); 1.8.1: + 3 SD-JWT grammar vectors and holder_sd_hash_mismatch_no_key; 1.7.3: + key_header_jwk_differs, key_header_x5c_differs, key_material_not_used (SPEC §2 (d)); 1.7.2: + sd_number_fraction, sd_number_integral_literal and their two _accepted twins; 1.7.1: + sd_disclosures_too_deep; 1.7.0: + 3 SD-JWT processing-rule vectors; 1.5.0: + 9 anchors vectors; 1.5.4: + 3 producer-block vectors; 1.6.0: + 13 states vectors
+        self.assertEqual(len(r["results"]), 90)   # 1.12.0: + 29; 1.11.0: + producer_pq_stripped_pinned, producer_pq_stripped_classical_pin; 1.10.0: + issuer_alg_not_es256, issuer_x5c_key_purpose_not_signing (SKIP here: openssl); 1.8.1: + 3 SD-JWT grammar vectors and holder_sd_hash_mismatch_no_key; 1.7.3: + key_header_jwk_differs, key_header_x5c_differs, key_material_not_used (SPEC §2 (d)); 1.7.2: + sd_number_fraction, sd_number_integral_literal and their two _accepted twins; 1.7.1: + sd_disclosures_too_deep; 1.7.0: + 3 SD-JWT processing-rule vectors; 1.5.0: + 9 anchors vectors; 1.5.4: + 3 producer-block vectors; 1.6.0: + 13 states vectors
         needs_openssl = sorted(n[:-len(".expected.json")] for n in os.listdir(os.path.join(_HERE, "spec", "vectors", "ap2")) if n.endswith(".expected.json")
                                and "openssl" in json.load(open(os.path.join(_HERE, "spec", "vectors", "ap2", n), encoding="utf-8")).get("requires", []))
         self.assertEqual(sorted(x["vector"] for x in r["results"] if x["status"] == "SKIP"), needs_openssl)   # SKIP = exactly the openssl vectors (1.6.0)
@@ -418,7 +427,7 @@ class TestExpectedFilesAndBackend(unittest.TestCase):
                           if "requires_backend" in json.load(open(p, encoding="utf-8")))
         here = set(mv.unmeasurable_here())   # 1.11.0: without openssl its vectors cannot be measured here (CI cell without tools)
         self.assertEqual([v for v in declared if v not in here], mv.measured_backend_dependence())
-        self.assertEqual(len(declared), 21, declared)   # 1.6.0: 21 (the states block also depends on the backend)
+        self.assertEqual(len(declared), 23, declared)   # 1.12.0: + issuer_mldsa_valid, issuer_mldsa_signature_altered; 1.6.0: 21 (the states block also depends on the backend)
         self.assertTrue(ap2._sigsuite.MLDSA_AVAILABLE)   # the measurement restored the backend
 
     def test_without_the_backend_the_marked_vectors_are_skip_and_the_rest_pass(self):
@@ -432,10 +441,10 @@ class TestExpectedFilesAndBackend(unittest.TestCase):
             import make_vectors_154 as mv   # 1.11.0: plus the vectors whose required tool (openssl) is absent here, SKIP too
             declared = {json.load(open(p, encoding="utf-8"))["vector"] for p in glob.glob(os.path.join(self.VDIR, "*.expected.json"))
                         if "requires_backend" in json.load(open(p, encoding="utf-8"))}
-            self.assertEqual(len(declared), 21)
+            self.assertEqual(len(declared), 23)
             skipped = declared | set(mv.unmeasurable_here())
             self.assertEqual(sorted(v for v, x in st.items() if x == "SKIP"), sorted(skipped), st)
-            self.assertEqual(sum(v == "PASS" for v in st.values()), 61 - len(skipped), st)   # 40 where openssl is installed   # 1.11.0: + the two stripped-block vectors (a classical block alone: the same verdict without the backend, measured); 1.10.0: + issuer_alg_not_es256, issuer_x5c_key_purpose_not_signing (no producer block); 1.8.1: + the four new vectors (no producer block); 1.7.3: + the three key-source vectors (no producer block); 1.7.2: + sd_number_fraction, sd_number_integral_literal and their two _accepted twins (no producer block); 1.7.1: + sd_disclosures_too_deep (no producer block); 1.7.0: + sd_digest_repeated, sd_digest_repeated_sd, sd_claim_name_reserved (no producer block: no backend dependence)
+            self.assertEqual(sum(v == "PASS" for v in st.values()), 90 - len(skipped), st)   # 40 where openssl is installed   # 1.11.0: + the two stripped-block vectors (a classical block alone: the same verdict without the backend, measured); 1.10.0: + issuer_alg_not_es256, issuer_x5c_key_purpose_not_signing (no producer block); 1.8.1: + the four new vectors (no producer block); 1.7.3: + the three key-source vectors (no producer block); 1.7.2: + sd_number_fraction, sd_number_integral_literal and their two _accepted twins (no producer block); 1.7.1: + sd_disclosures_too_deep (no producer block); 1.7.0: + sd_digest_repeated, sd_digest_repeated_sd, sd_claim_name_reserved (no producer block: no backend dependence)
             # the bench can fail: the same run with one marker removed reports that vector FAIL, not SKIP
             d = self._copy(); p = os.path.join(d, "valid_signed.expected.json")
             e = json.load(open(p, encoding="utf-8")); del e["requires_backend"]; json.dump(e, open(p, "w", encoding="utf-8"))
@@ -454,12 +463,32 @@ class TestExpectedFilesAndBackend(unittest.TestCase):
                     lambda e: e.__setitem__("requires_backend", []), lambda e: e.__setitem__("requires_backend", "ml-dsa-65"),
                     lambda e: e["policy"].__setitem__("require_pqc", True), lambda e: e["normative"].__setitem__("mldsa_backend", True),
                     lambda e: e["normative"].pop("anchors_verified"), lambda e: e.__setitem__("report", {"refusal": "x"}),
+                    lambda e: e.__setitem__("report", {"errors": "x"}), lambda e: e.__setitem__("report", {"payments": {"met": True}}),
                     lambda e: e.__setitem__("vector", "another"), lambda e: e.__setitem__("requires", ["openssl", "openssl"])):
             e = json.loads(json.dumps(orig)); mut(e); json.dump(e, open(p, "w", encoding="utf-8"))
             with self.assertRaises(rc.VectorSetError):
                 rc.run(vector_dir=d)
         json.dump(orig, open(p, "w", encoding="utf-8"))
         self.assertTrue(rc.run(vector_dir=d)["conformant"])
+
+    def test_each_1_12_report_key_is_compared(self):
+        """1.12.0 — SPEC §7: an expected file whose `errors`, `mandate_types`, `statuses`, `receipt_references` or `payments`
+        is not what the verifier reports is that vector's FAIL, not ignored; without a payment evaluation, SKIP."""
+        import run_ap2_conformance as rc
+        for name, key, change in (("status_sub_mismatch", "errors", lambda v: v.__setitem__(0, "x")), ("mandate_type_declared", "mandate_types", lambda v: v.reverse()),
+                                  ("status_snapshots", "statuses", lambda v: v[1].__setitem__("state", "valid")),
+                                  ("receipt_references", "receipt_references", lambda v: v.pop()), ("payments_met", "payments", lambda v: v.__setitem__("met", False))):
+            d = self._copy(); p = os.path.join(d, name + ".expected.json")
+            with open(p, encoding="utf-8") as f:
+                e = json.load(f)
+            change(e["report"][key])
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(e, f)
+            got = [x for x in rc.run(vector_dir=d)["results"] if x["status"] == "FAIL"]
+            self.assertEqual([(x["vector"], list(x["diffs"])) for x in got], [(name, ["report." + key])])
+        skipped = [x["vector"] for x in rc.run(verify_fn=ap2.verify_evidence)["results"] if x["status"] == "SKIP"]
+        self.assertEqual([v for v in skipped if v.startswith("payments_")], sorted(n[:-len(".expected.json")] for n in os.listdir(self.VDIR)
+                                                                                  if n.startswith("payments_") and n.endswith(".expected.json")))
 
     def test_broken_vector_set_is_exit_2_not_a_fail(self):
         # NEMESIS 1.5.4: a broken expected file was a traceback (exit 1, read as "not conformant"), a repeated key kept its

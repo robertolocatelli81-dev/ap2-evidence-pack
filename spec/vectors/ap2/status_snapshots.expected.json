@@ -1,0 +1,105 @@
+{
+ "description": "Four mandates naming entries 0-3 of a Token Status List (SPEC §2.3): valid, invalid (revoked), suspended at the token's iat, and one with no snapshot — not_captured. A revoked mandate does not make the pack invalid.",
+ "normative": {
+  "anchors_verified": 0,
+  "bindings_ok": true,
+  "digest_ok": true,
+  "policy_ok": true,
+  "pq_protected": false,
+  "producer_ok": null,
+  "producer_present": false,
+  "producer_trusted": null,
+  "rfc3161_claimed": false,
+  "rfc3161_verified": null,
+  "self_asserted_only": true,
+  "valid": true
+ },
+ "policy": {},
+ "report": {
+  "statuses": [
+   {
+    "at": "2026-01-01T00:00:00Z",
+    "captured": "supplied",
+    "draft": "draft-ietf-oauth-status-list-21",
+    "exp": 4102444800,
+    "iat": 1767225600,
+    "idx": 0,
+    "key_source": "supplied",
+    "state": "valid",
+    "uri": "https://status.example/lists/1",
+    "value": 0
+   },
+   {
+    "at": "2026-01-01T00:00:00Z",
+    "captured": "supplied",
+    "draft": "draft-ietf-oauth-status-list-21",
+    "exp": 4102444800,
+    "iat": 1767225600,
+    "idx": 1,
+    "key_source": "supplied",
+    "state": "invalid",
+    "uri": "https://status.example/lists/1",
+    "value": 1
+   },
+   {
+    "at": "2026-01-01T00:00:00Z",
+    "captured": "supplied",
+    "draft": "draft-ietf-oauth-status-list-21",
+    "exp": 4102444800,
+    "iat": 1767225600,
+    "idx": 2,
+    "key_source": "supplied",
+    "state": "suspended",
+    "uri": "https://status.example/lists/1",
+    "value": 2
+   },
+   {
+    "idx": 3,
+    "state": "not_captured",
+    "uri": "https://status.example/lists/1"
+   }
+  ]
+ },
+ "states": {
+  "admission": "admitted",
+  "policy": {
+   "met": true,
+   "unmet": []
+  },
+  "refusal_class": null,
+  "subjects": {
+   "holder_binding": {
+    "reasons": [
+     "not_present"
+    ],
+    "state": "not_evaluated"
+   },
+   "issuer_identity": {
+    "reasons": [
+     "self_asserted",
+     "self_asserted",
+     "self_asserted",
+     "self_asserted"
+    ],
+    "state": "not_evaluated"
+   },
+   "producer_signature": {
+    "reasons": [
+     "not_present"
+    ],
+    "state": "not_evaluated"
+   },
+   "sealed_content": {
+    "reasons": [],
+    "state": "verified"
+   },
+   "time_anchor": {
+    "reasons": [
+     "not_present"
+    ],
+    "state": "not_evaluated"
+   }
+  }
+ },
+ "vector": "status_snapshots"
+}

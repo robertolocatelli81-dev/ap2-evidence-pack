@@ -23,6 +23,11 @@ Third-party material in this repository, not under the copyright above:
 - spec/vectors/ap2_certs/ds_cert_sdjwt.pem and issuer_cert_sdjwt.pem: the sample certificates of
   google-agentic-commerce/AP2 (code/samples/certs/, commit e1ea56db…), Apache-2.0, copied verbatim; source and sha256
   in spec/vectors/ap2_certs/README.md.
+- spec/vectors/rfc9964/a1_mldsa65.json: the ML-DSA-65 JOSE example (public key and JWS) of RFC 9964 Appendix A.1, and
+  spec/vectors/status_list/draft21_appendix_c.json: the test vectors of draft-ietf-oauth-status-list-21 Appendix C —
+  unmodified portions of IETF documents, attributed to the IETF, under the IETF Trust's Legal Provisions 5.0 §3.c.iii
+  (trustee.ietf.org/documents/trust-legal-provisions/tlp-5/, read on 2026-11-25); sources and sha256 in the README.md of
+  each directory.
 - The minor units in ap2_evidence.py (MINOR_UNITS) and verifiers/js/ap2-verify.mjs are the ISO 4217 minor units of five
   currencies (EUR, USD, GBP, CHF 2; JPY 0), facts; no currency list is distributed here.
 The NIST beacon serialization in ap2_nist_beacon.py was cross-checked with clcert/beacon-verifier (MIT); no code of it
