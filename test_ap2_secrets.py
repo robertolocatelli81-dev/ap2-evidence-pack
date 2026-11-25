@@ -440,11 +440,16 @@ class Inputs112(Base):
                 with open(self.pack, encoding="utf-8") as f:
                     self.assertEqual(json.load(f)["status_snapshots"][0]["key"]["jwk"], spub)
                 self.clean()
+        for kw in ({"status_keys": {self.d64: spub}}, {"status_keys": {"o": spub}}, {"mandate_types": {"o": self.d64}}, {"mandate_types": {self.d64: "mandate.payment.1"}}):
+            r, text = self.call(ap2.build_evidence, [{"name": "o", "sd_jwt": root}], self.pack, keys={"o": pub}, **kw)
+            self.assertIsInstance(r, ap2.Ap2EvidenceError, kw); self.none(list(kw), *text)
         tok, k, sk = self.file("t.sdjwt", root), self.file("k.json", json.dumps(pub)), self.file("s.json", json.dumps(dict(spub, d=self.d64)))
         st = self.file("st.jwt", sm.token())
         for args, rc in ((["--status-key", "o=" + sk, "--status-token", "o=" + st], 1), (["--status-key", "o=" + json.dumps(dict(spub, d=self.d64)), "--status-token", "o=" + st], 2),
                          (["--status-key", self.d64, "--status-token", "o=" + st], 2), (["--status-token", "o=" + self.d64], 2), (["--mandate-type", self.d64 + "=x"], 1),
-                         (["--mandate-type", self.d64 + "=x", "--mandate-type", self.d64 + "=x"], 2), (["--status-fetch", self.d64], 1)):
+                         (["--mandate-type", self.d64 + "=x", "--mandate-type", self.d64 + "=x"], 2), (["--status-fetch", self.d64], 1),
+                         (["--status-key", self.d64 + "=" + sk, "--status-key", self.d64 + "=" + sk], 2), (["--status-fetch", self.d64, "--status-fetch", self.d64], 2),
+                         (["--mandate-type", "o=" + self.d64], 1)):
             p = self.cli("build", self.pack, "o=" + tok, "--key", "o=" + k, *args)
             self.assertEqual(p.returncode, rc, (args[0], p.stderr)); self.none(args[0], p.stdout, p.stderr); self.assertEqual(os.listdir(self.out), [])
 

@@ -72,7 +72,7 @@ A minor version: it adds members and checks a pack may carry; a pack without the
   that limit (3.13 with it turned off) three million digits took 5 s, and under `accept_integral_floats` an exponent with 5000 leading
   zeros was refused by the reference and read by the JS verifier. `test_ap2_numbers.py` (one test).
 - `verifiers/states_controls.py`: the control of `holder_binding` knows the chain hop of 1.9.0 (no vector had one).
-- 69 tests in five new files (68 fail on 1.11.1; the other is a control) and one each in `test_ap2_conformance.py` and
+- 69 tests in five new files (68 fail on 1.11.1 and on 1.11.2, on Python 3.9, 3.13 and 3.14; the other is a control) and one each in `test_ap2_conformance.py` and
   `test_ap2_numbers.py`; `verifiers/differential_oracle.py`: 919 comparisons, 0
   disagreements (13 declared). Generated packs outside the suite: 10 400 through `verify` and 3 000 through
   `payments`, the same answer of the two verifiers on each.
