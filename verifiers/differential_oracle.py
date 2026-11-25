@@ -237,8 +237,11 @@ def _reason_head(text):
     return m.group(1) if m and m.group(1) in V112_REASONS else ("mandate_type_member" if "mandate_type must be" in str(text) else "other")
 
 
-V112_REASONS = ("vct_form_unsupported", "vct_missing", "vct_mismatch", "mandate_type_chain")
-V112_PREFIXES = ("mt-", "rr-", "chain-")
+V112_REASONS = ("vct_form_unsupported", "vct_missing", "vct_mismatch", "mandate_type_chain", "status_reference_mismatch",
+                "status_token_malformed", "status_token_crit", "status_token_header", "status_token_signature_invalid",
+                "status_token_sub_mismatch", "status_token_claims", "status_token_expired_at_capture", "status_list_malformed",
+                "status_list_too_large", "status_index_out_of_bounds", "status_snapshot_without_status_list", "status_capture_time_invalid")
+V112_PREFIXES = ("mt-", "rr-", "chain-", "st-")
 
 
 def run(cmd, path, flags):
@@ -271,7 +274,9 @@ def run(cmd, path, flags):
                json.dumps(r.get("bindings_not_recorded"), sort_keys=True),   # 1.9.0 — SPEC §4: found over the issuer JWT, not recorded
                # 1.12.0 — SPEC §2.2: each artifact's checked mandate_type, or the reason of its error
                tuple(_reason_head(a["error"]) if "error" in a else a.get("mandate_type") for a in (r.get("artifacts") or [])),
-               json.dumps(r.get("receipt_references"), sort_keys=True))   # 1.12.0 — SPEC §4.1: both definitions of `reference`
+               json.dumps(r.get("receipt_references"), sort_keys=True),   # 1.12.0 — SPEC §4.1: both definitions of `reference`
+               # 1.12.0 — SPEC §2.3: each artifact's status at the snapshot's time (or not captured), or the reason of its error
+               tuple(_reason_head(a["error"]) if "error" in a else json.dumps(a.get("status"), sort_keys=True) for a in (r.get("artifacts") or [])))
         return (r.get("valid"), r.get("digest_ok"), r.get("bindings_ok"), prod.get("present"), prod.get("ok"), prod.get("trusted"),
                 r.get("pq_protected"), ts.get("claimed"), ts.get("verified"), ts.get("granted"), ts.get("imprint_ok"), ts.get("gen_time"),
                 r.get("policy_ok"), r.get("self_asserted_only"), r.get("chain_verified"), tuple(r.get("provenance_classes") or ()),
@@ -648,6 +653,59 @@ def _v112_cases(d, w):
         ap2.build_evidence([{"name": "pay", "sd_jwt": chain}, {"name": "receipt", "sd_jwt": rec}], p,
                            keys={"pay": {k: root[k] for k in ("kty", "crv", "x", "y")}, "receipt": rjwk})
         cases["rr-%d" % n] = (p, [])
+    cases.update(_status_cases(d, w))
+    return cases
+
+
+def _status_cases(d, w):
+    """1.12.0 — SPEC §2.3: packs with a Status List Token snapshot (test_ap2_status_list.StatusMaker) and their mutants."""
+    import ap2_evidence as ap2
+    from test_ap2_status_list import StatusMaker
+    sm, cases = StatusMaker(d, 21), {}
+    for n, kw in enumerate(({"vals": {3: 1}}, {"vals": {3: 2}, "bits": 2}, {"vals": {}}, {"vals": {3: 3}, "bits": 4},
+                            {"vals": {3: 0x80}, "bits": 8}, {"no_token": True}, {"status": "nope"}, {"status": {"other": {}}},
+                            {"vals": {3: 1}, "key": "supplied"})):
+        cases["st-%d" % n] = (sm.pack("st%d" % n, **kw), [])
+    base = _load(sm.pack("stbase", vals={3: 1}))
+    def mut(name, f):
+        e = copy.deepcopy(base); f(e); cases["st-" + name] = (w("st_" + name, json.dumps(rehash(e))), [])
+    sn = lambda e: e["status_snapshots"][0]  # noqa: E731
+    tok = base["status_snapshots"][0]["token"]
+    resign = lambda **k: sm.token(**k)  # noqa: E731
+    mut("idx-changed", lambda e: sn(e).__setitem__("idx", 4))
+    mut("uri-changed", lambda e: sn(e).__setitem__("uri", "https://x.example"))
+    mut("token-tampered", lambda e: sn(e).__setitem__("token", tok[:-3] + ("AAA" if tok[-3:] != "AAA" else "BBB")))
+    mut("token-two-parts", lambda e: sn(e).__setitem__("token", tok.rsplit(".", 1)[0]))
+    mut("token-not-ascii", lambda e: sn(e).__setitem__("token", tok + "\u00e9"))
+    mut("typ-wrong", lambda e: sn(e).__setitem__("token", resign(typ="jwt")))
+    mut("typ-case", lambda e: sn(e).__setitem__("token", resign(typ="application/StatusList+JWT")))
+    mut("alg-none", lambda e: sn(e).__setitem__("token", resign(alg="none")))
+    mut("crit", lambda e: sn(e).__setitem__("token", resign(crit=True)))
+    mut("sub-other", lambda e: sn(e).__setitem__("token", resign(sub="https://other.example")))
+    mut("no-iat", lambda e: sn(e).__setitem__("token", resign(iat=None)))
+    mut("iat-string", lambda e: sn(e).__setitem__("token", resign(iat="1")))
+    mut("expired", lambda e: sn(e).__setitem__("token", resign(exp=1000)))
+    mut("ttl-zero", lambda e: sn(e).__setitem__("token", resign(ttl=0)))
+    mut("bits-3", lambda e: sn(e).__setitem__("token", resign(bits=3)))
+    mut("bits-true", lambda e: sn(e).__setitem__("token", resign(bits=True)))
+    mut("lst-trailing", lambda e: sn(e).__setitem__("token", resign(trailing=True)))
+    mut("lst-truncated", lambda e: sn(e).__setitem__("token", resign(truncated=True)))
+    mut("lst-not-zlib", lambda e: sn(e).__setitem__("token", resign(lst="AAAA")))
+    mut("idx-out-of-bounds", lambda e: sn(e).__setitem__("token", resign(lst="eJwDAAAAAAE")))   # zlib of b"": an empty list
+    mut("extra-claim", lambda e: sn(e).__setitem__("token", resign(extra=True)))
+    mut("key-other", lambda e: sn(e)["key"].__setitem__("jwk", sm.other_jwk))
+    mut("captured-fetched-no-time", lambda e: sn(e).__setitem__("captured", "fetched"))
+    mut("fetched-time-supplied", lambda e: sn(e).__setitem__("fetched_utc", "2026-01-01T00:00:00Z"))
+    mut("unknown-key", lambda e: sn(e).__setitem__("zz", 1))
+    mut("unknown-key-in-key", lambda e: sn(e)["key"].__setitem__("zz", 1))
+    mut("source-other", lambda e: sn(e)["key"].__setitem__("source", "jwks"))
+    mut("artifact-absent", lambda e: sn(e).__setitem__("artifact", "nope"))
+    mut("duplicate", lambda e: e["status_snapshots"].append(copy.deepcopy(sn(e))))
+    mut("empty-list", lambda e: e.__setitem__("status_snapshots", []))
+    mut("created-not-a-date", lambda e: e.__setitem__("created_utc", "2026-02-30T00:00:00Z"))
+    mut("created-year-0", lambda e: e.__setitem__("created_utc", "0000-01-01T00:00:00Z"))
+    for k, v in (("idx", -1), ("idx", True), ("idx", "3"), ("uri", 1), ("captured", "Supplied"), ("token", None)):
+        mut("type-%s-%s" % (k, str(v)), lambda e, k=k, v=v: sn(e).__setitem__(k, v))
     return cases
 
 

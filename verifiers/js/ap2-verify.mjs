@@ -15,6 +15,7 @@ import { statSync, accessSync, readFileSync, openSync, fstatSync, readSync, clos
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash, createPublicKey, verify as cryptoVerify } from "node:crypto";
+import { inflateSync } from "node:zlib";
 
 const MAX_DEPTH = 512, MAX_BYTES = 64 * 1024 * 1024, SAFE = 2 ** 53 - 1;
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -336,7 +337,8 @@ const T = {
 const TOP_KEYS = { evidence_format: [T.str, 1], subject: [T.str, 1], created_utc: [T.str, 1], artifacts: [T.list, 1], bindings: [T.list, 0], honest_scope: [T.str, 1],
                    evidence_digest_sha256: [T.str, 1], rfc3161_timestamp: [T.obj, 0], producer_signatures: [T.obj, 0],
                    anchors: [[(v) => isList(v) && v.length > 0, "a non-empty list"], 0],   // 1.5.0 — SPEC §3.3
-                   not_before: [T.obj, 0] };   // 1.8.0 — SPEC §12
+                   not_before: [T.obj, 0],   // 1.8.0 — SPEC §12
+                   status_snapshots: [[(v) => isList(v) && v.length > 0, "a non-empty list"], 0] };   // 1.12.0 — SPEC §2.3
 const ANCHOR_MECHANISMS = ["rfc3161"];   // SPEC §3.3: the mechanisms this revision defines; any other is a refusal naming it
 const ANCHOR_RFC3161_KEYS = { mechanism: [[(v) => v === "rfc3161", '"rfc3161"'], 1], tsr_b64: [T.str, 1], tsa_url: [T.str, 0], note: [T.str, 0] };
 const DIGEST_EXCLUDED = ["evidence_digest_sha256", "rfc3161_timestamp", "producer_signatures", "anchors"];   // SPEC §3 (1.5.0: + anchors)
@@ -486,6 +488,59 @@ function receiptReferences(arts) {   // 1.12.0 — SPEC §4.1, the reference's r
   const out = [];
   for (const a of arts) { const rc = a.resolved; if (!isObj(rc) || typeof rc.reference !== "string") continue; const v = rc.reference;
     out.push({ in: a.name, reference: v, issuer_jwt: forms.filter(([n, ij]) => ij === v && n !== a.name).map(([n]) => n), sd_hash: forms.filter(([n, , sh]) => sh === v && n !== a.name).map(([n]) => n) }); }
+  return out;
+}
+// ---- Token Status List snapshot (SPEC §2.3, 1.12.0): the reference's status_reference / check_status_snapshot ----
+const STATUS_NAMES = { 0: "valid", 1: "invalid", 2: "suspended" };
+const MAX_STATUS_LIST_BYTES = 16 * 1024 * 1024;
+const SNAP_KEYS = { artifact: [[(v) => typeof v === "string" && v !== "", "a non-empty string"], 1], uri: [T.str, 1],
+  idx: [[(v) => Number.isSafeInteger(v) && v >= 0, "a non-negative integer"], 1], token: [T.str, 1], key: [T.obj, 1],
+  captured: [[(v) => v === "fetched" || v === "supplied", '"fetched" or "supplied"'], 1], fetched_utc: [T.str, 0] };
+const SNAP_KEY_KEYS = { jwk: [T.obj, 1], source: [[(v) => v === "supplied" || v === "artifact_issuer", '"supplied" or "artifact_issuer"'], 1] };
+function statusReference(resolved) {
+  if (!isObj(resolved) || !Object.hasOwn(resolved, "status")) return null;
+  const st = resolved.status; if (!isObj(st)) return "malformed";
+  if (!Object.hasOwn(st, "status_list")) return "other";
+  const sl = st.status_list;
+  if (!(isObj(sl) && Number.isSafeInteger(sl.idx) && sl.idx >= 0 && typeof sl.uri === "string" && sl.uri)) return "malformed";
+  return [sl.uri, sl.idx];
+}
+const sameMedia = (a, b) => { const x = mediaType(a), y = mediaType(b); return x !== null && y !== null && JSON.stringify(x) === JSON.stringify(y); };
+export function statusListValue(lst, bits, idx) {   // the reference's status_list_value (draft-21 §4.1, §8.3 steps 5-6)
+  let raw; try { raw = b64uDecode(lst); } catch (e) { throw new Refused("status_list_malformed: lst " + String(e.message ?? e)); }
+  let data;
+  try { const r = inflateSync(raw, { info: true, maxOutputLength: MAX_STATUS_LIST_BYTES }); data = r.buffer; if (r.engine.bytesWritten !== raw.length) throw new Error("trailing"); }
+  catch (e) { if (e.code === "ERR_BUFFER_TOO_LARGE") throw new Refused("status_list_too_large: more than " + MAX_STATUS_LIST_BYTES + " bytes once decompressed (SPEC §2.3)");
+    throw new Refused("status_list_malformed: the ZLIB stream is not whole (draft-21 §4.1 step 4)"); }
+  const pos = idx * bits;
+  if (Math.floor(pos / 8) >= data.length) throw new Refused("status_index_out_of_bounds: idx is beyond the list (draft-21 §8.3 step 6: the token MUST be rejected)");
+  const value = (data[Math.floor(pos / 8)] >> (pos % 8)) & ((1 << bits) - 1);
+  return value;
+}
+function checkStatusSnapshot(snap, [uri, idx], capturedAt) {
+  if (snap.uri !== uri || snap.idx !== idx) throw new Refused("status_reference_mismatch: the snapshot's uri/idx are not the artifact's status_list (SPEC §2.3)");
+  const tok = snap.token; const parts = /^[\x00-\x7f]*$/.test(tok) ? tok.split(".") : [];
+  if (parts.length !== 3) throw new Refused("status_token_malformed: not a compact JWS of three parts (draft-21 §5.1)");
+  let header, payload, sig;
+  try { header = jsonOf(b64uDecode(parts[0])); payload = jsonOf(b64uDecode(parts[1])); sig = b64uDecode(parts[2]); }
+  catch (e) { throw new Refused("status_token_malformed: " + String(e.message ?? e)); }
+  if (!isObj(header) || !isObj(payload)) throw new Refused("status_token_malformed: header and payload must be objects (RFC 7519 §7.2)");
+  if (Object.hasOwn(header, "crit")) throw new Refused("status_token_crit: a crit header parameter is not understood (RFC 7515 §4.1.11)");
+  const why = !Object.hasOwn(header, "alg") ? "alg_missing" : typeof header.alg !== "string" ? "alg_not_string" : header.alg !== "ES256" ? "alg_not_allowed"
+    : !Object.hasOwn(header, "typ") ? "typ_missing" : typeof header.typ !== "string" ? "typ_not_string" : !sameMedia(header.typ, "statuslist+jwt") ? "typ_mismatch" : null;
+  if (why) throw new Refused("status_token_header: " + why + " (typ statuslist+jwt, alg ES256; draft-21 §5.1)");
+  if (!es256Verify(Buffer.from(parts[0] + "." + parts[1], "ascii"), sig, snap.key.jwk)) throw new Refused("status_token_signature_invalid: the Status List Token does not verify under the snapshot's key (draft-21 §5.1 rule 2)");
+  if (payload.sub !== uri) throw new Refused("status_token_sub_mismatch: sub is not the referenced token's uri (draft-21 §8.3 step 4.a)");
+  if (!Number.isSafeInteger(payload.iat)) throw new Refused("status_token_claims: iat is REQUIRED, an integer (draft-21 §5.1)");
+  for (const k of ["exp", "ttl"]) if (Object.hasOwn(payload, k) && !(Number.isSafeInteger(payload[k]) && (k !== "ttl" || payload[k] > 0))) throw new Refused("status_token_claims: " + k + " must be " + (k === "ttl" ? "a positive" : "an") + " integer (draft-21 §5.1)");
+  if (Object.hasOwn(payload, "exp") && payload.exp <= capturedAt) throw new Refused("status_token_expired_at_capture: exp is not after the pack's created_utc (draft-21 §8.3 step 4.c)");
+  const sl = payload.status_list;
+  if (!(isObj(sl) && [1, 2, 4, 8].includes(sl.bits) && typeof sl.lst === "string")) throw new Refused("status_token_claims: status_list needs bits (1, 2, 4 or 8) and lst (string) (draft-21 §4.2)");
+  const value = statusListValue(sl.lst, sl.bits, idx);
+  const state = Object.hasOwn(STATUS_NAMES, value) ? STATUS_NAMES[value] : (value === 3 || (value >= 0x0c && value <= 0x0f)) ? "application_specific" : "reserved";
+  const out = { state, value, at: payload.iat >= 0 && payload.iat <= 253402300799 ? new Date(payload.iat * 1000).toISOString().replace(/\.\d{3}Z$/, "Z") : null,
+    iat: payload.iat, exp: Object.hasOwn(payload, "exp") ? payload.exp : null, uri, idx, captured: snap.captured, key_source: snap.key.source, draft: "draft-ietf-oauth-status-list-21" };
+  if (Object.hasOwn(snap, "fetched_utc")) out.fetched_utc = snap.fetched_utc;
   return out;
 }
 // ---- producer signatures ----
@@ -1128,6 +1183,11 @@ function verifyEvidenceInner(path, opts) {
       for (const [sub, keys] of [["key", KEY_KEYS], ["kb_jwt", KB_COPY_KEYS], ["verified_at_build", VAB_KEYS]]) checkUnknown(a[sub], "artifacts[" + i + "]." + sub, keys); });
     const sigs = ev.producer_signatures?.signatures; if (Array.isArray(sigs)) sigs.forEach((e, i) => checkUnknown(e, "producer_signatures.signatures[" + i + "]", ENTRY_KEYS));
     if ("not_before" in ev) parseNotBefore(ev.not_before);   // 1.8.0 — SPEC §12.2: closed at every level, before any check runs
+    (ev.status_snapshots ?? []).forEach((sn, i) => {   // 1.12.0 — SPEC §2.3: closed entries, one per artifact of the pack
+      checkClosed(sn, "status_snapshots[" + i + "]", SNAP_KEYS); checkClosed(sn.key, "status_snapshots[" + i + "].key", SNAP_KEY_KEYS);
+      if (!names.includes(sn.artifact)) throw new Refused("status_snapshots[" + i + "]: no artifact named " + JSON.stringify(sn.artifact) + " (SPEC §2.3)");
+      if (ev.status_snapshots.filter((x) => x.artifact === sn.artifact).length > 1) throw new Refused("status_snapshots[" + i + "]: a second snapshot of artifact " + JSON.stringify(sn.artifact) + " (SPEC §2.3)");
+      if ((sn.captured === "fetched") !== Object.hasOwn(sn, "fetched_utc")) throw new Refused("status_snapshots[" + i + "]: fetched_utc goes with captured fetched, and only with it (SPEC §2.3)"); });
   } catch (e) { return refuse(String(e.message ?? e), e instanceof UnknownMember ? "unknown_member" : e instanceof FormatUnsupported ? "format_unsupported" : "malformed"); }
   const e2 = Object.create(null); for (const k of Object.keys(ev)) if (!DIGEST_EXCLUDED.includes(k)) e2[k] = ev[k];
   const recomputed = sha256(Buffer.from(canon(e2), "utf-8")).toString("hex"); const digestOk = recomputed === ev.evidence_digest_sha256;
@@ -1159,11 +1219,19 @@ function verifyEvidenceInner(path, opts) {
       const claimsOk = canon(resolved) === canon(a.resolved_claims ?? null);
       let mtChecked = null;   // 1.12.0 — SPEC §2.2: the sealed type against the signed vct
       if (Object.hasOwn(a, "mandate_type") && sigOk && claimsOk) { checkMandateType(a.mandate_type, resolved, prevHop === null ? null : prevHop.mandateType); mtChecked = a.mandate_type; }
+      let statusRep = null;   // 1.12.0 — SPEC §2.3: the status at the snapshot's time, or "not_captured"; no network here
+      if (sigOk && claimsOk) { const snap = (ev.status_snapshots ?? []).find((x) => x.artifact === a.name) ?? null; const ref = statusReference(resolved);
+        if (!Array.isArray(ref)) { if (snap !== null) throw new Refused("status_snapshot_without_status_list: the artifact names no status_list (SPEC §2.3)");
+          statusRep = ref === null ? null : { state: ref === "other" ? "mechanism_not_supported" : "claim_malformed" }; }
+        else if (snap === null) statusRep = { state: "not_captured", uri: ref[0], idx: ref[1] };
+        else { const t = Date.parse(ev.created_utc);   // the reference's _epoch_utc: a string that is no calendar time is the snapshot's error
+          if (Number.isNaN(t) || ev.created_utc.startsWith("0000") || new Date(t).toISOString().replace(/\.\d{3}Z$/, "Z") !== ev.created_utc) throw new Refused("status_capture_time_invalid: created_utc is not a calendar time (SPEC §2.3)");
+          statusRep = checkStatusSnapshot(snap, ref, Math.floor(t / 1000)); } }
       const chainHop = (prevHop !== null && sigOk && claimsOk) ? { ...checkChainHop(parsed, resolved, prevHop.compact), from: a.key.chain_from } : null;   // 1.9.0 — SPEC §2.1
       const kb = verifyKbJwt(parsed, resolved, prevHop !== null);
       for (const k of ["verified", "signature_ok", "sd_hash_ok", "claims_recorded_not_validated"]) if (Object.hasOwn(a.kb_jwt, k) && (!Object.hasOwn(kb, k) || canon(a.kb_jwt[k]) !== canon(kb[k]))) throw new Refused("artifact kb_jwt." + k + " contradicts the KB-JWT (SPEC §9.1)");   // SPEC §9.1 (NEMESIS 2026-10-11)
       Object.assign(ignored, kb._ignored ?? {}); delete kb._ignored; const ign = {}; for (const k of Object.keys(ignored).sort(cmp)) if (ignored[k].length) ign[k] = ignored[k];   // SPEC §9.2: only the non-empty slots
-      artResults.push({ name: a.name, signature_ok: sigOk, claims_match: claimsOk, kb_jwt: kb, provenance_class: a.key?.provenance_class, self_asserted: selfAsserted, ignored: ign, ...(prov.ident ? { x5c_leaf: prov.ident } : {}), ...(chainHop ? { chain_hop: chainHop } : {}), ...(mtChecked !== null ? { mandate_type: mtChecked } : {}), ...(census.reserved ? { reserved_names_in_clear: { "...": census.reserved } } : {}) });
+      artResults.push({ name: a.name, signature_ok: sigOk, claims_match: claimsOk, kb_jwt: kb, provenance_class: a.key?.provenance_class, self_asserted: selfAsserted, ignored: ign, ...(prov.ident ? { x5c_leaf: prov.ident } : {}), ...(chainHop ? { chain_hop: chainHop } : {}), ...(mtChecked !== null ? { mandate_type: mtChecked } : {}), ...(statusRep ? { status: statusRep } : {}), ...(census.reserved ? { reserved_names_in_clear: { "...": census.reserved } } : {}) });
       allOk = allOk && sigOk && claimsOk && kb.verified !== false; forBindings.push({ name: a.name, compact: parsed.compact, resolved });
       if (sigOk && claimsOk) verifiedArts.push({ name: a.name, compact: parsed.compact, resolved });   // 1.12.0 — SPEC §4.1
       if (sigOk && claimsOk && typeof a.name === "string") chainSeen.set(a.name, { compact: parsed.compact, resolved, mandateType: Object.hasOwn(a, "mandate_type") ? a.mandate_type : null });

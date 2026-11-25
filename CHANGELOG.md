@@ -41,6 +41,15 @@ A minor version: it adds members and checks a pack may carry; a pack without the
   @ar-agents/ap2 0.3.1 and ap2-protocol-js 0.1.0, run not copied; every disagreement explained in SPEC §14.6 by the AP2
   sentence it rests on (no crash of either). `_verify_restrictions` now reads the pack through the same single-read
   snapshot as `payments`.
+- SPEC §2.3 (new), §9.1, both verifiers, `build --status-token / --status-fetch / --status-key`: a mandate whose claims
+  name a Token Status List entry (`status.status_list`, draft-ietf-oauth-status-list-21, in the RFC Editor queue on
+  2026-11-25) gets its Status List Token sealed in the pack (`status_snapshots`: the token, the key, supplied or fetched,
+  and when), checked at build as at verify; both verifiers report, offline, `valid`, `invalid` (revoked), `suspended`,
+  `application_specific` or `reserved` AT the token's `iat`, or `not_captured`; no network at verify. Every step of the
+  draft's §8.3 that fails is that artifact's error, named; a ZLIB stream with bytes after it, or inflating past 16 MiB,
+  is refused. Up to 1.11.0 a `status` claim was an ordinary claim. `test_ap2_status_list.py` (7 tests; the draft's
+  Appendix C vectors at 1, 2, 4 and 8 bits, 2^20 entries each, in both verifiers, `spec/vectors/status_list/`);
+  oracle, 47 status cases, 0 disagreements.
 
 ## 1.11.2 — 2026-11-26 — security: `build` sealed secrets given with a key or a URL
 

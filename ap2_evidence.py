@@ -1219,7 +1219,8 @@ _TOP_KEYS = {"evidence_format": (_is_str, "a string", True), "subject": (_is_str
              "artifacts": (_is_list, "a list", True), "bindings": (_is_list, "a list", False), "honest_scope": (_is_str, "a string", True),
              "evidence_digest_sha256": (_is_str, "a string", True), "rfc3161_timestamp": (_is_obj, "an object", False), "producer_signatures": (_is_obj, "an object", False),
              "anchors": (lambda v: isinstance(v, list) and len(v) > 0, "a non-empty list", False),   # 1.5.0 — SPEC §3.3
-             "not_before": (_is_obj, "an object", False)}   # 1.8.0 — SPEC §12
+             "not_before": (_is_obj, "an object", False),   # 1.8.0 — SPEC §12
+             "status_snapshots": (lambda v: isinstance(v, list) and len(v) > 0, "a non-empty list", False)}   # 1.12.0 — SPEC §2.3
 _ANCHOR_MECHANISMS = ("rfc3161",)   # SPEC §3.3: the mechanisms this revision defines; any other is a refusal naming it
 _ANCHOR_RFC3161_KEYS = {"mechanism": (lambda v: v == "rfc3161", '"rfc3161"', True), "tsr_b64": (_is_str, "a string", True),
                         "tsa_url": (_is_str, "a string", False), "note": (_is_str, "a string", False)}
@@ -2646,8 +2647,10 @@ def build_evidence(artifacts: List[Dict], out_path: str,
                    subject: str = "agentic-payment mandate evidence",
                    extra_tsa_urls: Optional[List[str]] = None,
                    accept_integral_floats: bool = False, not_before: Optional[Dict] = None,
-                   mandate_types: Optional[Dict[str, str]] = None) -> Dict:
-    """See `_build_evidence`. 1.12.0 (SPEC §2.2): `mandate_types` maps an artifact name (a hop N.i of a chain included) to
+                   mandate_types: Optional[Dict[str, str]] = None, status_tokens: Optional[Dict[str, str]] = None,
+                   status_keys: Optional[Dict[str, Dict]] = None, status_fetch: Optional[List[str]] = None) -> Dict:
+    """See `_build_evidence`. 1.12.0 (SPEC §2.3): `status_tokens` {name: Status List Token}, `status_fetch` [names whose
+    token is fetched from their status_list uri now], `status_keys` {name: JWK of the Status Issuer}: snapshots sealed. 1.12.0 (SPEC §2.2): `mandate_types` maps an artifact name (a hop N.i of a chain included) to
     the AP2 mandate type its Mandate Content's vct must equal; it is sealed in that entry as `mandate_type`. 1.7.2 (SPEC §3.1): without `accept_integral_floats` a token whose JSON writes a number with a
     fraction or an exponent (`10.0`, as the AP2 SDK writes every budget) is refused; with it an integral one is read as its
     integer, the pack records the integer (`resolved_claims`), and the result says so and lists the literals. A pack built
@@ -2657,7 +2660,8 @@ def build_evidence(artifacts: List[Dict], out_path: str,
     tok = _INTEGRAL_READ.set([] if accept_integral_floats else None)
     try:
         r = _build_evidence(artifacts, out_path, keys=keys, jwks_urls=jwks_urls, tsa_url=tsa_url, subject=subject,
-                            extra_tsa_urls=extra_tsa_urls, not_before=not_before, mandate_types=mandate_types)
+                            extra_tsa_urls=extra_tsa_urls, not_before=not_before, mandate_types=mandate_types,
+                            status_tokens=status_tokens, status_keys=status_keys, status_fetch=status_fetch)
         read = _INTEGRAL_READ.get()
     finally:
         _INTEGRAL_READ.reset(tok)
@@ -2673,7 +2677,8 @@ def _build_evidence(artifacts: List[Dict], out_path: str,
                     tsa_url: Optional[str] = None,
                     subject: str = "agentic-payment mandate evidence",
                     extra_tsa_urls: Optional[List[str]] = None, not_before: Optional[Dict] = None,
-                    mandate_types: Optional[Dict[str, str]] = None) -> Dict:
+                    mandate_types: Optional[Dict[str, str]] = None, status_tokens: Optional[Dict[str, str]] = None,
+                    status_keys: Optional[Dict[str, Dict]] = None, status_fetch: Optional[List[str]] = None) -> Dict:
     """artifacts: [{name, sd_jwt}]. not_before (1.8.0, SPEC §12): the block, sealed with the artifacts; refused
     (no file) when §12.2 refuses it or when its NB1/NB2 check does not verify at build. Verifies every artifact NOW, snapshots the key material
     used, records bindings, and writes ONE self-contained evidence file. Any artifact that
@@ -2726,6 +2731,22 @@ def _build_evidence(artifacts: List[Dict], out_path: str,
     mandate_types = {} if mandate_types is None else mandate_types   # 1.12.0 — SPEC §2.2: closed, before any key is fetched
     if not isinstance(mandate_types, dict):
         raise Ap2EvidenceError("mandate_types must be an object from artifact name to AP2 mandate type (SPEC §2.2)")
+    status_tokens = {} if status_tokens is None else status_tokens   # 1.12.0 — SPEC §2.3: names and shapes, before any fetch
+    status_keys = {} if status_keys is None else status_keys
+    status_fetch = [] if status_fetch is None else status_fetch
+    if not isinstance(status_tokens, dict) or not isinstance(status_keys, dict) or not isinstance(status_fetch, list):
+        raise Ap2EvidenceError("status_tokens and status_keys must be objects, status_fetch a list (SPEC §2.3)")
+    for what, given in (("status_tokens", status_tokens), ("status_keys", status_keys), ("status_fetch", status_fetch)):
+        for name in given:
+            if name not in hop_names:
+                raise Ap2EvidenceError(f"{what}: no artifact named {_jkey(name)} in this build (SPEC §2.3)")
+    if len(set(status_fetch)) != len(status_fetch) or set(status_fetch) & set(status_tokens):
+        raise Ap2EvidenceError("status_fetch: an artifact named twice, or both fetched and supplied (SPEC §2.3)")
+    if any(not isinstance(v, str) for v in status_tokens.values()) or any(not isinstance(v, dict) or not v for v in status_keys.values()):
+        raise Ap2EvidenceError("status_tokens values are compact JWTs (strings), status_keys values JWKs (non-empty objects) (SPEC §2.3)")
+    stray = sorted(set(status_keys) - set(status_tokens) - set(status_fetch))
+    if stray:
+        raise Ap2EvidenceError(f"status_keys: {_jkey(stray[0])} has no status token supplied or fetched (SPEC §2.3)")
     for name, mt in mandate_types.items():
         if name not in hop_names:
             raise Ap2EvidenceError(f"mandate_types: no artifact named {_jkey(name)} in this build (a hop of a chain is N.0, N.1, ...; SPEC §2.2)")
@@ -2797,12 +2818,39 @@ def _build_evidence(artifacts: List[Dict], out_path: str,
                         **({"mandate_type": mandate_types[a["name"]]} if a["name"] in mandate_types else {})})
         for_bindings.append({"name": a["name"], "compact": parsed["compact"],
                              "resolved_claims": v["resolved_claims"]})
+    created = _utcnow()
+    snapshots, not_captured = [], []   # 1.12.0 — SPEC §2.3: each Status List Token checked now, as verify will check it
+    for e in entries:
+        ref = status_reference(e["resolved_claims"])
+        named = e["name"] in status_tokens or e["name"] in status_fetch
+        if not isinstance(ref, tuple):
+            if named:
+                raise Ap2EvidenceError(f"artifact {e['name']!r}: a status token was given but the artifact names no status_list (SPEC §2.3)")
+            continue
+        if not named:
+            not_captured.append(e["name"])
+            continue
+        snap = {"artifact": e["name"], "uri": ref[0], "idx": ref[1], "captured": "supplied" if e["name"] in status_tokens else "fetched",
+                "key": {"jwk": status_keys[e["name"]], "source": "supplied"} if e["name"] in status_keys
+                else {"jwk": e["key"]["jwk"], "source": "artifact_issuer"}}
+        if snap["captured"] == "fetched":
+            snap["token"] = _fetch_status_token(ref[0])
+            snap["fetched_utc"] = _utcnow()
+        else:
+            snap["token"] = status_tokens[e["name"]].strip()
+        try:
+            check_status_snapshot(snap, ref, _epoch_utc(created))
+        except Ap2EvidenceError as ex:
+            raise Ap2EvidenceError(f"artifact {e['name']!r}: {ex} (build refused)") from ex
+        snapshots.append(dict(sorted(snap.items())))
     evidence = {
         "evidence_format": EVIDENCE_FORMAT, "subject": subject,
-        "created_utc": _utcnow(), "artifacts": entries,
+        "created_utc": created, "artifacts": entries,
         "bindings": find_bindings(for_bindings),
         "honest_scope": HONEST_SCOPE,
     }
+    if snapshots:
+        evidence["status_snapshots"] = snapshots
     if not_before is not None:   # 1.8.0 — SPEC §12: inside the digest; a producer does not write a block §12 refuses
         parse_not_before(not_before)
         chk = check_not_before(not_before, evidence, [{"signature_ok": True, "claims_match": True}] * len(entries), None)
@@ -2854,6 +2902,8 @@ def _build_evidence(artifacts: List[Dict], out_path: str,
             "rfc3161_anchored": evidence["rfc3161_timestamp"].get("anchored", False),
             "anchors_added": len(added), **({"anchors_failed": failed} if failed else {}),
             **({"mandate_types": dict(sorted(mandate_types.items()))} if mandate_types else {}),   # 1.12.0 (SPEC §2.2)
+            **({"status_captured": [x["artifact"] for x in snapshots]} if snapshots else {}),   # 1.12.0 (SPEC §2.3)
+            **({"status_not_captured": not_captured} if not_captured else {}),
             **({"receipt_references": receipt_references(for_bindings)} if receipt_references(for_bindings) else {}),   # 1.12.0 (SPEC §4.1)
             **({"key_material_not_used": not_used} if not_used else {}),   # 1.7.3 (SPEC §2 (d))
             **({"key_members_not_sealed": not_sealed} if not_sealed else {}),   # 1.11.2 (SPEC §2)
@@ -3668,6 +3718,15 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
             _check_unknown(e, f"producer_signatures.signatures[{i}]", _sigsuite.ENTRY_KEYS)
         if "not_before" in ev:   # 1.8.0 — SPEC §12.2: closed at every level, IBANs checked, before any check runs
             parse_not_before(ev["not_before"])
+        for i, sn in enumerate(ev.get("status_snapshots", [])):   # 1.12.0 — SPEC §2.3: closed entries, one per artifact of the pack
+            _check_closed(sn, f"status_snapshots[{i}]", _SNAP_KEYS)
+            _check_closed(sn["key"], f"status_snapshots[{i}].key", _SNAP_KEY_KEYS)
+            if sn["artifact"] not in names:
+                raise Ap2EvidenceError(f"status_snapshots[{i}]: no artifact named {_jkey(sn['artifact'])} (SPEC §2.3)")
+            if sum(1 for x in ev["status_snapshots"] if x["artifact"] == sn["artifact"]) > 1:
+                raise Ap2EvidenceError(f"status_snapshots[{i}]: a second snapshot of artifact {_jkey(sn['artifact'])} (SPEC §2.3)")
+            if (sn["captured"] == "fetched") != ("fetched_utc" in sn):
+                raise Ap2EvidenceError(f"status_snapshots[{i}]: fetched_utc goes with captured fetched, and only with it (SPEC §2.3)")
     except Ap2UnknownMember as e:
         return refusal(str(e), "unknown_member")
     except Ap2EvidenceError as e:
@@ -3761,6 +3820,18 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
             if "mandate_type" in a and sig_ok and claims_ok:   # 1.12.0 — SPEC §2.2: the sealed type against the signed vct
                 check_mandate_type(a["mandate_type"], resolved, prev_hop.get("mandate_type") if prev_hop is not None else None)
                 mt_checked = a["mandate_type"]
+            status_rep = None   # 1.12.0 — SPEC §2.3: the status at the snapshot's time, or "not_captured"; no network here
+            if sig_ok and claims_ok:
+                snap = next((x for x in ev.get("status_snapshots", []) if x["artifact"] == a["name"]), None)
+                ref = status_reference(resolved)
+                if not isinstance(ref, tuple):
+                    if snap is not None:
+                        raise Ap2EvidenceError("status_snapshot_without_status_list: the artifact names no status_list (SPEC §2.3)")
+                    status_rep = None if ref is None else {"state": "mechanism_not_supported" if ref == "other" else "claim_malformed"}
+                elif snap is None:
+                    status_rep = {"state": "not_captured", "uri": ref[0], "idx": ref[1]}
+                else:
+                    status_rep = check_status_snapshot(snap, ref, _epoch_utc(ev["created_utc"]))
             chain_hop = None
             if prev_hop is not None and sig_ok and claims_ok:   # 1.9.0 (SPEC §2.1): the AP2 hop rules, each an artifact error
                 chain_hop = dict(check_chain_hop(parsed, resolved, prev_hop["compact"]), **{"from": key["chain_from"]})
@@ -3777,6 +3848,7 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
                                 **({"x5c_leaf": leaf_ident} if leaf_ident else {}),
                                 **({"chain_hop": chain_hop} if chain_hop else {}),
                                 **({"mandate_type": mt_checked} if mt_checked else {}),
+                                **({"status": status_rep} if status_rep else {}),
                                 **({"reserved_names_in_clear": _census["reserved_names_in_clear"]}
                                    if _census["reserved_names_in_clear"] else {})})
             all_ok = (all_ok and sig_ok and claims_ok
@@ -3931,6 +4003,140 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
     if not_run:   # 1.6.0 — SPEC §6.10: a check asked for could not be run here — the COMPLETE receipt travels with the error
         raise Ap2WriteError(not_run[0], receipt=receipt)
     return receipt
+
+
+# ────────────────────────────────────────────────────────── Token Status List snapshot (SPEC §2.3, 1.12.0)
+# draft-ietf-oauth-status-list-21 (2026-11-19, in the RFC Editor queue on 2026-11-25): a Referenced Token names its entry
+# in a Status List Token (`status.status_list` {idx, uri}); the pack records the Status List Token as captured at build,
+# and the verifier reads it OFFLINE — the state at the token's `iat`, never "now", never fetched at verify.
+STATUS_LIST_DRAFT = "draft-ietf-oauth-status-list-21"
+STATUS_NAMES = {0: "valid", 1: "invalid", 2: "suspended"}   # draft-21 §7.1: 0x00 VALID, 0x01 INVALID (revoked), 0x02 SUSPENDED
+MAX_STATUS_LIST_BYTES = 16 << 20   # the decompressed list, bounded (a small `lst` can inflate without bound)
+MAX_STATUS_TOKEN_BYTES = 1 << 20   # a fetched Status List Token, as the 1 MiB of a JWKS
+_SNAP_KEYS = {"artifact": (lambda v: _is_str(v) and v != "", "a non-empty string", True), "uri": (_is_str, "a string", True),
+              "idx": (lambda v: _is_int(v) and v >= 0, "a non-negative integer", True), "token": (_is_str, "a string", True),
+              "key": (_is_obj, "an object", True), "captured": (lambda v: v in ("fetched", "supplied"), '"fetched" or "supplied"', True),
+              "fetched_utc": (_is_str, "a string", False)}
+_SNAP_KEY_KEYS = {"jwk": (_is_obj, "an object", True),
+                  "source": (lambda v: v in ("supplied", "artifact_issuer"), '"supplied" or "artifact_issuer"', True)}
+
+
+def status_reference(resolved):
+    """draft-21 §6.2, the referenced token's claim (top level of the resolved claims): None without `status`; "other" when
+    `status` holds no `status_list` (another mechanism: §6.1, reported, not refused); "malformed" when `status` is not an
+    object or `status_list` breaks §6.2's MUSTs (§8.3 step 1: no statement can be made — reported); (uri, idx) otherwise."""
+    if not isinstance(resolved, dict) or "status" not in resolved:
+        return None
+    st = resolved["status"]
+    if not isinstance(st, dict):
+        return "malformed"
+    if "status_list" not in st:
+        return "other"
+    sl = st["status_list"]
+    if not (isinstance(sl, dict) and _is_int(sl.get("idx")) and sl["idx"] >= 0 and isinstance(sl.get("uri"), str) and sl["uri"]):
+        return "malformed"
+    return sl["uri"], sl["idx"]
+
+
+def _epoch_utc(s: str) -> int:
+    """SPEC §2.3: the capture time, `created_utc` as a Unix time; a string that is no calendar time is the snapshot's error."""
+    try:
+        return int(datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp())
+    except ValueError as e:
+        raise Ap2EvidenceError("status_capture_time_invalid: created_utc is not a calendar time (SPEC §2.3)") from e
+
+
+def status_list_value(lst: str, bits: int, idx: int) -> int:
+    """draft-21 §4.1/§8.3 steps 5-6: the status value at `idx` of the base64url ZLIB-compressed list `lst` of `bits`-bit
+    entries. Raises Ap2EvidenceError status_list_malformed / status_list_too_large / status_index_out_of_bounds."""
+    try:
+        raw = _b64url_decode(lst)
+    except Ap2EvidenceError as e:
+        raise Ap2EvidenceError(f"status_list_malformed: lst {e}") from e
+    import zlib
+    d = zlib.decompressobj()
+    try:
+        data = d.decompress(raw, MAX_STATUS_LIST_BYTES + 1)
+    except zlib.error as e:
+        raise Ap2EvidenceError(f"status_list_malformed: not a ZLIB stream ({e}) (draft-21 §4.1 step 4)") from e
+    if len(data) > MAX_STATUS_LIST_BYTES:
+        raise Ap2EvidenceError(f"status_list_too_large: more than {MAX_STATUS_LIST_BYTES} bytes once decompressed (SPEC §2.3)")
+    if not d.eof or d.unused_data:
+        raise Ap2EvidenceError("status_list_malformed: the ZLIB stream is truncated or followed by other bytes (draft-21 §4.1 step 4)")
+    pos = idx * bits
+    if pos // 8 >= len(data):
+        raise Ap2EvidenceError("status_index_out_of_bounds: idx is beyond the list (draft-21 §8.3 step 6: the token MUST be rejected)")
+    value = (data[pos // 8] >> (pos % 8)) & ((1 << bits) - 1)
+    return value
+
+
+def check_status_snapshot(snap: Dict, ref: Tuple[str, int], captured_at: int) -> Dict:
+    """SPEC §2.3: the Status List Token of a snapshot, offline. `ref` = the artifact's (uri, idx); `captured_at` = the Unix
+    time of capture (the pack's `created_utc`). Returns the receipt's `status` member; raises Ap2EvidenceError naming the
+    reason first (each draft-21 §8.3 step that fails: "no statement about the status … can be made")."""
+    uri, idx = ref
+    if snap["uri"] != uri or snap["idx"] != idx:
+        raise Ap2EvidenceError("status_reference_mismatch: the snapshot's uri/idx are not the artifact's status_list (SPEC §2.3)")
+    tok = snap["token"]
+    parts = tok.split(".") if tok.isascii() else []
+    if len(parts) != 3:
+        raise Ap2EvidenceError("status_token_malformed: not a compact JWS of three parts (draft-21 §5.1)")
+    try:
+        header = _loads_segment(_b64url_decode(parts[0]), "status list token header")
+        payload = _loads_segment(_b64url_decode(parts[1]), "status list token payload")
+        sig = _b64url_decode(parts[2])
+    except Ap2EvidenceError as e:
+        raise Ap2EvidenceError(f"status_token_malformed: {e}") from e
+    if not isinstance(header, dict) or not isinstance(payload, dict):
+        raise Ap2EvidenceError("status_token_malformed: header and payload must be objects (RFC 7519 §7.2)")
+    if "crit" in header:   # RFC 7515 §4.1.11: no extension is understood here
+        raise Ap2EvidenceError("status_token_crit: a crit header parameter is not understood (RFC 7515 §4.1.11)")
+    hj = check_jose_header(header, "statuslist+jwt", ["ES256"])
+    if not hj["ok"]:
+        raise Ap2EvidenceError(f"status_token_header: {hj['why']} (typ statuslist+jwt, alg ES256; draft-21 §5.1)")
+    if not verify_es256(f"{parts[0]}.{parts[1]}".encode("ascii"), sig, snap["key"]["jwk"]):
+        raise Ap2EvidenceError("status_token_signature_invalid: the Status List Token does not verify under the snapshot's key (draft-21 §5.1 rule 2)")
+    if payload.get("sub") != uri:
+        raise Ap2EvidenceError("status_token_sub_mismatch: sub is not the referenced token's uri (draft-21 §8.3 step 4.a)")
+    if not _is_int(payload.get("iat")):
+        raise Ap2EvidenceError("status_token_claims: iat is REQUIRED, an integer (draft-21 §5.1)")
+    for k in ("exp", "ttl"):
+        if k in payload and not (_is_int(payload[k]) and (k != "ttl" or payload[k] > 0)):
+            raise Ap2EvidenceError(f"status_token_claims: {k} must be {'a positive' if k == 'ttl' else 'an'} integer (draft-21 §5.1)")
+    if "exp" in payload and payload["exp"] <= captured_at:
+        raise Ap2EvidenceError("status_token_expired_at_capture: exp is not after the pack's created_utc (draft-21 §8.3 step 4.c)")
+    sl = payload.get("status_list")
+    if not (isinstance(sl, dict) and sl.get("bits") in (1, 2, 4, 8) and type(sl.get("bits")) is int and isinstance(sl.get("lst"), str)):
+        raise Ap2EvidenceError("status_token_claims: status_list needs bits (1, 2, 4 or 8) and lst (string) (draft-21 §4.2)")
+    value = status_list_value(sl["lst"], sl["bits"], idx)
+    state = STATUS_NAMES.get(value, "application_specific" if value == 3 or 0x0C <= value <= 0x0F else "reserved")
+    out = {"state": state, "value": value, "at": datetime.fromtimestamp(payload["iat"], timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+           if 0 <= payload["iat"] <= 253402300799 else None, "iat": payload["iat"], "exp": payload.get("exp"), "uri": uri, "idx": idx,
+           "captured": snap["captured"], "key_source": snap["key"]["source"], "draft": STATUS_LIST_DRAFT}
+    if "fetched_utc" in snap:
+        out["fetched_utc"] = snap["fetched_utc"]
+    return out
+
+
+def _fetch_status_token(uri: str, timeout: int = 20) -> str:
+    """SPEC §2.3: the Status List Token at `uri` over https (draft-21 §8.1: Accept application/statuslist+jwt), at build only."""
+    if not uri.startswith("https://"):
+        raise Ap2EvidenceError("status fetch: the uri is not https:// (TLS is the whole witness of a fetch)")
+    req = urllib.request.Request(uri, headers={"Accept": "application/statuslist+jwt"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:  # nosec B310 - https enforced above
+            raw = r.read(MAX_STATUS_TOKEN_BYTES + 1)
+            final_url = r.geturl()
+    except Exception as e:  # noqa: BLE001
+        raise Ap2EvidenceError(f"status fetch failed: {type(e).__name__}") from e
+    if not isinstance(final_url, str) or not final_url.startswith("https://"):
+        raise Ap2EvidenceError("status fetch was redirected to a URL that is not https://: refused")
+    if len(raw) > MAX_STATUS_TOKEN_BYTES:
+        raise Ap2EvidenceError("status fetch: the response exceeds 1 MiB (refused)")
+    try:
+        return raw.decode("ascii").strip()
+    except UnicodeDecodeError as e:
+        raise Ap2EvidenceError("status fetch: the response is not a compact JWT (not ASCII)") from e
 
 
 # ────────────────────────────────────────────────────────── restriction record (SPEC §11, 1.7.0)
@@ -5188,6 +5394,12 @@ def _main(argv: Optional[List[str]] = None) -> int:
     b.add_argument("--tsa", action="append", default=[], help="RFC 3161 TSA URL (optional third-party time anchor); may repeat: the first goes to rfc3161_timestamp, the others to anchors (SPEC §3.3)")
     b.add_argument("--subject", default="agentic-payment mandate evidence")
     b.add_argument("--accept-integral-floats", action="store_true", help="1.7.2 (SPEC §3.1): read a number of a token written with a fraction or an exponent whose value is an integer within +/-(2^53-1) (10.0, as the AP2 SDK writes a budget) as that integer, and say so in the result; without it such a token is refused")
+    b.add_argument("--status-token", action="append", default=[], metavar="name=token.jwt",
+                   help="1.12.0 (SPEC §2.3): the Status List Token (draft-ietf-oauth-status-list-21) of an artifact whose status_list names it, as the caller captured it; sealed, read offline by verify")
+    b.add_argument("--status-fetch", action="append", default=[], metavar="name",
+                   help="1.12.0 (SPEC §2.3): fetch that artifact's Status List Token from its status_list uri now (https only) and seal it with the time")
+    b.add_argument("--status-key", action="append", default=[], metavar="name=jwk.json",
+                   help="1.12.0 (SPEC §2.3): the Status Issuer's JWK for that artifact's token; without it, the artifact's own issuer key")
     b.add_argument("--mandate-type", action="append", default=[], metavar="name=VCT",
                    help="1.12.0 (SPEC §2.2): the AP2 mandate type of an artifact (a hop of a chain is N.0, N.1, ...), one of "
                         + ", ".join(AP2_MANDATE_TYPES) + "; its vct must equal it, and it is sealed in the pack")
@@ -5242,13 +5454,13 @@ def _main(argv: Optional[List[str]] = None) -> int:
     while i < len(raw):
         tok = raw[i]
         if tok in ("--trusted-producer-key", "--key", "--jwks-url", "--tsa", "--subject", "--tsa-cert", "--trust-anchor", "--min-anchors",
-                   "--require-binding", "--mandate-type"):
+                   "--require-binding", "--mandate-type", "--status-token", "--status-fetch", "--status-key"):
             val = raw[i + 1] if i + 1 < len(raw) else None
             if val is None or val == "" or val.startswith("-"):
                 p.error(f"{tok} needs a value (not empty, not starting with -)")   # 1.11.2: not repeated, a key can start with -
             i += 2; continue
         if tok.split("=", 1)[0] in ("--trusted-producer-key", "--key", "--jwks-url", "--tsa", "--subject", "--tsa-cert", "--trust-anchor", "--min-anchors",
-                                    "--require-binding", "--mandate-type") and "=" in tok:
+                                    "--require-binding", "--mandate-type", "--status-token", "--status-fetch", "--status-key") and "=" in tok:
             val = tok.split("=", 1)[1]
             if val == "" or val.startswith("-"):
                 p.error(f"{tok.split('=', 1)[0]} needs a value (not empty, not starting with -)")
@@ -5328,11 +5540,31 @@ def _main(argv: Optional[List[str]] = None) -> int:
             if name in mtypes:
                 p.error(f"--mandate-type: {name!r} given more than once")
             mtypes[name] = val
+        stoks, skeys, sfetch = {}, {}, []   # 1.12.0 — SPEC §2.3; the names are checked by build_evidence (hops exist only once split)
+        for flag, specs, dest in (("--status-token", a.status_token, stoks), ("--status-key", a.status_key, skeys)):
+            for spec in specs:
+                name, path = _pair(flag, spec)
+                if name in dest:
+                    p.error(f"{flag}: {name!r} given more than once")
+                if dest is skeys:
+                    try:
+                        dest[name] = _read(flag, path, as_json=True)
+                    except Ap2EvidenceError as e:
+                        return _refused(str(e))
+                    if not isinstance(dest[name], dict) or not dest[name]:
+                        p.error(f"{flag}: {path!r} is not a non-empty JSON object (a JWK)")
+                else:
+                    dest[name] = _read(flag, path)
+        for name in a.status_fetch:
+            if name in sfetch:
+                p.error(f"--status-fetch: {name!r} given more than once")
+            sfetch.append(name)
         try:
             res = build_evidence(arts, a.out, keys=keys, jwks_urls=jwks,
                                  tsa_url=(a.tsa[0] if a.tsa else None), subject=a.subject,
                                  extra_tsa_urls=a.tsa[1:], accept_integral_floats=a.accept_integral_floats,
-                                 mandate_types=mtypes or None)
+                                 mandate_types=mtypes or None, status_tokens=stoks or None, status_keys=skeys or None,
+                                 status_fetch=sfetch or None)
         except Ap2WriteError as e:
             return _not_written(str(e))
         except Ap2EvidenceError as e:

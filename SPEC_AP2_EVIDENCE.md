@@ -13,6 +13,9 @@
 > §14 (new): the payment evaluation profile — every closed AP2 mandate of a valid pack judged against the open mandates
 > it descends from under AP2's ten constraint rules, the budget and the recurrence counted over the payments of the pack
 > (`payments`, both verifiers); §1–§13 unchanged by it.
+> §2.3 (new): a mandate's Token Status List entry (draft-ietf-oauth-status-list-21) — the Status List Token sealed at build
+> in `status_snapshots`, read offline by both verifiers: the state at the token's `iat`, or `not_captured`; §9.1, the new
+> top-level member.
 
 > Revision 1.11.2 (2026-11-26): §2, `build` seals the public members of a supplied key only (a closed list), refuses a
 > private member in it or in a token's header `jwk` or `cnf.jwk`, and refuses a URL with user information; verify is
@@ -552,6 +555,64 @@ written there — the receipt then says nothing about the type, and a relying pa
 with it. An artifact WITHOUT a declared type whose payload carries a `vct` (any value: `com.emvco.dpc` is one AP2 itself
 shows, `agent_authorization.md`) is read as before: SD-JWT VC types are open-ended, and this format refuses an unknown
 type only where it was asked to check one.
+
+### 2.3 Token Status List snapshot (NORMATIVE, 1.12.0)
+
+**Source, read on 2026-11-25.** draft-ietf-oauth-status-list-21 (2026-11-19; the IETF datatracker says it is in the RFC
+Editor queue; text sha256 `21e4867a…f846`, the copy read). A Referenced Token names its entry with the claim
+`status: {"status_list": {"idx": <integer ≥ 0>, "uri": <string>}}` (§6.2); the Status List Token at `uri` is a JWT with
+`typ` `statuslist+jwt`, `sub` equal to that `uri`, `iat` REQUIRED, `exp` and `ttl` RECOMMENDED, and `status_list`
+`{"bits": 1|2|4|8, "lst": <base64url of a ZLIB-compressed byte array>}` (§4.1, §4.2, §5.1); the value of entry `idx` is
+the `bits` bits of the array at bit `idx × bits`, least significant first (§4.1); 0x00 VALID, 0x01 INVALID ("revoked,
+annulled, taken back, recalled or cancelled"), 0x02 SUSPENDED, 0x03 and 0x0C–0x0F application specific, the others
+reserved (§7.1). §8.4: "the status mechanism … only conveys information about the state of Referenced Tokens at the time
+the Status List Token was issued" — its `iat`. Why here: AP2 at `e1ea56d` has no revocation of a mandate (§11), and AP2
+#386 (open on 2026-11-25) asks for "the SD-JWT VC Status List pattern"; a dispute years later needs the state the
+mandate had THEN, which no endpoint will serve again.
+
+**The claim.** Read at the top level of the resolved claims (§6.2 puts it in the JWT Claims Set). `status` absent: nothing.
+`status` an object without `status_list`: another mechanism (§6.1 allows them), reported `{"state":
+"mechanism_not_supported"}`. `status` not an object, or `status_list` without a non-negative integer `idx` and a
+non-empty string `uri`: reported `{"state": "claim_malformed"}` (§8.3 step 1 fails: "no statement about the status … can
+be made"; the draft says the token SHOULD then be rejected — this format reports it and lets the relying party decide).
+Neither changes the pack's verdict.
+
+**The snapshot** — top-level member `status_snapshots` (inside the digest, §3), a non-empty list of closed objects
+(§9.1), at most one per artifact:
+
+| key | |
+|---|---|
+| `artifact` | the name of an artifact of the pack whose claim names a `status_list` |
+| `uri`, `idx` | that claim's values (equal to them, else `status_reference_mismatch`) |
+| `token` | the Status List Token, compact JWS, ASCII, as captured |
+| `key` | `{"jwk": <the Status Issuer's P-256 JWK>, "source": "supplied" \| "artifact_issuer"}` — given by the builder (`--status-key`), or the artifact's own issuer key |
+| `captured` | `"supplied"` (`--status-token NAME=FILE`: the caller fetched it) or `"fetched"` (`--status-fetch NAME`: `build` fetched it from `uri`, https only, 1 MiB at most, `Accept: application/statuslist+jwt`) |
+| `fetched_utc` | with `"fetched"`, and only with it: when |
+
+`build` checks every snapshot exactly as verify does and refuses the pack (no file) when one fails; an artifact that names
+a `status_list` and has no token is built and listed in the result as `status_not_captured`.
+
+**The check** (both verifiers, offline: no network at verify), once the artifact's signature and claims verified (§6
+step 2); each failure that artifact's error, its reason first: the token is three base64url parts of JSON objects
+(`status_token_malformed`); no `crit` (`status_token_crit`, RFC 7515 §4.1.11); `alg` `ES256` and `typ` the media type
+`statuslist+jwt` compared as §13 compares it (`status_token_header`); the ES256 signature verifies under `key.jwk`
+(`status_token_signature_invalid`); `sub` equals the claim's `uri` (`status_token_sub_mismatch`, §8.3 step 4.a); `iat` an
+integer, `exp` an integer, `ttl` a positive integer when present, `status_list` with `bits` in {1, 2, 4, 8} and a string
+`lst` (`status_token_claims`); `exp`, when present, after the pack's `created_utc` — the capture time — else
+`status_token_expired_at_capture` (§8.3 step 4.c; `created_utc` must be a calendar time, `status_capture_time_invalid`);
+`lst` decodes and decompresses as ONE whole ZLIB stream, nothing after it (`status_list_malformed`), to at most 16 MiB
+(`status_list_too_large`: a short `lst` can inflate without bound); `idx` within the list (`status_index_out_of_bounds`,
+§8.3 step 6: "the Referenced Token MUST be rejected"). Other claims of the token are ignored ("The JWT MAY contain other
+claims", §5.1). A snapshot for an artifact that names no `status_list` is that artifact's error
+(`status_snapshot_without_status_list`).
+
+**The report** — the verifier's artifact entry carries `status`: `{"state": "valid" | "invalid" | "suspended" |
+"application_specific" | "reserved", "value", "at" (the token's `iat`, UTC), "iat", "exp", "uri", "idx", "captured",
+"key_source", "fetched_utc" (when fetched), "draft": "draft-ietf-oauth-status-list-21"}`, or `{"state": "not_captured",
+"uri", "idx"}`. The state is the one AT `at`, as the Status Issuer signed it; it says nothing about later. A status
+`invalid` does not make the pack invalid: the pack is evidence that the mandate was revoked at that time, which is what a
+dispute asks. The key is ES256 only (a Status List Token signed otherwise is `status_token_header`), and its provenance is
+the builder's declaration (`source`), as §2's `supplied`.
 
 ## 3. Canonicalisation and digest (NORMATIVE)
 
@@ -1417,7 +1478,7 @@ after JSON unescaping — `"subj\u0065ct"` IS `subject`).
 
 | Object | Keys (type) | Unknown / wrong type / missing MUST |
 |---|---|---|
-| top level | `evidence_format` (string, MUST), `subject` (string, MUST), `created_utc` (string, MUST), `artifacts` (list, MUST), `bindings` (list; absent reads as `[]`), `honest_scope` (string, MUST), `evidence_digest_sha256` (string, MUST), `rfc3161_timestamp` (object), `producer_signatures` (object), `anchors` (non-empty list, 1.5.0), `not_before` (object, 1.8.0, closed at every level as §12.2 states) | refusal |
+| top level | `evidence_format` (string, MUST), `subject` (string, MUST), `created_utc` (string, MUST), `artifacts` (list, MUST), `bindings` (list; absent reads as `[]`), `honest_scope` (string, MUST), `evidence_digest_sha256` (string, MUST), `rfc3161_timestamp` (object), `producer_signatures` (object), `anchors` (non-empty list, 1.5.0), `status_snapshots` (non-empty list of the closed objects of §2.3, each with its closed `key`, 1.12.0), `not_before` (object, 1.8.0, closed at every level as §12.2 states) | refusal |
 | `anchors[i]` (1.5.0) | `mechanism` (string, MUST, one of the mechanisms of §3.3: `"rfc3161"`); for `rfc3161`: `tsr_b64` (string, MUST), `tsa_url` (string), `note` (string); an entry that is not an object | refusal (an unknown `mechanism` is named: `anchors[i]: mechanism "x" is not defined by this revision (SPEC §3.3)`) |
 | `rfc3161_timestamp` | `anchored` (boolean, MUST), `tsr_b64` (string; when `anchored` is true and it is ABSENT the §6.4 rule applies: `rfc3161_verified: false`, not a refusal; when `anchored` is false and it is PRESENT: refusal, 1.10.0), `tsa_url` (string), `tsa` (string, 1.0–1.3 spelling), `note` (string) | refusal |
 | `producer_signatures` | `scheme` (`"hybrid"` or `"classical-only"`, MUST), `over` (`"evidence_digest_sha256"`, MUST), `signatures` (list, MUST) | refusal |
