@@ -1180,16 +1180,6 @@ def _key_fields(jwk) -> Tuple[str, ...]:
     return ("kty", "alg", "pub") if isinstance(jwk, dict) and jwk.get("kty") == "AKP" else ("kty", "crv", "x", "y")
 
 
-_JWK_PRIVATE = ("d", "p", "q", "dp", "dq", "qi", "oth", "k", "priv")   # RFC 7518 §6.2.2, §6.3.2, §6.4; RFC 9964 §3
-
-
-def _no_private_member(jwk: Dict, what: str) -> None:
-    """1.12.0 — a key the caller gives is sealed as given: one that carries a private member is refused before it is written."""
-    for m in _JWK_PRIVATE:
-        if m in jwk:
-            raise Ap2EvidenceError(f"issuer_key_private: {what} carries {m}, a private key member (RFC 7518 §6, RFC 9964 §3); give its public half")
-
-
 def akp_public_key(jwk) -> bytes:
     """1.12.0 — SPEC §2.4, RFC 9964 §3/§5: an ML-DSA-65 public key as a JWK — kty "AKP", alg "ML-DSA-65" (REQUIRED for
     AKP keys), pub the base64url of the 1952-byte FIPS 204 public key; "priv … MUST NOT be present in public keys"."""
@@ -1600,6 +1590,18 @@ def _not_used_note(header: Dict, pc) -> str:
 
 _JWK_PRIVATE = ("d", "p", "q", "dp", "dq", "qi", "oth", "k", "priv")   # RFC 7518 §6.2.2, §6.3.2, §6.4; RFC 9964 §3
 _JWK_SEALED = ("kty", "crv", "x", "y", "kid")   # 1.11.2 (SPEC §2): the members of a supplied key that are sealed, as of a JWKS key
+_AKP_SEALED = ("kty", "alg", "pub", "kid")      # 1.12.0 (SPEC §2.4): the same for an ML-DSA-65 key (RFC 9964 §3)
+
+
+def _sealed_jwk(jwk: Dict) -> Dict:
+    """1.11.2 (SPEC §2), 1.12.0: the public members of a key the caller gives, the ones that are sealed (a string kid)."""
+    keep = _AKP_SEALED if jwk.get("kty") == "AKP" else _JWK_SEALED
+    return {m: jwk[m] for m in keep if m in jwk and (m != "kid" or isinstance(jwk[m], str))}
+
+
+def _not_sealed(given: Dict, sealed: Dict) -> List[str]:
+    """The names of the members of `given` that were not sealed, a long one not repeated (1.11.2)."""
+    return sorted(_nameable(m) if len(str(m)) > 32 else str(m) for m in set(given) - set(sealed))
 _URL_SEALED = re.compile(r"[Hh][Tt][Tt][Pp][Ss]?://(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._~-]+)(?::[0-9]{0,5})?(?:[/?#][!-\[\]-~]*)?")   # SPEC §2 (1.11.2)
 
 
@@ -1653,7 +1655,7 @@ def _snapshot_key(parsed: Dict, supplied_jwk: Optional[Dict] = None,
         if not isinstance(supplied_jwk, dict) or not supplied_jwk:
             raise Ap2EvidenceError("a supplied key must be a non-empty JSON object, a JWK (SPEC §2 (b))")
         _no_private_member(supplied_jwk, "the supplied key")   # 1.11.2: up to 1.11.1 the pack carried its `d`
-        return {"jwk": {m: supplied_jwk[m] for m in _JWK_SEALED if m in supplied_jwk and (m != "kid" or isinstance(supplied_jwk[m], str))},
+        return {"jwk": _sealed_jwk(supplied_jwk),
                 "provenance_class": "supplied",
                 "note": "key material supplied by the caller (caller vouches); "
                         "the caller's choice is the policy, whatever the header carries" + _not_used_note(header, "supplied")}
@@ -2837,19 +2839,21 @@ def _build_evidence(artifacts: List[Dict], out_path: str,
     for what, given in (("status_tokens", status_tokens), ("status_keys", status_keys), ("status_fetch", status_fetch)):
         for name in given:
             if name not in hop_names:
-                raise Ap2EvidenceError(f"{what}: no artifact named {_jkey(name)} in this build (SPEC §2.3)")
+                raise Ap2EvidenceError(f"{what}: no artifact named {_nameable(name)} in this build (SPEC §2.3)")
     if len(set(status_fetch)) != len(status_fetch) or set(status_fetch) & set(status_tokens):
         raise Ap2EvidenceError("status_fetch: an artifact named twice, or both fetched and supplied (SPEC §2.3)")
     if any(not isinstance(v, str) for v in status_tokens.values()) or any(not isinstance(v, dict) or not v for v in status_keys.values()):
         raise Ap2EvidenceError("status_tokens values are compact JWTs (strings), status_keys values JWKs (non-empty objects) (SPEC §2.3)")
+    for name, k in status_keys.items():   # 1.11.2 (SPEC §2): its public members are sealed, a private one is refused
+        _no_private_member(k, f"the status key of {_nameable(name)}")
     stray = sorted(set(status_keys) - set(status_tokens) - set(status_fetch))
     if stray:
-        raise Ap2EvidenceError(f"status_keys: {_jkey(stray[0])} has no status token supplied or fetched (SPEC §2.3)")
+        raise Ap2EvidenceError(f"status_keys: {_nameable(stray[0])} has no status token supplied or fetched (SPEC §2.3)")
     for name, mt in mandate_types.items():
         if name not in hop_names:
-            raise Ap2EvidenceError(f"mandate_types: no artifact named {_jkey(name)} in this build (a hop of a chain is N.0, N.1, ...; SPEC §2.2)")
+            raise Ap2EvidenceError(f"mandate_types: no artifact named {_nameable(name)} in this build (a hop of a chain is N.0, N.1, ...; SPEC §2.2)")
         if not isinstance(mt, str) or mt not in AP2_MANDATE_TYPES:
-            raise Ap2EvidenceError(f"mandate_types[{_jkey(name)}]: mandate_type_unknown: {_jkey(mt)[:60]} is not one of "
+            raise Ap2EvidenceError(f"mandate_types[{_nameable(name)}]: mandate_type_unknown: {_nameable(mt)} is not one of "
                                    f"{', '.join(AP2_MANDATE_TYPES)} (SPEC §2.2)")
     done = {}
     for a in expanded:
@@ -2893,7 +2897,7 @@ def _build_evidence(artifacts: List[Dict], out_path: str,
         except Ap2EvidenceError as e:
             raise Ap2EvidenceError(f"artifact {a['name']!r}: {e} (build refused: the token itself discloses the key)") from e
         if key["provenance_class"] == "supplied" and set(keys[a["key_for"]]) != set(key["jwk"]):
-            not_sealed[a["name"]] = sorted(_nameable(m) if len(str(m)) > 32 else str(m) for m in set(keys[a["key_for"]]) - set(key["jwk"]))
+            not_sealed[a["name"]] = _not_sealed(keys[a["key_for"]], key["jwk"])
         if a["name"] in mandate_types:   # 1.12.0 — SPEC §2.2: the vct against the declared type, refused at the source
             prev_mt = mandate_types.get(a["chain_from"]) if a["chain_from"] is not None else None
             try:
@@ -2929,7 +2933,7 @@ def _build_evidence(artifacts: List[Dict], out_path: str,
             not_captured.append(e["name"])
             continue
         snap = {"artifact": e["name"], "uri": ref[0], "idx": ref[1], "captured": "supplied" if e["name"] in status_tokens else "fetched",
-                "key": {"jwk": status_keys[e["name"]], "source": "supplied"} if e["name"] in status_keys
+                "key": {"jwk": _sealed_jwk(status_keys[e["name"]]), "source": "supplied"} if e["name"] in status_keys
                 else {"jwk": e["key"]["jwk"], "source": "artifact_issuer"}}
         if snap["captured"] == "fetched":
             snap["token"] = _fetch_status_token(ref[0])
@@ -3002,6 +3006,8 @@ def _build_evidence(artifacts: List[Dict], out_path: str,
             "anchors_added": len(added), **({"anchors_failed": failed} if failed else {}),
             **({"mandate_types": dict(sorted(mandate_types.items()))} if mandate_types else {}),   # 1.12.0 (SPEC §2.2)
             **({"status_captured": [x["artifact"] for x in snapshots]} if snapshots else {}),   # 1.12.0 (SPEC §2.3)
+            **({"status_key_members_not_sealed": {n: _not_sealed(k, _sealed_jwk(k)) for n, k in sorted(status_keys.items()) if _not_sealed(k, _sealed_jwk(k))}}
+               if any(_not_sealed(k, _sealed_jwk(k)) for k in status_keys.values()) else {}),
             **({"status_not_captured": not_captured} if not_captured else {}),
             **({"receipt_references": refs} if refs else {}),   # 1.12.0 (SPEC §4.1)
             **({"key_material_not_used": not_used} if not_used else {}),   # 1.7.3 (SPEC §2 (d))
@@ -4237,6 +4243,8 @@ def _fetch_status_token(uri: str, timeout: int = 20) -> str:
     """SPEC §2.3: the Status List Token at `uri` over https (draft-21 §8.1: Accept application/statuslist+jwt), at build only."""
     if not uri.startswith("https://"):
         raise Ap2EvidenceError("status fetch: the uri is not https:// (TLS is the whole witness of a fetch)")
+    if _url_problem(uri, https_only=True):   # 1.11.2 (SPEC §2): the uri is the token's, its user information is not sent
+        raise Ap2EvidenceError("status fetch: the status_list uri " + _url_problem(uri, https_only=True)[8:])
     req = urllib.request.Request(uri, headers={"Accept": "application/statuslist+jwt"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:  # nosec B310 - https enforced above
@@ -5741,14 +5749,14 @@ def _main(argv: Optional[List[str]] = None) -> int:
         for spec in a.mandate_type:   # 1.12.0 — SPEC §2.2: NAME=VCT; the names are checked by build_evidence (hops exist only once split)
             name, val = _pair("--mandate-type", spec)
             if name in mtypes:
-                p.error(f"--mandate-type: {name!r} given more than once")
+                p.error(f"--mandate-type: {_nameable(name)} given more than once")
             mtypes[name] = val
         stoks, skeys, sfetch = {}, {}, []   # 1.12.0 — SPEC §2.3; the names are checked by build_evidence (hops exist only once split)
         for flag, specs, dest in (("--status-token", a.status_token, stoks), ("--status-key", a.status_key, skeys)):
             for spec in specs:
                 name, path = _pair(flag, spec)
                 if name in dest:
-                    p.error(f"{flag}: {name!r} given more than once")
+                    p.error(f"{flag}: {_nameable(name)} given more than once")
                 if dest is skeys:
                     try:
                         dest[name] = _read(flag, path, as_json=True)
@@ -5760,7 +5768,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
                     dest[name] = _read(flag, path)
         for name in a.status_fetch:
             if name in sfetch:
-                p.error(f"--status-fetch: {name!r} given more than once")
+                p.error(f"--status-fetch: {_nameable(name)} given more than once")
             sfetch.append(name)
         try:
             res = build_evidence(arts, a.out, keys=keys, jwks_urls=jwks,

@@ -58,9 +58,11 @@ A minor version: it adds members and checks a pack may carry; a pack without the
   artifact was `issuer_alg_not_es256`; that name stays for every other `alg`. `test_ap2_issuer_mldsa.py` (7 tests, all fail on 1.11.1: RFC
   9964 Appendix A.1's ML-DSA-65 example verifies in both verifiers, `spec/vectors/rfc9964/`; 120 generated signatures and
   keys, the same answer in both).
-- SPEC §2 (b), §2.3: `build` refuses a key the caller gives with a private member (`issuer_key_private`). Up to 1.11.1 a
-  private JWK given as `--key` was sealed in the pack with its `d` (measured on 1.11.1): whoever has
-  a pack built that way has the key: replace it. A pack already built is read as before.
+- SPEC §2, §2.3, §2.4: the rules of 1.11.2 for what is sealed hold for the inputs of this version too — a `--status-key`
+  is sealed as `kty`, `crv`, `x`, `y`, `kid` (`status_key_members_not_sealed` names the rest) and refused with a private
+  member; an ML-DSA-65 key as `kty`, `alg`, `pub`, `kid`; `--status-fetch` refuses a `status_list` uri with user
+  information before the network; the usage errors of `--status-token`, `--status-key`, `--mandate-type` and
+  `--status-fetch` do not repeat a key or a long name. `test_ap2_secrets.py`: 3 more tests.
 - SPEC §7: 29 vectors (90 in all), `make_vectors_1120.py`, and the `report` keys `errors`, `mandate_types`, `statuses`,
   `receipt_references`, `payments`.
 - The files `build` reads (`--key`, `--status-token`, `--status-key`, the artifacts) are read to 64 Mi characters, not to the

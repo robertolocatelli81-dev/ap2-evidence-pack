@@ -587,8 +587,8 @@ Neither changes the pack's verdict.
 | `artifact` | the name of an artifact of the pack whose claim names a `status_list` |
 | `uri`, `idx` | that claim's values (equal to them, else `status_reference_mismatch`) |
 | `token` | the Status List Token, compact JWS, ASCII, as captured |
-| `key` | `{"jwk": <the Status Issuer's P-256 JWK, no private member>, "source": "supplied" \| "artifact_issuer"}` — given by the builder (`--status-key`), or the artifact's own issuer key |
-| `captured` | `"supplied"` (`--status-token NAME=FILE`: the caller fetched it) or `"fetched"` (`--status-fetch NAME`: `build` fetched it from `uri`, https only, 1 MiB at most, `Accept: application/statuslist+jwt`) |
+| `key` | `{"jwk": <the Status Issuer's P-256 JWK: its kty, crv, x, y and a string kid, as §2 seals a supplied key; one given with a private member is refused>, "source": "supplied" \| "artifact_issuer"}` — given by the builder (`--status-key`), or the artifact's own issuer key |
+| `captured` | `"supplied"` (`--status-token NAME=FILE`: the caller fetched it) or `"fetched"` (`--status-fetch NAME`: `build` fetched it from `uri`, https only and a uri with no user information, §2; 1 MiB at most, `Accept: application/statuslist+jwt`) |
 | `fetched_utc` | with `"fetched"`, and only with it: when |
 
 `build` checks every snapshot exactly as verify does and refuses the pack (no file) when one fails; an artifact that names
@@ -629,7 +629,8 @@ mandate signatures; this format's producer block has carried ML-DSA-65 since 1.0
 
 **What is accepted.** An artifact whose signed header names `alg` `"ML-DSA-65"` is verified with ML-DSA-65 (pure, empty
 context) over the JWS signing input, under a key that is a supplied JWK (`--key`, class `supplied`) or the header's `jwk`
-(class `jwk_header`), an AKP key: `kty` `"AKP"`, `alg` `"ML-DSA-65"`, `pub` strict base64url of 1952 bytes, no `priv`.
+(class `jwk_header`), an AKP key: `kty` `"AKP"`, `alg` `"ML-DSA-65"`, `pub` strict base64url of 1952 bytes, no `priv`;
+a supplied one is sealed as its `kty`, `alg`, `pub` and a string `kid`, as §2 seals an EC key.
 `ES256` stays as before; any other `alg` stays that artifact's error `issuer_alg_not_es256` (the 1.10.0 name, kept: the
 vector of §7 carries it). Reasons, each that artifact's error (a refusal at `build`): `issuer_key_alg_mismatch` (an AKP
 key under ES256, another key type under ML-DSA-65, or an AKP key whose `alg` is not `ML-DSA-65`), `issuer_key_private`
