@@ -7,7 +7,9 @@
 > in the artifact entry as `mandate_type`, and checked against the `vct` of its Mandate Content by both verifiers
 > (`vct_missing`, `vct_mismatch`, `vct_form_unsupported`, `mandate_type_chain`: that artifact's error); §9.1, the new
 > member. A 1.11.0 verifier refuses a pack that carries `mandate_type` (unknown key in an artifact entry, §9.1); a pack
-> without it is read as by 1.11.0.
+> without it is read as by 1.11.0. §4.1 (new): an AP2 receipt's `reference` is defined twice by AP2 today (the
+> specification's text, the SDK and AP2 PR #406); for every receipt of a pack both verifiers report, by name, which
+> artifacts the value names under each definition (`receipt_references`), and choose neither; no verdict changes.
 
 > Revision 1.11.2 (2026-11-26): §2, `build` seals the public members of a supplied key only (a closed list), refuses a
 > private member in it or in a token's header `jwk` or `cnf.jwk`, and refuses a URL with user information; verify is
@@ -842,6 +844,45 @@ finds them. The reference `build` records every binding. Measured on 2026-11-18:
 chain split by hand and its receipt (`spec/vectors/ap2_chains/pack_built_by_1.8.0.json`), `valid: true` under 1.8.0, was
 `binding_mismatch` under the first draft of this revision, which asked equality alone; it is `valid: true` with one entry
 in `bindings_not_recorded`, and `require_binding receipt->closed` is met.
+
+### 4.1 AP2 receipt `reference`: two definitions, both reported (NORMATIVE, 1.12.0)
+
+**The disagreement, read on 2026-11-25.** AP2 defines a receipt's `reference` twice, and the two are different values:
+
+- the specification (`docs/ap2/specification.md`, "Dispute", google-agentic-commerce/AP2 at `e1ea56d`, the head of
+  `main` that day): "The Payment Receipt reference MUST match the hash of the closed Payment Mandate. This is calculated
+  in the same manner as the `sd_hash` would be" (the Checkout Receipt likewise) — the hash of the closed mandate's
+  `issuer-JWT~disclosure*~`, the input of `sd_hash` (RFC 9901 §4.3.1);
+- the SDK at the same commit (`code/sdk/python/ap2/sdk/mandate.py`, `get_closed_mandate_jwt`: "Use the SHA-256 of this
+  string as the stable receipt reference"), and every sample that issues a receipt: the hash of the closed mandate's
+  issuer-signed JWT alone.
+
+AP2 issue #405 (opened 2026-11-23) measured the two on SDK output; PR #406 (opened 2026-11-24, open and not merged on
+2026-11-25, docs only) changes the specification's text to the SDK's rule and adds that the closed mandates'
+disclosures "MUST be kept with the dispute evidence and verified against the digests in their signed payloads". The
+direction measured that day: the SDK, the open PR, ap2-protocol-js 0.1.0 (`computeReceiptReference` =
+SHA-256 of `getClosedMandateJwt`, Apache-2.0, read not run) and the AER-1 column joined on AP2 #402 count the issuer-JWT
+form; no implementation found computes the specification's form; @ar-agents/ap2 0.3.1 compares a reference the caller
+supplies and defines neither. The text of the specification is the one in force until #406 is merged.
+
+**What this format does.** It chooses neither in silence. For every artifact that verified (§6 step 2) whose resolved
+claims carry a top-level string `reference`, both verifiers write an entry of `receipt_references` (receipt member,
+absent when there is none; the reference `build` returns the same list):
+
+`{"in": <that artifact>, "reference": <the value>, "issuer_jwt": [<names>], "sd_hash": [<names>]}`
+
+- `issuer_jwt` lists, in pack order, every OTHER artifact that verified whose BASE64URL(SHA-256(ASCII of its
+  issuer-signed JWT, the first `~`-separated component of `sd_jwt_compact`)) equals the value;
+- `sd_hash` lists those whose BASE64URL(SHA-256(ASCII of `sd_jwt_compact` up to and including its last `~`)) equals it —
+  the SD-JWT without its KB-JWT, the input of `sd_hash`.
+
+Base64url without padding, compared byte for byte (a hex form, padding, the standard alphabet, a space are no match).
+Both lists empty: the value names no artifact of the pack under either definition. A name in both lists cannot occur
+(the two strings hashed always differ by at least one `~`). The member changes no verdict: `valid` and the states of
+§6.9 are as without it. The §4 bindings already record both forms as bindings (`over: issuer_jwt` is the SDK's; a
+binding without `over` is over the whole compact serialization, which is the specification's form exactly when the
+artifact has no KB-JWT), and `require_binding` (§6.9) can require either by naming the artifact. What a reader learns
+here and not there: WHICH definition a receipt used, by name, and that one of the two found nothing.
 
 ## 5. Producer signatures (NORMATIVE when present)
 

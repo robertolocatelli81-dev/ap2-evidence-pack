@@ -1753,6 +1753,32 @@ def find_bindings(artifacts: List[Dict]) -> List[Dict]:
     return found
 
 
+REFERENCE_DEFINITIONS = ("issuer_jwt", "sd_hash")   # SPEC §4.1 (1.12.0): the two readings of an AP2 receipt's `reference`
+
+
+def receipt_references(artifacts: List[Dict]) -> List[Dict]:
+    """1.12.0 — SPEC §4.1: for every artifact whose resolved claims carry a top-level string `reference` (an AP2 Checkout or
+    Payment Receipt), the other artifacts that value names under EACH of the two definitions AP2 has today, never one chosen
+    in silence: `issuer_jwt` = BASE64URL(SHA-256(the issuer-signed JWT)) — the SDK's `get_closed_mandate_jwt` at e1ea56d
+    and AP2 PR #406; `sd_hash` = BASE64URL(SHA-256(`issuer-JWT~disclosure*~`)), "calculated in the same manner as the
+    sd_hash would be" (docs/ap2/specification.md, Dispute, at e1ea56d). `artifacts`: [{name, compact, resolved_claims}]
+    of artifacts that verified, in pack order."""
+    forms = []
+    for a in artifacts:
+        c = a["compact"]
+        forms.append((a["name"], _sha256_b64url(c.split("~", 1)[0].encode("ascii")), _sha256_b64url(c[:c.rindex("~") + 1].encode("ascii"))))
+    out = []
+    for a in artifacts:
+        rc = a["resolved_claims"]
+        if not isinstance(rc, dict) or not isinstance(rc.get("reference"), str):
+            continue
+        v = rc["reference"]
+        out.append({"in": a["name"], "reference": v,
+                    "issuer_jwt": [n for n, ij, _ in forms if ij == v and n != a["name"]],
+                    "sd_hash": [n for n, _, sh in forms if sh == v and n != a["name"]]})
+    return out
+
+
 def bindings_recorded_match(found: List[Dict], recorded) -> Optional[List[Dict]]:
     """SPEC §4 (1.9.0): whether the recorded binding set is the recomputed one. Returns None when it is not, else the
     recomputed bindings the pack does not record — [] when the two sets are equal, and, for a pack that records no binding
@@ -2828,6 +2854,7 @@ def _build_evidence(artifacts: List[Dict], out_path: str,
             "rfc3161_anchored": evidence["rfc3161_timestamp"].get("anchored", False),
             "anchors_added": len(added), **({"anchors_failed": failed} if failed else {}),
             **({"mandate_types": dict(sorted(mandate_types.items()))} if mandate_types else {}),   # 1.12.0 (SPEC §2.2)
+            **({"receipt_references": receipt_references(for_bindings)} if receipt_references(for_bindings) else {}),   # 1.12.0 (SPEC §4.1)
             **({"key_material_not_used": not_used} if not_used else {}),   # 1.7.3 (SPEC §2 (d))
             **({"key_members_not_sealed": not_sealed} if not_sealed else {}),   # 1.11.2 (SPEC §2)
             **({"reserved_names_in_clear": in_clear} if in_clear else {})}   # SPEC §6 step 2: reported, not refused
@@ -3676,7 +3703,7 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
     proven_time = earliest
 
     art_results, all_ok = [], True
-    for_bindings = []
+    for_bindings, verified_arts = [], []   # verified_arts: 1.12.0 (SPEC §4.1), the artifacts whose signature and claims verified
     chain_seen = {}   # 1.9.0 (SPEC §2.1): the artifacts verified so far, by name, for chain_from
     for a in ev["artifacts"]:
         _read = _INTEGRAL_READ.get()   # 1.7.2 (SPEC §3.1): the literals this artifact had read as integers, when asked
@@ -3756,6 +3783,8 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
                       and kb.get("verified") is not False)
             for_bindings.append({"name": a.get("name"), "compact": parsed["compact"],
                                  "resolved_claims": resolved})
+            if sig_ok and claims_ok:
+                verified_arts.append({"name": a["name"], "compact": parsed["compact"], "resolved_claims": resolved})
             if sig_ok and claims_ok and isinstance(a.get("name"), str):
                 chain_seen[a["name"]] = {"compact": parsed["compact"], "resolved": resolved, "mandate_type": a.get("mandate_type")}
         except Ap2WriteError:   # this process could not run a check (no writable temporary file): not the artifact's error
@@ -3894,6 +3923,9 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
             "mldsa_backend": bool(_sigsuite.MLDSA_AVAILABLE)}
     if nb_rep is not None:   # 1.8.0 — SPEC §12.3: only when the pack carries the block
         receipt["not_before"] = nb_rep
+    refs = receipt_references(verified_arts)   # 1.12.0 — SPEC §4.1: only when an artifact that verified carries `reference`
+    if refs:
+        receipt["receipt_references"] = refs
     if tsa_cert_sha256 is not None:   # 1.10.0 — SPEC §6.9: which certificate file the TSA checks ran under (tsa_invalid: another TSA, or a token altered?)
         receipt["tsa_cert_sha256"] = tsa_cert_sha256
     if not_run:   # 1.6.0 — SPEC §6.10: a check asked for could not be run here — the COMPLETE receipt travels with the error

@@ -238,7 +238,7 @@ def _reason_head(text):
 
 
 V112_REASONS = ("vct_form_unsupported", "vct_missing", "vct_mismatch", "mandate_type_chain")
-V112_PREFIXES = ("mt-",)
+V112_PREFIXES = ("mt-", "rr-", "chain-")
 
 
 def run(cmd, path, flags):
@@ -270,7 +270,8 @@ def run(cmd, path, flags):
                json.dumps((r.get("policy") or {}).get("require_binding_missing")),
                json.dumps(r.get("bindings_not_recorded"), sort_keys=True),   # 1.9.0 — SPEC §4: found over the issuer JWT, not recorded
                # 1.12.0 — SPEC §2.2: each artifact's checked mandate_type, or the reason of its error
-               tuple(_reason_head(a["error"]) if "error" in a else a.get("mandate_type") for a in (r.get("artifacts") or [])))
+               tuple(_reason_head(a["error"]) if "error" in a else a.get("mandate_type") for a in (r.get("artifacts") or [])),
+               json.dumps(r.get("receipt_references"), sort_keys=True))   # 1.12.0 — SPEC §4.1: both definitions of `reference`
         return (r.get("valid"), r.get("digest_ok"), r.get("bindings_ok"), prod.get("present"), prod.get("ok"), prod.get("trusted"),
                 r.get("pq_protected"), ts.get("claimed"), ts.get("verified"), ts.get("granted"), ts.get("imprint_ok"), ts.get("gen_time"),
                 r.get("policy_ok"), r.get("self_asserted_only"), r.get("chain_verified"), tuple(r.get("provenance_classes") or ()),
@@ -609,6 +610,18 @@ def _v112_cases(d, w):
     e = built("mtform", [OPEN_CO, CLOSED_CO], ("mandate.checkout.open.1", "mandate.checkout.1"))
     e["artifacts"][1]["resolved_claims"]["delegate_payload"].append({})   # resolved claims no longer the recomputation
     cases["mt-claims-edited"] = (w("mtform", json.dumps(rehash(e))), [])
+    # SPEC §4.1: a receipt's `reference` under both definitions (the issuer JWT, the sd_hash input), and near misses
+    from test_ap2_evidence import _make_signer, _sign_jwt
+    rsk, rjwk = _make_signer()
+    root, hops, chain = m.chain([OPEN_PAY, CLOSED_PAY])
+    closed = hops[-1]
+    for n, ref in enumerate((ap2.issuer_jwt_hash(closed), ap2._sha256_b64url(closed.encode("ascii")), ap2.issuer_jwt_hash(hops[0]),
+                             ap2.issuer_jwt_hash(closed) + "=", "", 5, None)):
+        rec = _sign_jwt(rsk, {"alg": "ES256"}, {"status": "Success", "iss": "mpp", "iat": 1, "reference": ref}) + "~"
+        p = os.path.join(d, "rr_%d.json" % n)
+        ap2.build_evidence([{"name": "pay", "sd_jwt": chain}, {"name": "receipt", "sd_jwt": rec}], p,
+                           keys={"pay": {k: root[k] for k in ("kty", "crv", "x", "y")}, "receipt": rjwk})
+        cases["rr-%d" % n] = (p, [])
     return cases
 
 

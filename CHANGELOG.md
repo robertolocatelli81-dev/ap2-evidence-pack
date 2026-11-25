@@ -19,6 +19,15 @@ A minor version: it adds members and checks a pack may carry; a pack without the
   written out in the test, in both verifiers; all 10 fail on v1.11.0, most because `build_evidence` has no
   `mandate_types`); `verifiers/differential_oracle.py`, 152 new cases, 0 disagreements (139 against the JS verifier of
   v1.11.0).
+- SPEC §4.1 (new), both verifiers, `build`: an AP2 receipt's `reference` has two definitions today — the specification's
+  text at `e1ea56d` ("calculated in the same manner as the `sd_hash` would be": the closed mandate's
+  `issuer-JWT~disclosure*~`) and the SDK's (`get_closed_mandate_jwt`: the issuer-signed JWT alone), which AP2 PR #406
+  (open on 2026-11-25, after issue #405) proposes to make the text's. This package chooses neither in silence: for every
+  artifact that verified and carries a top-level string `reference`, the receipt member `receipt_references` lists, by
+  name, the artifacts the value names under `issuer_jwt` and under `sd_hash` (base64url, compared byte for byte); `build`
+  returns the same list. No verdict changes. `test_ap2_receipt_reference.py` (5 tests, a receipt the AP2 SDK issued among
+  them; 4 fail on v1.11.0, the fifth is the control without `reference`); oracle, 7 new receipt cases and the 1.9.0
+  chain cases now compared on the member too.
 
 ## 1.11.2 — 2026-11-26 — security: `build` sealed secrets given with a key or a URL
 

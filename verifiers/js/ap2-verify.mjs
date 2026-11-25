@@ -479,6 +479,13 @@ function checkMandateType(declared, resolved, prevDeclared) {   // 1.12.0 — SP
   if (prevDeclared !== null && prevDeclared !== undefined && (!prevDeclared.endsWith(".open.1") || prevDeclared.split(".")[1] !== declared.split(".")[1]))
     throw new Refused("mandate_type_chain: " + declared + " cannot follow " + prevDeclared + " (SPEC §2.2)");
 }
+function receiptReferences(arts) {   // 1.12.0 — SPEC §4.1, the reference's receipt_references: both definitions, never one chosen
+  const forms = arts.map((a) => [a.name, b64u(sha256(Buffer.from(a.compact.split("~")[0], "ascii"))), b64u(sha256(Buffer.from(a.compact.slice(0, a.compact.lastIndexOf("~") + 1), "ascii")))]);
+  const out = [];
+  for (const a of arts) { const rc = a.resolved; if (!isObj(rc) || typeof rc.reference !== "string") continue; const v = rc.reference;
+    out.push({ in: a.name, reference: v, issuer_jwt: forms.filter(([n, ij]) => ij === v && n !== a.name).map(([n]) => n), sd_hash: forms.filter(([n, , sh]) => sh === v && n !== a.name).map(([n]) => n) }); }
+  return out;
+}
 // ---- producer signatures ----
 const MLDSA65_SPKI_PREFIX = Buffer.from("308207b2300b0609608648016503040312038207a100", "hex");   // SEQ{ SEQ{OID 2.16.840.1.101.3.4.3.18}, BIT STRING(0x00||1952 bytes) } — the wrapping measured in omega-evidence
 // small-order / non-canonical Ed25519 keys: with the identity key R=identity, S=0 verifies on every message and OpenSSL accepts it (measured 25/09/2026); with any small-order key a signature on any message can be built by choosing R, measured 26/09/2026; same list in verifiers/js/ap2-verify.mjs
@@ -1122,7 +1129,7 @@ function verifyEvidenceInner(path, opts) {
   } catch (e) { return refuse(String(e.message ?? e), e instanceof UnknownMember ? "unknown_member" : e instanceof FormatUnsupported ? "format_unsupported" : "malformed"); }
   const e2 = Object.create(null); for (const k of Object.keys(ev)) if (!DIGEST_EXCLUDED.includes(k)) e2[k] = ev[k];
   const recomputed = sha256(Buffer.from(canon(e2), "utf-8")).toString("hex"); const digestOk = recomputed === ev.evidence_digest_sha256;
-  const artResults = []; let allOk = true; const forBindings = []; const chainSeen = new Map();   // chainSeen: 1.9.0 (SPEC §2.1)
+  const artResults = []; let allOk = true; const forBindings = []; const chainSeen = new Map(); const verifiedArts = [];   // chainSeen: 1.9.0 (SPEC §2.1)
   for (const a of ev.artifacts) {
     const read0 = INTEGRAL_READ === null ? null : INTEGRAL_READ.length;   // 1.7.2: the literals this artifact had read as integers
     try { checkClosed(a, "artifact", ARTIFACT_KEYS); checkClosed(a.key, "artifact key", KEY_KEYS); checkClosed(a.kb_jwt, "artifact kb_jwt", KB_COPY_KEYS); checkClosed(a.verified_at_build, "artifact verified_at_build", VAB_KEYS);   // 1.4.0 — SPEC §9.1
@@ -1156,6 +1163,7 @@ function verifyEvidenceInner(path, opts) {
       Object.assign(ignored, kb._ignored ?? {}); delete kb._ignored; const ign = {}; for (const k of Object.keys(ignored).sort(cmp)) if (ignored[k].length) ign[k] = ignored[k];   // SPEC §9.2: only the non-empty slots
       artResults.push({ name: a.name, signature_ok: sigOk, claims_match: claimsOk, kb_jwt: kb, provenance_class: a.key?.provenance_class, self_asserted: selfAsserted, ignored: ign, ...(prov.ident ? { x5c_leaf: prov.ident } : {}), ...(chainHop ? { chain_hop: chainHop } : {}), ...(mtChecked !== null ? { mandate_type: mtChecked } : {}), ...(census.reserved ? { reserved_names_in_clear: { "...": census.reserved } } : {}) });
       allOk = allOk && sigOk && claimsOk && kb.verified !== false; forBindings.push({ name: a.name, compact: parsed.compact, resolved });
+      if (sigOk && claimsOk) verifiedArts.push({ name: a.name, compact: parsed.compact, resolved });   // 1.12.0 — SPEC §4.1
       if (sigOk && claimsOk && typeof a.name === "string") chainSeen.set(a.name, { compact: parsed.compact, resolved, mandateType: Object.hasOwn(a, "mandate_type") ? a.mandate_type : null });
     } catch (e) { artResults.push({ name: a?.name, error: String(e.message ?? e) }); allOk = false; }
     if (read0 !== null) artResults[artResults.length - 1].integral_literals_read = INTEGRAL_READ.slice(read0);
@@ -1213,13 +1221,14 @@ function verifyEvidenceInner(path, opts) {
   // 1.8.0 — SPEC §12.3: NB1-NB3. The upper bound is a TSA-VERIFIED genTime; this verifier cannot check a TSA signature
   // (no openssl), so it never has one: NB3 is at best not_evaluated:no_verified_time_anchor here (declared, as tsa_verified)
   const nbRep = "not_before" in ev ? checkNotBefore(ev.not_before, ev, artResults, null) : null;
+  const refs = receiptReferences(verifiedArts);   // 1.12.0 — SPEC §4.1: only when an artifact that verified carries `reference`
   return { digest_ok: digestOk, artifacts: artResults, producer_signatures: producer, pq_protected: producer.pq_protected ?? false, bindings_ok: bindingsOk, ...(notRecorded !== null && notRecorded.length ? { bindings_not_recorded: notRecorded } : {}), rfc3161: rfc, anchors: anchorResults, anchors_verified: anchorsVerified, provenance_classes: classes,
     // r10: ANY — one reconciled artifact must not clear the flag for the others; r7: a label alone never clears it,
     // a missing class is a refusal; r8: this verifier cannot validate x5c chains, so chain_verified is always null (declared)
     self_asserted_only: artResults.length === 0 || artResults.some((r) => r.self_asserted !== false), chain_verified: null, policy_ok: policyOk,
     valid: Boolean(artResults.length && digestOk && allOk && bindingsOk && rfc.verified !== false && policyOk && (nbRep === null || nbRep.state !== "failed")), honest_scope: ev.honest_scope ?? null,
     admission: "admitted", refusal_class: null, states_vocabulary: STATES_VOCABULARY, states, policy: { met: unmet.length === 0, unmet: POLICY_UNMET.filter((u) => unmet.includes(u)), ...(bindingMissing ? { require_binding_missing: bindingMissing } : {}) },
-    mldsa_backend: HAVE_MLDSA, ...(nbRep === null ? {} : { not_before: nbRep }),
+    mldsa_backend: HAVE_MLDSA, ...(nbRep === null ? {} : { not_before: nbRep }), ...(refs.length ? { receipt_references: refs } : {}),
     ...(tsaCertBytes ? { tsa_cert_sha256: createHash("sha256").update(tsaCertBytes).digest("hex") } : {}) };   // 1.10.0 — SPEC §6.9: of the bytes the check read
 }
 function main(argv) {
