@@ -51,6 +51,16 @@ A minor version: it adds members and checks a pack may carry; a pack without the
   Appendix C vectors at 1, 2, 4 and 8 bits, 2^20 entries each, in both verifiers, `spec/vectors/status_list/`);
   oracle, 47 status cases, 0 disagreements.
 
+- SPEC §2.4 (new), both verifiers, `build`: the issuer signature in ML-DSA-65 as RFC 9964 (May 2026) writes it for JOSE —
+  header `alg` `"ML-DSA-65"`, key `kty` `"AKP"` with `alg` and a 1952-byte `pub`, FIPS 204 pure ML-DSA with the empty
+  context — beside ES256, under a supplied key or the header `jwk`. A key with `priv`, an `alg`/`kty` mismatch, a `pub`
+  of another length, or another key source is that artifact's error, named; a verifier without ML-DSA gives no verdict
+  on the artifact (`issuer_mldsa_backend_absent`), never a pass. Two AKP keys are compared on `kty`, `alg`, `pub` (up to
+  1.11.0 every key comparison read `kty`, `crv`, `x`, `y`, which two AKP keys share as absent). Up to 1.11.0 such an
+  artifact was `issuer_alg_not_es256`; that name stays for every other `alg`. `test_ap2_issuer_mldsa.py` (6 tests: RFC
+  9964 Appendix A.1's ML-DSA-65 example verifies in both verifiers, `spec/vectors/rfc9964/`; 120 generated signatures and
+  keys, the same answer in both); oracle, ML-DSA cases.
+
 ## 1.11.2 — 2026-11-26 — security: `build` sealed secrets given with a key or a URL
 
 - Security, `build --key` and `build_evidence(keys=…)` (SPEC §2): the key the caller gives was sealed in the pack as given,

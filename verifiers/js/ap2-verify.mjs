@@ -162,6 +162,25 @@ function resolveDisclosures(payload, disclosures, census = null) {
   if (census !== null) census.reserved = reservedDots;
   return resolved;
 }
+// 1.12.0 — SPEC §2.4: the issuer signature under ES256 or ML-DSA-65 (RFC 9964), the reference's verify_issuer
+const ISSUER_ALGS = ["ES256", "ML-DSA-65"];
+const keyFields = (jwk) => (isObj(jwk) && jwk.kty === "AKP" ? ["kty", "alg", "pub"] : ["kty", "crv", "x", "y"]);
+function akpPublicKey(jwk) {   // RFC 9964 §3/§5: kty AKP, alg ML-DSA-65 (REQUIRED), pub 1952 bytes, no priv
+  if (!isObj(jwk) || jwk.kty !== "AKP") throw new Refused("issuer_key_alg_mismatch: alg ML-DSA-65 needs a JWK with kty AKP (RFC 9964 §3)");
+  if (jwk.alg !== "ML-DSA-65") throw new Refused("issuer_key_alg_mismatch: the AKP key's alg is not ML-DSA-65 (RFC 9964 §3: alg is REQUIRED)");
+  if (Object.hasOwn(jwk, "priv")) throw new Refused("issuer_key_private: the AKP key carries priv, which MUST NOT be in a public key (RFC 9964 §3)");
+  let pub = Buffer.alloc(0); try { if (typeof jwk.pub === "string") pub = b64uDecode(jwk.pub); } catch { pub = Buffer.alloc(0); }
+  if (pub.length !== 1952) throw new Refused("issuer_key_malformed: pub is not the base64url of a 1952-byte ML-DSA-65 key (RFC 9964 §5)");
+  return pub;
+}
+export function verifyIssuer(alg, signingInput, signature, jwk) {
+  if (alg === "ES256") { if (isObj(jwk) && jwk.kty === "AKP") throw new Refused("issuer_key_alg_mismatch: alg ES256 with an AKP key"); return es256Verify(signingInput, signature, jwk); }
+  if (alg !== "ML-DSA-65") throw new Refused("issuer_alg_not_es256: the signed header names " + JSON.stringify(alg).slice(0, 30) + ", neither ES256 nor ML-DSA-65 (SPEC §2.4)");
+  const pub = akpPublicKey(jwk);
+  if (!HAVE_MLDSA) throw new Refused("issuer_mldsa_backend_absent: this verifier cannot check ML-DSA-65 (Node with OpenSSL >= 3.5 needed): no verdict on this artifact");
+  if (signature.length !== 3309) return false;
+  try { return cryptoVerify(null, signingInput, createPublicKey({ key: Buffer.concat([MLDSA65_SPKI_PREFIX, pub]), format: "der", type: "spki" }), signature); } catch { return false; }
+}
 function es256Verify(signingInput, signature, jwk) {
   if (!jwk || typeof jwk !== "object" || Array.isArray(jwk) || jwk.kty !== "EC" || jwk.crv !== "P-256" || typeof jwk.x !== "string" || typeof jwk.y !== "string") throw new Refused("jwk is not EC P-256");
   const x = b64uDecode(jwk.x), y = b64uDecode(jwk.y);   // r1: Node's JWK import decodes leniently (padding, +/); the reference is strict — decode strictly first
@@ -322,7 +341,7 @@ const PROVENANCE_CLASSES = new Set(["supplied", "x5c_header", "jwk_header", "jwk
 // reported). Measured 2026-10-10 on 1.3.0: a key nobody defined inside rfc3161_timestamp, the producer block or a signature entry
 // was accepted with valid: true and no trace in the receipt. Same lists, same three messages as the reference.
 const JOSE_HEADER_REGISTERED = new Set(["alg", "jku", "jwk", "kid", "x5u", "x5c", "x5t", "x5t#S256", "typ", "cty", "crit"]);   // RFC 7515 §4.1, RFC 7519 §5
-const JWK_REGISTERED = new Set(["kty", "use", "key_ops", "alg", "kid", "x5u", "x5c", "x5t", "x5t#S256", "crv", "x", "y", "d"]);   // RFC 7517 §4, RFC 7518 §6.2
+const JWK_REGISTERED = new Set(["kty", "use", "key_ops", "alg", "kid", "x5u", "x5c", "x5t", "x5t#S256", "crv", "x", "y", "d", "pub", "priv"]);   // pub, priv: RFC 9964 §8.1.6   // RFC 7517 §4, RFC 7518 §6.2
 const CNF_REGISTERED = new Set(["jwk", "jwe", "jku", "kid"]);                                                                     // RFC 7800 §3.1
 const KB_CLAIMS_REGISTERED = new Set(["iss", "sub", "aud", "exp", "nbf", "iat", "jti", "nonce", "sd_hash"]);                      // RFC 7519 §4.1, RFC 9901 §4.3
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -386,7 +405,7 @@ function checkProvenance(pc, parsed, key) {   // returns: is this key SELF-ASSER
   const jwk = key.jwk ?? {};
   if (pc === "jwk_header") {
     const hj = header.jwk;
-    if (!hj || typeof hj !== "object" || Array.isArray(hj) || ["kty", "crv", "x", "y"].some((f) => hj[f] !== jwk[f])) throw new Refused("provenance_class jwk_header but the signed header carries no matching jwk");
+    if (!hj || typeof hj !== "object" || Array.isArray(hj) || keyFields(jwk).some((f) => hj[f] !== jwk[f])) throw new Refused("provenance_class jwk_header but the signed header carries no matching jwk");
     return { selfAsserted: true, ident: null };
   }
   const x5c = header.x5c;
@@ -416,7 +435,7 @@ function checkProvenance(pc, parsed, key) {   // returns: is this key SELF-ASSER
 // otherwise that artifact's error — this format's choice, the reference does the same
 const HEADER_KEY_SOURCES = ["jku", "jwk", "x5u", "x5c"];
 const SOURCE_OF_CLASS = { jwk_header: "jwk", x5c_header: "x5c" };
-const sameKey = (a, b) => isObj(a) && isObj(b) && ["kty", "crv", "x", "y"].every((f) => a[f] === b[f]);
+const sameKey = (a, b) => isObj(a) && isObj(b) && a.kty === b.kty && keyFields(a).every((f) => a[f] === b[f]);
 function keyMaterialNotUsed(header, pc) { const used = SOURCE_OF_CLASS[pc]; return HEADER_KEY_SOURCES.filter((k) => Object.hasOwn(header, k) && k !== used).sort(cmp); }
 function reconcileUnusedHeaderKeys(header, jwk, pc) {
   const used = SOURCE_OF_CLASS[pc];
@@ -1209,13 +1228,14 @@ function verifyEvidenceInner(path, opts) {
       // verified in this verifier and failed in the reference. It runs before checkProvenance, which reads the header.
       if (parsed.payload === null || typeof parsed.payload !== "object" || Array.isArray(parsed.payload) || parsed.header === null || typeof parsed.header !== "object" || Array.isArray(parsed.header)) throw new Refused("JWT header and payload must be objects");
       if (canon(a.header) !== canon(parsed.header)) throw new Refused("artifact header copy differs from the decoded protected header (SPEC §2)");   // 1.4.0: the informative copy must say what the signed header says
-      if (parsed.header.alg !== "ES256") throw new Refused("issuer_alg_not_es256: the signed header does not name alg ES256 (RFC 7515 §5.2 step 8, SPEC §6 step 2)");   // 1.10.0: up to 1.9.0 ES256 was checked whatever the header said
+      if (!ISSUER_ALGS.includes(parsed.header.alg)) throw new Refused("issuer_alg_not_es256: the header names no alg verified here (RFC 7515 §5.2 step 8, SPEC §6 step 2)");   // 1.12.0: ES256 or ML-DSA-65 (SPEC §2.4)
+      if (parsed.header.alg === "ML-DSA-65" && pc !== "supplied" && pc !== "jwk_header") throw new Refused("issuer_mldsa_key_source: an ML-DSA-65 key is supplied or jwk_header (SPEC §2.4)");   // 1.12.0   // 1.10.0: up to 1.9.0 ES256 was checked whatever the header said
       if (Boolean(parsed.kbJwt) !== a.kb_jwt.present) throw new Refused("artifact kb_jwt.present contradicts the compact serialization (SPEC §9.1)");
       // SPEC §9.2 — the standards' rule for the unknown: ignored, and REPORTED (crit: RFC 7515 §4.1.11, a rejection)
       const ignored = { header: joseHeaderIgnored(parsed.header, "JWT header"), header_jwk: unknownMembers(parsed.header.jwk, JWK_REGISTERED), key_jwk: unknownMembers(a.key.jwk, JWK_REGISTERED) };
       const prov = checkProvenance(pc, parsed, a.key); const selfAsserted = prov.selfAsserted;   // r5: reconciled with the signed header; r7: decides self_asserted_only
       reconcileUnusedHeaderKeys(parsed.header, a.key.jwk, pc); ignored.key_material = keyMaterialNotUsed(parsed.header, pc);   // 1.7.3 (SPEC §2 (d), §6 step 2, §9.2)
-      const sigOk = es256Verify(parsed.signingInput, parsed.signature, a.key.jwk); const census = {}; const resolved = resolveDisclosures(parsed.payload, parsed.disclosures, census);
+      const sigOk = verifyIssuer(parsed.header.alg, parsed.signingInput, parsed.signature, a.key.jwk); const census = {}; const resolved = resolveDisclosures(parsed.payload, parsed.disclosures, census);
       const claimsOk = canon(resolved) === canon(a.resolved_claims ?? null);
       let mtChecked = null;   // 1.12.0 — SPEC §2.2: the sealed type against the signed vct
       if (Object.hasOwn(a, "mandate_type") && sigOk && claimsOk) { checkMandateType(a.mandate_type, resolved, prevHop === null ? null : prevHop.mandateType); mtChecked = a.mandate_type; }

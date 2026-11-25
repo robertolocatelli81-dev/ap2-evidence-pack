@@ -1144,6 +1144,56 @@ def _jwk_from_pubkey(pub) -> Dict:
             "y": _b64url(nums.y.to_bytes(32, "big"))}
 
 
+ISSUER_ALGS = ("ES256", "ML-DSA-65")   # 1.12.0 — SPEC §2.4: the issuer signature algorithms this format verifies
+
+
+def _key_fields(jwk) -> Tuple[str, ...]:
+    """The members that name a key (1.12.0): an AKP key (RFC 9964 §3) by kty, alg, pub; an EC key by kty, crv, x, y."""
+    return ("kty", "alg", "pub") if isinstance(jwk, dict) and jwk.get("kty") == "AKP" else ("kty", "crv", "x", "y")
+
+
+def akp_public_key(jwk) -> bytes:
+    """1.12.0 — SPEC §2.4, RFC 9964 §3/§5: an ML-DSA-65 public key as a JWK — kty "AKP", alg "ML-DSA-65" (REQUIRED for
+    AKP keys), pub the base64url of the 1952-byte FIPS 204 public key; "priv … MUST NOT be present in public keys"."""
+    if not isinstance(jwk, dict) or jwk.get("kty") != "AKP":
+        raise Ap2EvidenceError("issuer_key_alg_mismatch: alg ML-DSA-65 needs a JWK with kty AKP (RFC 9964 §3)")
+    if jwk.get("alg") != "ML-DSA-65":
+        raise Ap2EvidenceError("issuer_key_alg_mismatch: the AKP key's alg is not ML-DSA-65 (RFC 9964 §3: alg is REQUIRED)")
+    if "priv" in jwk:
+        raise Ap2EvidenceError("issuer_key_private: the AKP key carries priv, which MUST NOT be in a public key (RFC 9964 §3)")
+    try:
+        pub = _b64url_decode(jwk.get("pub")) if isinstance(jwk.get("pub"), str) else b""
+    except Ap2EvidenceError:
+        pub = b""
+    if len(pub) != 1952:
+        raise Ap2EvidenceError("issuer_key_malformed: pub is not the base64url of a 1952-byte ML-DSA-65 key (RFC 9964 §5)")
+    return pub
+
+
+def verify_issuer(alg: str, signing_input: bytes, signature: bytes, jwk: Dict) -> bool:
+    """1.12.0 — SPEC §2.4: the issuer signature under the alg the signed header names (RFC 7515 §5.2 step 8). ES256 as
+    before; ML-DSA-65 as RFC 9964 §5 (FIPS 204 ML-DSA.Verify, pure, ctx the empty string) through `cryptography`. Raises
+    Ap2EvidenceError when the key does not fit the alg, or when no ML-DSA backend is here (never a pass)."""
+    if alg == "ES256":
+        if isinstance(jwk, dict) and jwk.get("kty") == "AKP":
+            raise Ap2EvidenceError("issuer_key_alg_mismatch: alg ES256 with an AKP key")
+        return verify_es256(signing_input, signature, jwk)
+    if alg != "ML-DSA-65":
+        raise Ap2EvidenceError(f"issuer_alg_not_es256: the signed header names {_jkey(alg)[:30]}, neither ES256 nor ML-DSA-65 (SPEC §2.4)")
+    pub = akp_public_key(jwk)
+    if not _sigsuite.MLDSA_AVAILABLE:
+        raise Ap2EvidenceError("issuer_mldsa_backend_absent: this verifier cannot check ML-DSA-65 (cryptography >= 50 needed): no verdict on this artifact")
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric import mldsa
+    if len(signature) != 3309:
+        return False
+    try:
+        mldsa.MLDSA65PublicKey.from_public_bytes(pub).verify(signature, signing_input)
+        return True
+    except (InvalidSignature, ValueError):
+        return False
+
+
 def verify_es256(signing_input: bytes, signature: bytes, jwk: Dict) -> bool:
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives import hashes
@@ -1168,7 +1218,8 @@ PROVENANCE_CLASSES = frozenset({"supplied", "x5c_header", "jwk_header", "jwks_fe
 # defines is now an exhaustive key list (§9.1: unknown = refusal / artifact error / FAIL entry, with the key named); every
 # object a standard defines follows that standard's rule for the unknown (§9.2: ignored AND reported).
 _JOSE_HEADER_REGISTERED = frozenset({"alg", "jku", "jwk", "kid", "x5u", "x5c", "x5t", "x5t#S256", "typ", "cty", "crit"})   # RFC 7515 §4.1, RFC 7519 §5
-_JWK_REGISTERED = frozenset({"kty", "use", "key_ops", "alg", "kid", "x5u", "x5c", "x5t", "x5t#S256", "crv", "x", "y", "d"})   # RFC 7517 §4, RFC 7518 §6.2
+_JWK_REGISTERED = frozenset({"kty", "use", "key_ops", "alg", "kid", "x5u", "x5c", "x5t", "x5t#S256", "crv", "x", "y", "d",
+                             "pub", "priv"})   # pub, priv: RFC 9964 §8.1.6 (priv refused in a public key, SPEC §2.4)   # RFC 7517 §4, RFC 7518 §6.2
 _CNF_REGISTERED = frozenset({"jwk", "jwe", "jku", "kid"})                                                                     # RFC 7800 §3.1
 _KB_CLAIMS_REGISTERED = frozenset({"iss", "sub", "aud", "exp", "nbf", "iat", "jti", "nonce", "sd_hash"})                      # RFC 7519 §4.1, RFC 9901 §4.3
 
@@ -1285,7 +1336,7 @@ def _check_provenance(pc, parsed: Dict, key: Dict, trust_anchor: Optional[str] =
     jwk = key.get("jwk") or {}
     if pc == "jwk_header":
         hj = header.get("jwk")
-        if not isinstance(hj, dict) or any(hj.get(f) != jwk.get(f) for f in ("kty", "crv", "x", "y")):
+        if not isinstance(hj, dict) or any(hj.get(f) != jwk.get(f) for f in _key_fields(jwk)):
             raise Ap2EvidenceError("provenance_class jwk_header but the signed header carries no matching jwk")
         return True, None
     x5c = header.get("x5c")
@@ -1469,7 +1520,7 @@ def _key_material_not_used(header: Dict, pc) -> List[str]:
 
 
 def _same_key(a, b) -> bool:
-    return isinstance(a, dict) and isinstance(b, dict) and all(a.get(f) == b.get(f) for f in ("kty", "crv", "x", "y"))
+    return isinstance(a, dict) and isinstance(b, dict) and a.get("kty") == b.get("kty") and all(a.get(f) == b.get(f) for f in _key_fields(a))
 
 
 def _reconcile_unused_header_keys(header: Dict, jwk: Dict, pc) -> None:
@@ -1550,9 +1601,13 @@ def _snapshot_key(parsed: Dict, supplied_jwk: Optional[Dict] = None,
     and the self-declared key won in silence (measured 2026-11-03). The header key sources not used are compared by
     `_reconcile_unused_header_keys` after the signature check, and named in the note."""
     header = parsed["header"]
-    if header.get("alg") != "ES256":
-        raise Ap2EvidenceError(f"alg {header.get('alg')!r} unsupported: ES256 only "
+    if header.get("alg") not in ISSUER_ALGS:   # 1.12.0 (SPEC §2.4): + ML-DSA-65
+        raise Ap2EvidenceError(f"alg {header.get('alg')!r} unsupported: ES256 or ML-DSA-65 only "
                                "(other algs are rejected, never half-verified)")
+    if header["alg"] == "ML-DSA-65":   # SPEC §2.4: a supplied key or the header jwk, an AKP key (RFC 9964 §3)
+        if jwks_url is not None or (supplied_jwk is None and "jwk" not in header):
+            raise Ap2EvidenceError("ML-DSA-65: the key is a supplied JWK or the header jwk (SPEC §2.4); a JWKS or an x5c is not read for it")
+        akp_public_key(supplied_jwk if supplied_jwk is not None else header["jwk"])
     if supplied_jwk is not None:
         if not isinstance(supplied_jwk, dict) or not supplied_jwk:
             raise Ap2EvidenceError("a supplied key must be a non-empty JSON object, a JWK (SPEC §2 (b))")
@@ -1636,7 +1691,7 @@ def _snapshot_key(parsed: Dict, supplied_jwk: Optional[Dict] = None,
     if "jwk" in header:
         if not isinstance(header["jwk"], dict):
             raise Ap2EvidenceError("the header jwk is not a JSON object (RFC 7515 §4.1.3)")
-        return {"jwk": {k: header["jwk"][k] for k in ("kty", "crv", "x", "y")
+        return {"jwk": {k: header["jwk"][k] for k in _key_fields(header["jwk"])
                         if k in header["jwk"]},
                 "provenance_class": "jwk_header",
                 "note": "key embedded in the protected header (self-asserted)" + _not_used_note(header, "jwk_header")}
@@ -2524,7 +2579,7 @@ def _verify_rfc3161(tsr_b64: str, expected_digest_hex: str, timeout: int = 15, t
     return out
 
 def _verify_one(parsed: Dict, key: Dict) -> Dict:
-    sig_ok = verify_es256(parsed["signing_input"], parsed["signature"], key["jwk"])
+    sig_ok = verify_issuer(parsed["header"].get("alg"), parsed["signing_input"], parsed["signature"], key["jwk"])
     c: Dict = {}
     resolved = resolve_disclosures(parsed["payload"], parsed["disclosures"], census=c)
     return {"signature_ok": sig_ok, "resolved_claims": resolved, "reserved_names_in_clear": c["reserved_names_in_clear"],
@@ -3797,12 +3852,13 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
                 raise Ap2EvidenceError("JWT header and payload must be objects")
             if _canon(a["header"]) != _canon(parsed["header"]):   # 1.4.0 — SPEC §2: the informative copy must say what the signed header says
                 raise Ap2EvidenceError("artifact header copy differs from the decoded protected header (SPEC §2)")
-            if parsed["header"].get("alg") != "ES256":   # 1.10.0 (SPEC §6 step 2, RFC 7515 §5.2 step 8): the signature is checked
+            if parsed["header"].get("alg") not in ISSUER_ALGS:   # 1.10.0 (SPEC §6 step 2, RFC 7515 §5.2 step 8): the signature is checked
                 # under the alg the signed header names, and this format knows ES256 only. Up to 1.9.0 verify checked ES256
                 # whatever the header said: measured 2026-11-20, a header saying "none", "HS256", "ES384" or "RS256" over an
                 # ES256 signature was valid: true in both verifiers (build refused it, in _snapshot_key)
-                raise Ap2EvidenceError("issuer_alg_not_es256: the signed header does not name alg ES256 "
-                                       "(RFC 7515 §5.2 step 8, SPEC §6 step 2)")   # whole within the 120 characters of the receipt
+                raise Ap2EvidenceError("issuer_alg_not_es256: the header names no alg verified here (RFC 7515 §5.2 step 8, SPEC §6 step 2)")   # 1.12.0: ES256 or ML-DSA-65 (SPEC §2.4)
+            if parsed["header"]["alg"] == "ML-DSA-65" and pc not in ("supplied", "jwk_header"):   # 1.12.0 — SPEC §2.4
+                raise Ap2EvidenceError("issuer_mldsa_key_source: an ML-DSA-65 key is supplied or jwk_header (SPEC §2.4)")   # whole within the 120 characters of the receipt
             if bool(parsed["kb_jwt"]) != a["kb_jwt"]["present"]:
                 raise Ap2EvidenceError("artifact kb_jwt.present contradicts the compact serialization (SPEC §9.1)")
             # SPEC §9.2 — the standards' rule for the unknown: ignored, and REPORTED (crit: RFC 7515 §4.1.11, a rejection)
@@ -3812,7 +3868,7 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
             self_asserted, leaf_ident = _check_provenance(pc, parsed, key, trust_anchor, at_time=proven_time)   # r5: reconciled, not believed; r7/r8: it decides self_asserted_only; r9: at a proven time, and it names the leaf
             _reconcile_unused_header_keys(parsed["header"], key["jwk"], pc)   # 1.7.3 (SPEC §2 (d), §6 step 2)
             ignored["key_material"] = _key_material_not_used(parsed["header"], pc)   # SPEC §9.2: named, never dropped in silence
-            sig_ok = verify_es256(parsed["signing_input"], parsed["signature"], key["jwk"])
+            sig_ok = verify_issuer(parsed["header"]["alg"], parsed["signing_input"], parsed["signature"], key["jwk"])
             _census: Dict = {}
             resolved = resolve_disclosures(parsed["payload"], parsed["disclosures"], census=_census)
             claims_ok = _canon(resolved) == _canon(a.get("resolved_claims"))
@@ -4431,7 +4487,7 @@ def evaluate_restriction(original: Dict, restriction: Dict) -> Dict:
         return {"state": state, "reasons": reasons, "reported": reported}
 
     ko, kr = original["jwk"], restriction["jwk"]   # step 4: the same issuer key
-    if not (isinstance(ko, dict) and isinstance(kr, dict)) or any(ko.get(k) != kr.get(k) for k in ("kty", "crv", "x", "y")):
+    if not (isinstance(ko, dict) and isinstance(kr, dict)) or ko.get("kty") != kr.get("kty") or any(ko.get(k) != kr.get(k) for k in _key_fields(ko)):
         no("contradicted", "issuer_key_differs", "restriction")
     for side, art in (("original", original), ("restriction", restriction)):   # step 5: nothing hidden
         try:

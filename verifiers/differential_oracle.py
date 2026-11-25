@@ -240,8 +240,10 @@ def _reason_head(text):
 V112_REASONS = ("vct_form_unsupported", "vct_missing", "vct_mismatch", "mandate_type_chain", "status_reference_mismatch",
                 "status_token_malformed", "status_token_crit", "status_token_header", "status_token_signature_invalid",
                 "status_token_sub_mismatch", "status_token_claims", "status_token_expired_at_capture", "status_list_malformed",
-                "status_list_too_large", "status_index_out_of_bounds", "status_snapshot_without_status_list", "status_capture_time_invalid")
-V112_PREFIXES = ("mt-", "rr-", "chain-", "st-")
+                "status_list_too_large", "status_index_out_of_bounds", "status_snapshot_without_status_list", "status_capture_time_invalid",
+                "issuer_key_alg_mismatch", "issuer_key_private", "issuer_key_malformed", "issuer_mldsa_key_source",
+                "issuer_mldsa_backend_absent", "issuer_alg_not_es256")
+V112_PREFIXES = ("mt-", "rr-", "chain-", "st-", "ml-")
 
 
 def run(cmd, path, flags):
@@ -654,6 +656,47 @@ def _v112_cases(d, w):
                            keys={"pay": {k: root[k] for k in ("kty", "crv", "x", "y")}, "receipt": rjwk})
         cases["rr-%d" % n] = (p, [])
     cases.update(_status_cases(d, w))
+    cases.update(_mldsa_cases(d, w))
+    return cases
+
+
+def _mldsa_cases(d, w):
+    """1.12.0 — SPEC §2.4: ML-DSA-65 issuer signatures (RFC 9964), built and mutated; none without the backend here."""
+    try:
+        from cryptography.hazmat.primitives.asymmetric import mldsa
+    except ImportError:
+        return {}
+    import ap2_evidence as ap2
+    from test_ap2_evidence import _b64u
+    sk = mldsa.MLDSA65PrivateKey.generate()
+    jwk = {"kty": "AKP", "alg": "ML-DSA-65", "pub": _b64u(sk.public_key().public_bytes_raw())}
+
+    def tok(header, payload):
+        si = _b64u(json.dumps(header).encode()) + "." + _b64u(json.dumps(payload).encode())
+        return si + "." + _b64u(sk.sign(si.encode())) + "~"
+    cases = {}
+    p1, p2 = os.path.join(d, "ml_sup.json"), os.path.join(d, "ml_hdr.json")
+    ap2.build_evidence([{"name": "a", "sd_jwt": tok({"alg": "ML-DSA-65"}, {"iss": "u"})}], p1, keys={"a": jwk})
+    ap2.build_evidence([{"name": "a", "sd_jwt": tok({"alg": "ML-DSA-65", "jwk": jwk}, {"iss": "u"})}], p2)
+    cases["ml-supplied"], cases["ml-header"] = (p1, []), (p2, [])
+    for tag, path in (("sup", p1), ("hdr", p2)):
+        base = _load(path)
+        def mut(name, f, base=base):
+            e = copy.deepcopy(base); f(e); cases["ml-%s-%s" % (tag, name)] = (w("ml_%s_%s" % (tag, name), json.dumps(rehash(e))), [])
+        k = lambda e: e["artifacts"][0]["key"]  # noqa: E731
+        other = _b64u(mldsa.MLDSA65PrivateKey.generate().public_key().public_bytes_raw())
+        mut("pub-other", lambda e: k(e)["jwk"].__setitem__("pub", other))
+        mut("pub-short", lambda e: k(e)["jwk"].__setitem__("pub", jwk["pub"][:-8]))
+        mut("pub-padded", lambda e: k(e)["jwk"].__setitem__("pub", jwk["pub"] + "="))
+        mut("priv", lambda e: k(e)["jwk"].__setitem__("priv", "AAAA"))
+        mut("alg-44", lambda e: k(e)["jwk"].__setitem__("alg", "ML-DSA-44"))
+        mut("alg-absent", lambda e: k(e)["jwk"].pop("alg"))
+        mut("kty-ec", lambda e: k(e)["jwk"].__setitem__("kty", "EC"))
+        mut("class-jwks", lambda e: k(e).__setitem__("provenance_class", "jwks_fetched"))
+        mut("class-chain", lambda e: (k(e).__setitem__("provenance_class", "chain_cnf"), k(e).__setitem__("chain_from", "a")))
+        mut("unknown-member", lambda e: k(e)["jwk"].__setitem__("zz", 1))
+        mut("sig-cut", lambda e: e["artifacts"][0].__setitem__("sd_jwt_compact", e["artifacts"][0]["sd_jwt_compact"][:-40] + "~"))
+        mut("header-es256", lambda e: e["artifacts"][0].__setitem__("sd_jwt_compact", tok({"alg": "ES256"}, {"iss": "u"})))
     return cases
 
 

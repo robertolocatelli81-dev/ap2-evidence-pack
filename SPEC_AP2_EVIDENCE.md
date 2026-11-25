@@ -16,6 +16,8 @@
 > §2.3 (new): a mandate's Token Status List entry (draft-ietf-oauth-status-list-21) — the Status List Token sealed at build
 > in `status_snapshots`, read offline by both verifiers: the state at the token's `iat`, or `not_captured`; §9.1, the new
 > top-level member.
+> §2.4 (new): the issuer signature in ML-DSA-65 as RFC 9964 writes it for JOSE (`alg` "ML-DSA-65", `kty` "AKP"), beside
+> ES256, under a supplied key or the header `jwk`, in `build` and both verifiers; the RFC's Appendix A.1 example verifies.
 
 > Revision 1.11.2 (2026-11-26): §2, `build` seals the public members of a supplied key only (a closed list), refuses a
 > private member in it or in a token's header `jwk` or `cnf.jwk`, and refuses a URL with user information; verify is
@@ -181,7 +183,7 @@ are those 1.1.0 corrected (r1–r11 in the CHANGELOG), and a verifier that appli
 | `name` | non-empty string, unique within the pack (a non-string, empty or duplicate name is a refusal at verify; duplicate names MUST reject at build) |
 | `sd_jwt_compact` | the EXACT compact serialization `issuer-JWT~disclosure*~[kb-jwt]` |
 | `header` | the decoded protected header: an informative copy that MUST be canonically equal (§3) to the header the verifier decodes from `sd_jwt_compact` — a copy that says something else is that artifact's error (1.4.0) |
-| `key` | `{"jwk": <P-256 JWK>, "provenance_class": <class>, ...}` — the snapshotted verification key |
+| `key` | `{"jwk": <P-256 JWK, or since 1.12.0 an ML-DSA-65 AKP JWK, §2.4>, "provenance_class": <class>, ...}` — the snapshotted verification key |
 | `resolved_claims` | payload with every `_sd` digest resolved to its disclosed claim |
 | `kb_jwt` | KB-JWT verification record (§6, `kb_verified`): closed object (§9.1) whose `present` MUST equal whether `sd_jwt_compact` carries a KB-JWT |
 | `verified_at_build` | build-time attestation: exactly `{"signature_ok": true, "disclosures_ok": true}` (§9.1 — a pack never carries a red light dressed as evidence) |
@@ -613,6 +615,34 @@ claims", §5.1). A snapshot for an artifact that names no `status_list` is that 
 `invalid` does not make the pack invalid: the pack is evidence that the mandate was revoked at that time, which is what a
 dispute asks. The key is ES256 only (a Status List Token signed otherwise is `status_token_header`), and its provenance is
 the builder's declaration (`source`), as §2's `supplied`.
+
+### 2.4 Issuer signature in ML-DSA-65 (NORMATIVE, 1.12.0)
+
+**Source, read on 2026-11-25.** RFC 9964 (Proposed Standard, May 2026; rfc-editor.org lists no errata), "ML-DSA for JOSE
+and COSE": §3, the key type AKP — "The alg JSON Web Key (JWK) parameter … is REQUIRED for all AKP keys. The pub parameter
+contains public information and is REQUIRED. The priv parameter contains private information and MUST NOT be present in
+public keys"; §5, `alg` `ML-DSA-65`, `pub` the FIPS 204 public key (1952 bytes), signatures of 3309 bytes, "produced as
+described in Algorithm 2 of US NIST [FIPS-204]", "The ctx parameter MUST be the empty string"; §7.2, HashML-DSA is not
+used. Why here: a pack is read years later (README: dispute windows of 5–7 years), and AP2 #250 asks for post-quantum
+mandate signatures; this format's producer block has carried ML-DSA-65 since 1.0 (§5), the issuer's did not.
+
+**What is accepted.** An artifact whose signed header names `alg` `"ML-DSA-65"` is verified with ML-DSA-65 (pure, empty
+context) over the JWS signing input, under a key that is a supplied JWK (`--key`, class `supplied`) or the header's `jwk`
+(class `jwk_header`), an AKP key: `kty` `"AKP"`, `alg` `"ML-DSA-65"`, `pub` strict base64url of 1952 bytes, no `priv`.
+`ES256` stays as before; any other `alg` stays that artifact's error `issuer_alg_not_es256` (the 1.10.0 name, kept: the
+vector of §7 carries it). Reasons, each that artifact's error (a refusal at `build`): `issuer_key_alg_mismatch` (an AKP
+key under ES256, another key type under ML-DSA-65, or an AKP key whose `alg` is not `ML-DSA-65`), `issuer_key_private`
+(`priv` present), `issuer_key_malformed` (`pub` not 1952 bytes), `issuer_mldsa_key_source` (any other provenance class:
+a JWKS, an x5c chain, a chain hop's `cnf.jwk` are ES256 only in this revision), `issuer_mldsa_backend_absent` (a verifier
+without ML-DSA — Python `cryptography` before 50, Node whose OpenSSL is before 3.5 — gives no verdict on that artifact:
+never a pass). A KB-JWT and the hops of §2.1 stay ES256. A key is named by `kty`, `alg`, `pub` when it is AKP (RFC 9964
+§6, the members of its thumbprint), by `kty`, `crv`, `x`, `y` otherwise — everywhere this format compares two keys
+(§2 (d), §2 `jwk_header`, §11.3 step 4). `pub` and `priv` are registered JWK members (RFC 9964 §8.1.6), so §9.2 does not
+report them as ignored.
+
+**Vector.** RFC 9964 Appendix A.1, the ML-DSA-65 JOSE example (public key and JWS, copied unmodified in
+`spec/vectors/rfc9964/a1_mldsa65.json`): it verifies in both verifiers, a changed bit of the signature or of the signing
+input does not, and the RFC's thumbprint rule over `alg`, `kty`, `pub` gives its `kid`.
 
 ## 3. Canonicalisation and digest (NORMATIVE)
 
