@@ -1,7 +1,13 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright 2026 Roberto Locatelli -->
 
-# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.11.2 (2026-11-26)
+# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.12.0 (2026-11-25)
+
+> Revision 1.12.0 (2026-11-25, in progress): §2.2 (new), the AP2 mandate type of an artifact — declared at build, sealed
+> in the artifact entry as `mandate_type`, and checked against the `vct` of its Mandate Content by both verifiers
+> (`vct_missing`, `vct_mismatch`, `vct_form_unsupported`, `mandate_type_chain`: that artifact's error); §9.1, the new
+> member. A 1.11.0 verifier refuses a pack that carries `mandate_type` (unknown key in an artifact entry, §9.1); a pack
+> without it is read as by 1.11.0.
 
 > Revision 1.11.2 (2026-11-26): §2, `build` seals the public members of a supplied key only (a closed list), refuses a
 > private member in it or in a token's header `jwk` or `cnf.jwk`, and refuses a URL with user information; verify is
@@ -171,6 +177,7 @@ are those 1.1.0 corrected (r1–r11 in the CHANGELOG), and a verifier that appli
 | `resolved_claims` | payload with every `_sd` digest resolved to its disclosed claim |
 | `kb_jwt` | KB-JWT verification record (§6, `kb_verified`): closed object (§9.1) whose `present` MUST equal whether `sd_jwt_compact` carries a KB-JWT |
 | `verified_at_build` | build-time attestation: exactly `{"signature_ok": true, "disclosures_ok": true}` (§9.1 — a pack never carries a red light dressed as evidence) |
+| `mandate_type` | 1.12.0, OPTIONAL: the AP2 mandate type the builder declared for this artifact, one of the four strings of §2.2; when present, the `vct` of the Mandate Content MUST equal it (§2.2) |
 
 An artifact entry is a closed object (§9.1): a key outside this table is that artifact's error.
 
@@ -498,6 +505,48 @@ without; 5 `x5c` vectors, `valid_x5c` among them, for the base64url encoding of 
 and the sixth for its `alg`, ES384); 145 tokens holding `~~` re-read from 15 public repositories (143 chains: in 107
 every hop after the root verifies under the previous hop's `cnf.jwk` and these rules, 36 are refused by name; 1.8.0
 read none); three chains emitted by the AP2 SDK (two built and valid, the mixed one refused as the SDK refuses it).
+
+### 2.2 AP2 mandate type and `vct` (NORMATIVE, 1.12.0)
+
+**Source, read on 2026-11-25** (google-agentic-commerce/AP2 at `e1ea56db72a6385bce3e5c1112b3a56ce60acb43`, the head of
+`main` that day, last commit 2026-04-29): `docs/ap2/specification.md`, "Mandate Versioning": "Each AP2 Mandate type
+identifies its schema using the `vct` claim … Implementations MUST match the exact `vct` string, including the version
+suffix"; `docs/ap2/agent_authorization.md`: "*vct*: **REQUIRED**. A String uniquely identifying the Mandate Type";
+`payment_mandate.md` and `checkout_mandate.md`, "Type": "A closed Payment Mandate MUST use the value `mandate.payment.1`
+for the `vct` claim, and an open Payment Mandate MUST use the value `mandate.payment.open.1`" (checkout likewise,
+`mandate.checkout.1`, `mandate.checkout.open.1`); `code/sdk/schemas/ap2/*.json`: `vct` required, `const` that value. The
+SDK (`code/sdk/python/ap2/sdk/`) checks the `vct` against the TYPE ITS CALLER CHOOSES: `SdJwtMandate.from_sd_jwt` and
+`MandateClient.verify(payload_type=…)` validate the Mandate Content (`delegate_payload[0]`, or the payload) with that
+generated model, whose `vct` is a `Literal` of the type's value; `PaymentMandateChain.parse` / `CheckoutMandateChain.parse`
+read a two-hop chain as the open mandate, then the closed one, of the same family. A pack does not know which type a
+relying party expects of an artifact until the builder says it.
+
+**The member.** `build` takes, for any artifact of the build (a hop of a chain by its name `N.i`, §2.1), a mandate type
+(`--mandate-type NAME=VCT`, library `mandate_types={NAME: VCT}`), one of exactly:
+`mandate.checkout.1`, `mandate.checkout.open.1`, `mandate.payment.1`, `mandate.payment.open.1` (closed list: any other
+value, a name that is not an artifact of the build, or a name given twice is refused, no file). It is sealed as
+`mandate_type` in that artifact entry (inside the digest, §3).
+
+**The check** — at `build` (refused, no file) and at verify, once that artifact's signature verified and its resolved
+claims equal the recomputation (§6 step 2), each failure that artifact's error, its reason first:
+
+1. The Mandate Content is the one of §11.1 (the SDK's `from_sd_jwt`): `delegate_payload` holding exactly one object, else
+   the payload itself. A `delegate_payload` of another shape → `vct_form_unsupported`.
+2. No `vct` in it → `vct_missing`. AP2's text makes it REQUIRED; the SDK's models give `vct` a default, so the SDK accepts
+   a Mandate Content without one (declared divergence: this format follows the specification's REQUIRED).
+3. A `vct` that is not exactly the declared string (another value, another version suffix, another case, a non-string)
+   → `vct_mismatch`.
+4. When the artifact is a hop of a chain (`key.chain_from`, §2.1) and the hop it names carries a `mandate_type`, that
+   type MUST be an open one (`.open.1`) of the same family (`checkout` / `payment`) → else `mandate_type_chain`. A closed
+   mandate is a terminal hop (`MandateClient.present`: "closed mandates are terminal hops"), and the SDK's typed chains
+   are open-then-closed of one family.
+
+A `mandate_type` outside the four strings, or not a string, is that artifact's error (§9.1). When the check passes, the
+verifier's artifact entry carries `mandate_type` (both verifiers); without the member nothing is checked and nothing is
+written there — the receipt then says nothing about the type, and a relying party that needs it asks for packs built
+with it. An artifact WITHOUT a declared type whose payload carries a `vct` (any value: `com.emvco.dpc` is one AP2 itself
+shows, `agent_authorization.md`) is read as before: SD-JWT VC types are open-ended, and this format refuses an unknown
+type only where it was asked to check one.
 
 ## 3. Canonicalisation and digest (NORMATIVE)
 
@@ -1330,7 +1379,7 @@ after JSON unescaping — `"subj\u0065ct"` IS `subject`).
 | `producer_signatures` | `scheme` (`"hybrid"` or `"classical-only"`, MUST), `over` (`"evidence_digest_sha256"`, MUST), `signatures` (list, MUST) | refusal |
 | `producer_signatures.signatures[i]` | `sig_alg` (string, MUST), `public_key_b64` (string, MUST), `signature_b64` (string, MUST), `post_quantum` (boolean, MUST, `true` iff `sig_alg == "ml-dsa-65"`); an entry that is not an object | FAIL entry; an UNKNOWN key: refusal (1.6.0, below) |
 | `bindings[i]` | `in` (string), `claim` (string), `commits_to` (string), `encoding` (`"hex"` or `"b64url"`) — all four MUST; `over` (exactly `"issuer_jwt"`, 1.9.0, §4); an entry that is not an object | refusal |
-| `artifacts[i]` | `name` (non-empty string, MUST), `sd_jwt_compact` (string, MUST), `header` (object, MUST, canonically equal to the decoded protected header), `key` (object, MUST), `resolved_claims` (MUST, canonically equal to the recomputed claims), `kb_jwt` (object, MUST), `verified_at_build` (object, MUST) | artifact error (a `name` that is not a non-empty string stays a refusal, §2); an UNKNOWN key: refusal (1.6.0, below) |
+| `artifacts[i]` | `name` (non-empty string, MUST), `sd_jwt_compact` (string, MUST), `header` (object, MUST, canonically equal to the decoded protected header), `key` (object, MUST), `resolved_claims` (MUST, canonically equal to the recomputed claims), `kb_jwt` (object, MUST), `verified_at_build` (object, MUST), `mandate_type` (one of the four strings of §2.2, 1.12.0) | artifact error (a `name` that is not a non-empty string stays a refusal, §2); an UNKNOWN key: refusal (1.6.0, below) |
 | `artifacts[i].key` | `jwk` (object, MUST), `provenance_class` (string in the §2 enum, MUST), `note` (string), `x5c_chain_sha256` (list of strings), `jwks_url` (string), `jwks_sha256` (string), `fetched_utc` (string), `chain_from` (string, with `chain_cnf` only, 1.9.0, §2.1) | artifact error; an UNKNOWN key: refusal (1.6.0) |
 | `artifacts[i].kb_jwt` | `present` (boolean, MUST, equal to "the compact serialization ends with a KB-JWT"), `verified` (boolean or null), `signature_ok` (boolean), `sd_hash_ok` (boolean), `note` (string or null), `claims_recorded_not_validated` (object); each of `verified`, `signature_ok`, `sd_hash_ok`, `claims_recorded_not_validated` that is present MUST be canonically equal (§3) to the value the verifier recomputes from the KB-JWT (§6) — a recorded value the KB-JWT does not support, or a key the recomputation does not produce, is that artifact's error, like the `header` copy (added on review, 2026-10-11) | artifact error; an UNKNOWN key: refusal (1.6.0) |
 | `artifacts[i].verified_at_build` | `signature_ok` (exactly `true`, MUST), `disclosures_ok` (exactly `true`, MUST) | artifact error; an UNKNOWN key: refusal (1.6.0) |

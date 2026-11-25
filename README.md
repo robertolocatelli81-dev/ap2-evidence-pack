@@ -8,8 +8,9 @@
 Measured against the AP2 specification as published in `google-agentic-commerce/AP2` on 2026-09-22, whose mandates are
 the **Checkout Mandate** and the **Payment Mandate** (the earlier Intent/Cart naming is gone from the spec; this README
 used it until today). One hop of a delegation chain — `delegate_payload` carrying an array disclosure — parses and resolves here unchanged;
-since 1.9.0 a whole chain in AP2's native form `<hop0>~~<hop1>...` is read too (below, "AP2 chains and receipts"). What this package does NOT yet do is validate the `vct` against the mandate type,
-which the reference SDK does.
+since 1.9.0 a whole chain in AP2's native form `<hop0>~~<hop1>...` is read too (below, "AP2 chains and receipts"). Since 1.12.0
+the `vct` of a mandate is checked against the AP2 mandate type the builder declares (`--mandate-type payment.1=mandate.payment.1`,
+sealed in the pack, checked by both verifiers; SPEC §2.2), as the reference SDK checks it against the type its caller chooses.
 
 The [AP2 spec](https://ap2-protocol.org/ap2/specification/) tells implementers *what* to
 keep for dispute resolution — the SD-JWTs with their disclosures, in compact serialization —

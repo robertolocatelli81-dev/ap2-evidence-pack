@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.12.0 — unreleased (work in progress, 2026-11-25)
+
+A minor version: it adds members and checks a pack may carry; a pack without them is read as by 1.11.0, and every
+1.11.0 vector keeps its expected file.
+
+- SPEC §2.2 (new), §9.1, both verifiers, `build`: the AP2 mandate type of an artifact. `build --mandate-type NAME=VCT`
+  (library `mandate_types={NAME: VCT}`; a hop of a chain by its name `N.i`) declares it, one of `mandate.checkout.1`,
+  `mandate.checkout.open.1`, `mandate.payment.1`, `mandate.payment.open.1`; it is sealed as `mandate_type` in the
+  artifact entry, and the `vct` of the Mandate Content must equal it exactly — AP2 at `e1ea56d`: "Implementations MUST
+  match the exact vct string, including the version suffix". Reasons, each that artifact's error (a refusal at `build`):
+  `vct_missing` (AP2 makes `vct` REQUIRED; the SDK's models default it, so the SDK accepts its absence — declared),
+  `vct_mismatch`, `vct_form_unsupported`, and `mandate_type_chain` (a declared hop after a closed mandate, or after an
+  open one of the other family: the SDK's typed chains are open-then-closed of one family). A type outside the four is
+  refused. The verifier's artifact entry carries `mandate_type` when the check passed. Up to 1.11.0 the `vct` was not
+  checked at all (README, "What this package does NOT yet do"). A 1.11.0 verifier refuses a pack with the member
+  (unknown key, §9.1). `test_ap2_mandate_type.py` (10 tests, among them 160 generated packs checked against the rule
+  written out in the test, in both verifiers; all 10 fail on v1.11.0, most because `build_evidence` has no
+  `mandate_types`); `verifiers/differential_oracle.py`, 152 new cases, 0 disagreements (139 against the JS verifier of
+  v1.11.0).
+
 ## 1.11.2 — 2026-11-26 — security: `build` sealed secrets given with a key or a URL
 
 - Security, `build --key` and `build_evidence(keys=…)` (SPEC §2): the key the caller gives was sealed in the pack as given,

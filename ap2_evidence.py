@@ -1231,9 +1231,14 @@ _PRODUCER_KEYS = {"scheme": (lambda v: v in ("hybrid", "classical-only"), '"hybr
 _BINDING_KEYS = {"in": (_is_str, "a string", True), "claim": (_is_str, "a string", True), "commits_to": (_is_str, "a string", True),
                  "encoding": (lambda v: v in ("hex", "b64url"), '"hex" or "b64url"', True),
                  "over": (lambda v: v == "issuer_jwt", '"issuer_jwt"', False)}   # 1.9.0 (SPEC §4)
+# 1.12.0 — SPEC §2.2: the vct values of AP2 at google-agentic-commerce/AP2 e1ea56d (docs/ap2/checkout_mandate.md and
+# payment_mandate.md "Type"; code/sdk/schemas/ap2/*.json `const`); "Implementations MUST match the exact vct string,
+# including the version suffix" (docs/ap2/specification.md, "Mandate Versioning"). Closed: any other declared type is refused.
+AP2_MANDATE_TYPES = ("mandate.checkout.1", "mandate.checkout.open.1", "mandate.payment.1", "mandate.payment.open.1")
 _ARTIFACT_KEYS = {"name": (_is_str, "a string", True), "sd_jwt_compact": (_is_str, "a string", True), "header": (_is_obj, "an object", True),
                   "key": (_is_obj, "an object", True), "resolved_claims": (lambda v: True, "", True), "kb_jwt": (_is_obj, "an object", True),
-                  "verified_at_build": (_is_obj, "an object", True)}
+                  "verified_at_build": (_is_obj, "an object", True),
+                  "mandate_type": (lambda v: isinstance(v, str) and v in AP2_MANDATE_TYPES, "one of " + ", ".join(AP2_MANDATE_TYPES), False)}
 _KEY_KEYS = {"jwk": (_is_obj, "an object", True), "provenance_class": (_is_str, "a string", True), "note": (_is_str, "a string", False),
              "x5c_chain_sha256": (_is_list_of_str, "a list of strings", False), "jwks_url": (_is_str, "a string", False),
              "jwks_sha256": (_is_str, "a string", False), "fetched_utc": (_is_str, "a string", False),
@@ -2614,8 +2619,10 @@ def build_evidence(artifacts: List[Dict], out_path: str,
                    tsa_url: Optional[str] = None,
                    subject: str = "agentic-payment mandate evidence",
                    extra_tsa_urls: Optional[List[str]] = None,
-                   accept_integral_floats: bool = False, not_before: Optional[Dict] = None) -> Dict:
-    """See `_build_evidence`. 1.7.2 (SPEC §3.1): without `accept_integral_floats` a token whose JSON writes a number with a
+                   accept_integral_floats: bool = False, not_before: Optional[Dict] = None,
+                   mandate_types: Optional[Dict[str, str]] = None) -> Dict:
+    """See `_build_evidence`. 1.12.0 (SPEC §2.2): `mandate_types` maps an artifact name (a hop N.i of a chain included) to
+    the AP2 mandate type its Mandate Content's vct must equal; it is sealed in that entry as `mandate_type`. 1.7.2 (SPEC §3.1): without `accept_integral_floats` a token whose JSON writes a number with a
     fraction or an exponent (`10.0`, as the AP2 SDK writes every budget) is refused; with it an integral one is read as its
     integer, the pack records the integer (`resolved_claims`), and the result says so and lists the literals. A pack built
     that way verifies only under `accept_integral_floats` (declared in SPEC §3.1)."""
@@ -2624,7 +2631,7 @@ def build_evidence(artifacts: List[Dict], out_path: str,
     tok = _INTEGRAL_READ.set([] if accept_integral_floats else None)
     try:
         r = _build_evidence(artifacts, out_path, keys=keys, jwks_urls=jwks_urls, tsa_url=tsa_url, subject=subject,
-                            extra_tsa_urls=extra_tsa_urls, not_before=not_before)
+                            extra_tsa_urls=extra_tsa_urls, not_before=not_before, mandate_types=mandate_types)
         read = _INTEGRAL_READ.get()
     finally:
         _INTEGRAL_READ.reset(tok)
@@ -2639,7 +2646,8 @@ def _build_evidence(artifacts: List[Dict], out_path: str,
                     jwks_urls: Optional[Dict[str, str]] = None,
                     tsa_url: Optional[str] = None,
                     subject: str = "agentic-payment mandate evidence",
-                    extra_tsa_urls: Optional[List[str]] = None, not_before: Optional[Dict] = None) -> Dict:
+                    extra_tsa_urls: Optional[List[str]] = None, not_before: Optional[Dict] = None,
+                    mandate_types: Optional[Dict[str, str]] = None) -> Dict:
     """artifacts: [{name, sd_jwt}]. not_before (1.8.0, SPEC §12): the block, sealed with the artifacts; refused
     (no file) when §12.2 refuses it or when its NB1/NB2 check does not verify at build. Verifies every artifact NOW, snapshots the key material
     used, records bindings, and writes ONE self-contained evidence file. Any artifact that
@@ -2689,6 +2697,15 @@ def _build_evidence(artifacts: List[Dict], out_path: str,
     if len(set(hop_names)) != len(hop_names):
         raise Ap2EvidenceError("duplicate artifact names once the AP2 chains are split into hops (N.0, N.1, ...; SPEC §2.1) "
                                "— refused fail-closed")
+    mandate_types = {} if mandate_types is None else mandate_types   # 1.12.0 — SPEC §2.2: closed, before any key is fetched
+    if not isinstance(mandate_types, dict):
+        raise Ap2EvidenceError("mandate_types must be an object from artifact name to AP2 mandate type (SPEC §2.2)")
+    for name, mt in mandate_types.items():
+        if name not in hop_names:
+            raise Ap2EvidenceError(f"mandate_types: no artifact named {_jkey(name)} in this build (a hop of a chain is N.0, N.1, ...; SPEC §2.2)")
+        if not isinstance(mt, str) or mt not in AP2_MANDATE_TYPES:
+            raise Ap2EvidenceError(f"mandate_types[{_jkey(name)}]: mandate_type_unknown: {_jkey(mt)[:60]} is not one of "
+                                   f"{', '.join(AP2_MANDATE_TYPES)} (SPEC §2.2)")
     done = {}
     for a in expanded:
         parsed = parse_sd_jwt(a["sd_jwt"])
@@ -2732,6 +2749,12 @@ def _build_evidence(artifacts: List[Dict], out_path: str,
             raise Ap2EvidenceError(f"artifact {a['name']!r}: {e} (build refused: the token itself discloses the key)") from e
         if key["provenance_class"] == "supplied" and set(keys[a["key_for"]]) != set(key["jwk"]):
             not_sealed[a["name"]] = sorted(_nameable(m) if len(str(m)) > 32 else str(m) for m in set(keys[a["key_for"]]) - set(key["jwk"]))
+        if a["name"] in mandate_types:   # 1.12.0 — SPEC §2.2: the vct against the declared type, refused at the source
+            prev_mt = mandate_types.get(a["chain_from"]) if a["chain_from"] is not None else None
+            try:
+                check_mandate_type(mandate_types[a["name"]], v["resolved_claims"], prev_mt)
+            except Ap2EvidenceError as e:
+                raise Ap2EvidenceError(f"artifact {a['name']!r}: {e} (build refused)") from e
         done[a["name"]] = {"compact": parsed["compact"], "resolved_claims": v["resolved_claims"]}
         kb = verify_kb_jwt(parsed, v["resolved_claims"], chain_hop=a["chain_from"] is not None); kb.pop("_ignored", None)   # the receipt's report, not part of the sealed copy
         if kb.get("verified") is None:   # 1.8.1 (SPEC §9.2): sd_hash_ok of the holder-key-unknown branch is the receipt's,
@@ -2744,7 +2767,8 @@ def _build_evidence(artifacts: List[Dict], out_path: str,
                         "resolved_claims": v["resolved_claims"],
                         "kb_jwt": kb,
                         "verified_at_build": {"signature_ok": True,
-                                              "disclosures_ok": True}})
+                                              "disclosures_ok": True},
+                        **({"mandate_type": mandate_types[a["name"]]} if a["name"] in mandate_types else {})})
         for_bindings.append({"name": a["name"], "compact": parsed["compact"],
                              "resolved_claims": v["resolved_claims"]})
     evidence = {
@@ -2803,6 +2827,7 @@ def _build_evidence(artifacts: List[Dict], out_path: str,
             "evidence_digest_sha256": evidence["evidence_digest_sha256"],
             "rfc3161_anchored": evidence["rfc3161_timestamp"].get("anchored", False),
             "anchors_added": len(added), **({"anchors_failed": failed} if failed else {}),
+            **({"mandate_types": dict(sorted(mandate_types.items()))} if mandate_types else {}),   # 1.12.0 (SPEC §2.2)
             **({"key_material_not_used": not_used} if not_used else {}),   # 1.7.3 (SPEC §2 (d))
             **({"key_members_not_sealed": not_sealed} if not_sealed else {}),   # 1.11.2 (SPEC §2)
             **({"reserved_names_in_clear": in_clear} if in_clear else {})}   # SPEC §6 step 2: reported, not refused
@@ -3705,6 +3730,10 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
             _census: Dict = {}
             resolved = resolve_disclosures(parsed["payload"], parsed["disclosures"], census=_census)
             claims_ok = _canon(resolved) == _canon(a.get("resolved_claims"))
+            mt_checked = None
+            if "mandate_type" in a and sig_ok and claims_ok:   # 1.12.0 — SPEC §2.2: the sealed type against the signed vct
+                check_mandate_type(a["mandate_type"], resolved, prev_hop.get("mandate_type") if prev_hop is not None else None)
+                mt_checked = a["mandate_type"]
             chain_hop = None
             if prev_hop is not None and sig_ok and claims_ok:   # 1.9.0 (SPEC §2.1): the AP2 hop rules, each an artifact error
                 chain_hop = dict(check_chain_hop(parsed, resolved, prev_hop["compact"]), **{"from": key["chain_from"]})
@@ -3720,6 +3749,7 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
                                 "ignored": {k: v for k, v in sorted(ignored.items()) if v},   # SPEC §9.2: only the non-empty slots
                                 **({"x5c_leaf": leaf_ident} if leaf_ident else {}),
                                 **({"chain_hop": chain_hop} if chain_hop else {}),
+                                **({"mandate_type": mt_checked} if mt_checked else {}),
                                 **({"reserved_names_in_clear": _census["reserved_names_in_clear"]}
                                    if _census["reserved_names_in_clear"] else {})})
             all_ok = (all_ok and sig_ok and claims_ok
@@ -3727,7 +3757,7 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
             for_bindings.append({"name": a.get("name"), "compact": parsed["compact"],
                                  "resolved_claims": resolved})
             if sig_ok and claims_ok and isinstance(a.get("name"), str):
-                chain_seen[a["name"]] = {"compact": parsed["compact"], "resolved": resolved}
+                chain_seen[a["name"]] = {"compact": parsed["compact"], "resolved": resolved, "mandate_type": a.get("mandate_type")}
         except Ap2WriteError:   # this process could not run a check (no writable temporary file): not the artifact's error
             raise
         except Exception as e:  # noqa: BLE001 — any malformation of an artifact is that artifact's error, never a traceback
@@ -3948,6 +3978,25 @@ def _mandate_form(resolved: Dict) -> Tuple[Optional[str], Optional[Dict]]:
     if isinstance(dp, list) and len(dp) == 1 and isinstance(dp[0], dict):
         return "delegate_payload", dp[0]
     return None, None
+
+
+def check_mandate_type(declared: str, resolved, prev_declared: Optional[str] = None) -> None:
+    """1.12.0 — SPEC §2.2: the vct of the Mandate Content (§11.1 forms, the SDK's from_sd_jwt) against the mandate type the
+    builder declared, as the AP2 SDK validates it against the payload type its caller chooses (the `Literal` vct of the
+    generated models at e1ea56d). Raises Ap2EvidenceError naming the reason first: vct_form_unsupported, vct_missing,
+    vct_mismatch, mandate_type_chain. `prev_declared`: the declared type of the hop named by chain_from, if any."""
+    if not isinstance(declared, str) or declared not in AP2_MANDATE_TYPES:   # reachable by a direct call: the entry's §9.1 check runs first
+        raise Ap2EvidenceError(f"mandate_type_unknown: {_jkey(declared)[:40]} is not an AP2 mandate type (SPEC §2.2)")
+    form, content = _mandate_form(resolved) if isinstance(resolved, dict) else (None, None)
+    if form is None:
+        raise Ap2EvidenceError("vct_form_unsupported: delegate_payload is not a list of exactly one object (SPEC §2.2)")
+    if "vct" not in content:
+        raise Ap2EvidenceError(f"vct_missing: the Mandate Content has no vct, declared {declared} (SPEC §2.2)")
+    if content["vct"] != declared:
+        raise Ap2EvidenceError(f"vct_mismatch: declared {declared}, the Mandate Content has {_jkey(content['vct'])[:40]} (SPEC §2.2)")
+    if prev_declared is not None:   # the SDK's typed chains: an open mandate, then a closed or open one of the SAME family
+        if not prev_declared.endswith(".open.1") or prev_declared.split(".")[1] != declared.split(".")[1]:
+            raise Ap2EvidenceError(f"mandate_type_chain: {declared} cannot follow {prev_declared} (SPEC §2.2)")
 
 
 def _is_ref(c) -> bool:
@@ -4707,6 +4756,9 @@ def _main(argv: Optional[List[str]] = None) -> int:
     b.add_argument("--tsa", action="append", default=[], help="RFC 3161 TSA URL (optional third-party time anchor); may repeat: the first goes to rfc3161_timestamp, the others to anchors (SPEC §3.3)")
     b.add_argument("--subject", default="agentic-payment mandate evidence")
     b.add_argument("--accept-integral-floats", action="store_true", help="1.7.2 (SPEC §3.1): read a number of a token written with a fraction or an exponent whose value is an integer within +/-(2^53-1) (10.0, as the AP2 SDK writes a budget) as that integer, and say so in the result; without it such a token is refused")
+    b.add_argument("--mandate-type", action="append", default=[], metavar="name=VCT",
+                   help="1.12.0 (SPEC §2.2): the AP2 mandate type of an artifact (a hop of a chain is N.0, N.1, ...), one of "
+                        + ", ".join(AP2_MANDATE_TYPES) + "; its vct must equal it, and it is sealed in the pack")
     st = sub.add_parser("stamp", allow_abbrev=False, add_help=False)   # 1.5.0 — SPEC §3.3: add an anchor to an existing pack
     st.add_argument("evidence")
     st.add_argument("--tsa", required=True, action="append", help="RFC 3161 TSA URL: append its token to `anchors` (exactly one per run)")
@@ -4754,13 +4806,13 @@ def _main(argv: Optional[List[str]] = None) -> int:
     while i < len(raw):
         tok = raw[i]
         if tok in ("--trusted-producer-key", "--key", "--jwks-url", "--tsa", "--subject", "--tsa-cert", "--trust-anchor", "--min-anchors",
-                   "--require-binding"):
+                   "--require-binding", "--mandate-type"):
             val = raw[i + 1] if i + 1 < len(raw) else None
             if val is None or val == "" or val.startswith("-"):
                 p.error(f"{tok} needs a value (not empty, not starting with -)")   # 1.11.2: not repeated, a key can start with -
             i += 2; continue
         if tok.split("=", 1)[0] in ("--trusted-producer-key", "--key", "--jwks-url", "--tsa", "--subject", "--tsa-cert", "--trust-anchor", "--min-anchors",
-                                    "--require-binding") and "=" in tok:
+                                    "--require-binding", "--mandate-type") and "=" in tok:
             val = tok.split("=", 1)[1]
             if val == "" or val.startswith("-"):
                 p.error(f"{tok.split('=', 1)[0]} needs a value (not empty, not starting with -)")
@@ -4834,10 +4886,17 @@ def _main(argv: Optional[List[str]] = None) -> int:
             for u in urls:
                 if _url_problem(u, https_only=only):
                     p.error(f"{flag}: " + _url_problem(u, https_only=only))
+        mtypes = {}
+        for spec in a.mandate_type:   # 1.12.0 — SPEC §2.2: NAME=VCT; the names are checked by build_evidence (hops exist only once split)
+            name, val = _pair("--mandate-type", spec)
+            if name in mtypes:
+                p.error(f"--mandate-type: {name!r} given more than once")
+            mtypes[name] = val
         try:
             res = build_evidence(arts, a.out, keys=keys, jwks_urls=jwks,
                                  tsa_url=(a.tsa[0] if a.tsa else None), subject=a.subject,
-                                 extra_tsa_urls=a.tsa[1:], accept_integral_floats=a.accept_integral_floats)
+                                 extra_tsa_urls=a.tsa[1:], accept_integral_floats=a.accept_integral_floats,
+                                 mandate_types=mtypes or None)
         except Ap2WriteError as e:
             return _not_written(str(e))
         except Ap2EvidenceError as e:

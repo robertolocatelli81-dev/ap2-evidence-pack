@@ -230,6 +230,17 @@ def _chain_error(text):
                                                     "chain_cnf_key" if isinstance(text, str) and "provenance_class chain_cnf" in text else "other")
 
 
+def _reason_head(text):
+    """1.12.0: the reason a 1.12.0 artifact error names first (SPEC §2.2, ...), the same in both verifiers; "other" otherwise"""
+    import re
+    m = re.match(r"(?:Ap2EvidenceError: )?([a-z][a-z0-9_]*):", str(text))
+    return m.group(1) if m and m.group(1) in V112_REASONS else ("mandate_type_member" if "mandate_type must be" in str(text) else "other")
+
+
+V112_REASONS = ("vct_form_unsupported", "vct_missing", "vct_mismatch", "mandate_type_chain")
+V112_PREFIXES = ("mt-",)
+
+
 def run(cmd, path, flags):
     out = None
     try:
@@ -257,7 +268,9 @@ def run(cmd, path, flags):
                tuple(_chain_error(a["error"]) if "error" in a else json.dumps(a.get("chain_hop"), sort_keys=True)
                      for a in (r.get("artifacts") or [])),
                json.dumps((r.get("policy") or {}).get("require_binding_missing")),
-               json.dumps(r.get("bindings_not_recorded"), sort_keys=True))   # 1.9.0 — SPEC §4: found over the issuer JWT, not recorded
+               json.dumps(r.get("bindings_not_recorded"), sort_keys=True),   # 1.9.0 — SPEC §4: found over the issuer JWT, not recorded
+               # 1.12.0 — SPEC §2.2: each artifact's checked mandate_type, or the reason of its error
+               tuple(_reason_head(a["error"]) if "error" in a else a.get("mandate_type") for a in (r.get("artifacts") or [])))
         return (r.get("valid"), r.get("digest_ok"), r.get("bindings_ok"), prod.get("present"), prod.get("ok"), prod.get("trusted"),
                 r.get("pq_protected"), ts.get("claimed"), ts.get("verified"), ts.get("granted"), ts.get("imprint_ok"), ts.get("gen_time"),
                 r.get("policy_ok"), r.get("self_asserted_only"), r.get("chain_verified"), tuple(r.get("provenance_classes") or ()),
@@ -562,6 +575,40 @@ def build_cases(d):
         raw = base_text.encode("utf-8"); cases[nm] = (w(nm, raw + b" " * (size - len(raw))), [])
     cases.update(_nb_cases(d, w))   # 1.8.0 — SPEC §12
     cases.update(_chain_cases(d, w))   # 1.9.0 — SPEC §2.1, §4, §6.9
+    cases.update(_v112_cases(d, w))   # 1.12.0
+    return cases
+
+
+def _v112_cases(d, w):
+    """1.12.0: packs built from AP2-shaped chains (test_ap2_mandate_type.Mandates) and their hand mutants, per rule."""
+    import ap2_evidence as ap2
+    from test_ap2_mandate_type import Mandates, OPEN_PAY, CLOSED_PAY, OPEN_CO, CLOSED_CO
+    m, cases = Mandates(1120), {}
+
+    def built(name, contents, mt):
+        root, _, chain = m.chain(contents)
+        p = os.path.join(d, name + ".json")
+        ap2.build_evidence([{"name": "pay", "sd_jwt": chain}], p, keys={"pay": {k: root[k] for k in ("kty", "crv", "x", "y")}})
+        e = _load(p)
+        for a, t in zip(e["artifacts"], mt):
+            if t is not None:
+                a["mandate_type"] = t
+        return e
+
+    # SPEC §2.2: every pair of declared types over every pair of contents (the four types and two near misses)
+    vcts = list(ap2.AP2_MANDATE_TYPES) + ["mandate.payment.2", None]
+    for i, (v0, v1) in enumerate([(a, b) for a in vcts for b in vcts]):
+        c0 = dict(OPEN_PAY, vct=v0) if v0 else {k: x for k, x in OPEN_PAY.items() if k != "vct"}
+        c1 = dict(CLOSED_PAY, vct=v1) if v1 else {k: x for k, x in CLOSED_PAY.items() if k != "vct"}
+        for j, mt in enumerate(((v0, v1), (None, v1), (v0, None), ("mandate.payment.open.1", "mandate.payment.1"))):
+            e = built("mt_%d_%d" % (i, j), [c0, c1], mt)
+            cases["mt-%d-%d" % (i, j)] = (w("mt_%d_%d" % (i, j), json.dumps(rehash(e))), [])
+    for n, val in enumerate((1, True, [], {}, "", "Mandate.Payment.1", ["mandate.payment.1"])):
+        e = built("mtv_%d" % n, [OPEN_PAY, CLOSED_PAY], (None, val))
+        cases["mt-value-%d" % n] = (w("mtv_%d" % n, json.dumps(rehash(e))), [])
+    e = built("mtform", [OPEN_CO, CLOSED_CO], ("mandate.checkout.open.1", "mandate.checkout.1"))
+    e["artifacts"][1]["resolved_claims"]["delegate_payload"].append({})   # resolved claims no longer the recomputation
+    cases["mt-claims-edited"] = (w("mtform", json.dumps(rehash(e))), [])
     return cases
 
 
@@ -982,6 +1029,10 @@ def main():
         only_nb = os.environ.get("AP2_ORACLE_ONLY_NB") == "1"   # the not_before cases alone (fast: the hand mutants of SPEC §12)
         if only_nb:
             cases = {k: v for k, v in cases.items() if k.startswith("nb-")}
+        only_v112 = os.environ.get("AP2_ORACLE_ONLY_V112") == "1"   # 1.12.0: the cases of the 1.12.0 rules alone (fast)
+        if only_v112:
+            cases = {k: v for k, v in cases.items() if k.startswith(V112_PREFIXES)}
+            only_nb = True   # the not_before function cases and the CLI table are not 1.12.0's
         declared = 0
         for name, (path, flags) in cases.items():
             if name in REFUSALS:   # declared reason, checked in each verifier (not only their agreement)
@@ -999,7 +1050,7 @@ def main():
             ok = py == js; diffs += 0 if ok else 1
             print(f"  [{'OK ' if ok else 'DIFF'}] {name:34} py={py} js={js}")
         n_nbf = 0
-        for name, py, js in nb_function_parity(tmp):   # 1.8.0 — SPEC §12: the window rule and the disclosures, called directly
+        for name, py, js in ([] if only_v112 else nb_function_parity(tmp)):   # 1.8.0 — SPEC §12: the window rule and the disclosures, called directly
             ok = py == js; diffs += 0 if ok else 1; n += 1; n_nbf += 1
             print(f"  [{'OK ' if ok else 'DIFF'}] {name:34} py={json.dumps(py, sort_keys=True)[:160]} js={json.dumps(js, sort_keys=True)[:160]}")
         valid = os.path.join(ROOT, "spec", "vectors", "ap2", "valid_signed.json")

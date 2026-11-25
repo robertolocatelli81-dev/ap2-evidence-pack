@@ -341,7 +341,10 @@ const DIGEST_EXCLUDED = ["evidence_digest_sha256", "rfc3161_timestamp", "produce
 const RFC3161_KEYS = { anchored: [T.bool, 1], tsr_b64: [T.str, 0], tsa_url: [T.str, 0], tsa: [T.str, 0], note: [T.str, 0] };   // tsr_b64 ABSENT under anchored: §6.4, rfc3161_verified false
 const PRODUCER_KEYS = { scheme: [T.scheme, 1], over: [T.over, 1], signatures: [T.list, 1] };
 const BINDING_KEYS = { in: [T.str, 1], claim: [T.str, 1], commits_to: [T.str, 1], encoding: [T.enc, 1], over: [[(v) => v === "issuer_jwt", '"issuer_jwt"'], 0] };   // over: 1.9.0 (SPEC §4)
-const ARTIFACT_KEYS = { name: [T.str, 1], sd_jwt_compact: [T.str, 1], header: [T.obj, 1], key: [T.obj, 1], resolved_claims: [T.any, 1], kb_jwt: [T.obj, 1], verified_at_build: [T.obj, 1] };
+// 1.12.0 — SPEC §2.2: the vct values of AP2 at e1ea56d ("Implementations MUST match the exact vct string"); closed
+const AP2_MANDATE_TYPES = ["mandate.checkout.1", "mandate.checkout.open.1", "mandate.payment.1", "mandate.payment.open.1"];
+const ARTIFACT_KEYS = { name: [T.str, 1], sd_jwt_compact: [T.str, 1], header: [T.obj, 1], key: [T.obj, 1], resolved_claims: [T.any, 1], kb_jwt: [T.obj, 1], verified_at_build: [T.obj, 1],
+  mandate_type: [[(v) => typeof v === "string" && AP2_MANDATE_TYPES.includes(v), "one of " + AP2_MANDATE_TYPES.join(", ")], 0] };
 const KEY_KEYS = { jwk: [T.obj, 1], provenance_class: [T.str, 1], note: [T.str, 0], x5c_chain_sha256: [T.listOfStr, 0], jwks_url: [T.str, 0], jwks_sha256: [T.str, 0], fetched_utc: [T.str, 0], chain_from: [T.str, 0] };   // chain_from: 1.9.0 (SPEC §2.1)
 const KB_COPY_KEYS = { present: [T.bool, 1], verified: [T.boolOrNull, 0], signature_ok: [T.bool, 0], sd_hash_ok: [T.bool, 0], note: [T.strOrNull, 0], claims_recorded_not_validated: [T.obj, 0] };
 const VAB_KEYS = { signature_ok: [T.isTrue, 1], disclosures_ok: [T.isTrue, 1] };
@@ -462,6 +465,19 @@ function checkChainHop(parsed, resolved, prevCompact) {   // the reference's che
   if (term && parsed.kbJwt) throw new Refused("chain_kb_jwt_after_terminal_hop: a KB-JWT ends the chain, so its last hop must be a KB-SD-JWT+KB (typ kb-sd-jwt+kb), not a terminal kb+sd-jwt (draft-ietf-oauth-delegate-sd-jwt-00 §6 step 4.2, SPEC §2.1)");
   if (term && !Object.hasOwn(resolved, "iat")) throw new Refused("chain_terminal_without_iat: a terminal hop (kb+sd-jwt) must carry iat (SPEC §2.1)");
   return { binding: has[0], terminal: term };
+}
+function mandateForm(resolved) {   // the reference's _mandate_form (SPEC §11.1): delegate_payload of exactly one object, else the payload
+  if (!isObj(resolved)) return [null, null];
+  if (!Object.hasOwn(resolved, "delegate_payload")) return ["payload", resolved];
+  const dp = resolved.delegate_payload; return Array.isArray(dp) && dp.length === 1 && isObj(dp[0]) ? ["delegate_payload", dp[0]] : [null, null];
+}
+function checkMandateType(declared, resolved, prevDeclared) {   // 1.12.0 — SPEC §2.2, the reference's check_mandate_type
+  const [form, content] = mandateForm(resolved);
+  if (form === null) throw new Refused("vct_form_unsupported: delegate_payload is not a list of exactly one object (SPEC §2.2)");
+  if (!Object.hasOwn(content, "vct")) throw new Refused("vct_missing: the Mandate Content has no vct, declared " + declared + " (SPEC §2.2)");
+  if (content.vct !== declared) throw new Refused("vct_mismatch: declared " + declared + ", the Mandate Content has " + JSON.stringify(content.vct).slice(0, 40) + " (SPEC §2.2)");
+  if (prevDeclared !== null && prevDeclared !== undefined && (!prevDeclared.endsWith(".open.1") || prevDeclared.split(".")[1] !== declared.split(".")[1]))
+    throw new Refused("mandate_type_chain: " + declared + " cannot follow " + prevDeclared + " (SPEC §2.2)");
 }
 // ---- producer signatures ----
 const MLDSA65_SPKI_PREFIX = Buffer.from("308207b2300b0609608648016503040312038207a100", "hex");   // SEQ{ SEQ{OID 2.16.840.1.101.3.4.3.18}, BIT STRING(0x00||1952 bytes) } — the wrapping measured in omega-evidence
@@ -1132,13 +1148,15 @@ function verifyEvidenceInner(path, opts) {
       reconcileUnusedHeaderKeys(parsed.header, a.key.jwk, pc); ignored.key_material = keyMaterialNotUsed(parsed.header, pc);   // 1.7.3 (SPEC §2 (d), §6 step 2, §9.2)
       const sigOk = es256Verify(parsed.signingInput, parsed.signature, a.key.jwk); const census = {}; const resolved = resolveDisclosures(parsed.payload, parsed.disclosures, census);
       const claimsOk = canon(resolved) === canon(a.resolved_claims ?? null);
+      let mtChecked = null;   // 1.12.0 — SPEC §2.2: the sealed type against the signed vct
+      if (Object.hasOwn(a, "mandate_type") && sigOk && claimsOk) { checkMandateType(a.mandate_type, resolved, prevHop === null ? null : prevHop.mandateType); mtChecked = a.mandate_type; }
       const chainHop = (prevHop !== null && sigOk && claimsOk) ? { ...checkChainHop(parsed, resolved, prevHop.compact), from: a.key.chain_from } : null;   // 1.9.0 — SPEC §2.1
       const kb = verifyKbJwt(parsed, resolved, prevHop !== null);
       for (const k of ["verified", "signature_ok", "sd_hash_ok", "claims_recorded_not_validated"]) if (Object.hasOwn(a.kb_jwt, k) && (!Object.hasOwn(kb, k) || canon(a.kb_jwt[k]) !== canon(kb[k]))) throw new Refused("artifact kb_jwt." + k + " contradicts the KB-JWT (SPEC §9.1)");   // SPEC §9.1 (NEMESIS 2026-10-11)
       Object.assign(ignored, kb._ignored ?? {}); delete kb._ignored; const ign = {}; for (const k of Object.keys(ignored).sort(cmp)) if (ignored[k].length) ign[k] = ignored[k];   // SPEC §9.2: only the non-empty slots
-      artResults.push({ name: a.name, signature_ok: sigOk, claims_match: claimsOk, kb_jwt: kb, provenance_class: a.key?.provenance_class, self_asserted: selfAsserted, ignored: ign, ...(prov.ident ? { x5c_leaf: prov.ident } : {}), ...(chainHop ? { chain_hop: chainHop } : {}), ...(census.reserved ? { reserved_names_in_clear: { "...": census.reserved } } : {}) });
+      artResults.push({ name: a.name, signature_ok: sigOk, claims_match: claimsOk, kb_jwt: kb, provenance_class: a.key?.provenance_class, self_asserted: selfAsserted, ignored: ign, ...(prov.ident ? { x5c_leaf: prov.ident } : {}), ...(chainHop ? { chain_hop: chainHop } : {}), ...(mtChecked !== null ? { mandate_type: mtChecked } : {}), ...(census.reserved ? { reserved_names_in_clear: { "...": census.reserved } } : {}) });
       allOk = allOk && sigOk && claimsOk && kb.verified !== false; forBindings.push({ name: a.name, compact: parsed.compact, resolved });
-      if (sigOk && claimsOk && typeof a.name === "string") chainSeen.set(a.name, { compact: parsed.compact, resolved });
+      if (sigOk && claimsOk && typeof a.name === "string") chainSeen.set(a.name, { compact: parsed.compact, resolved, mandateType: Object.hasOwn(a, "mandate_type") ? a.mandate_type : null });
     } catch (e) { artResults.push({ name: a?.name, error: String(e.message ?? e) }); allOk = false; }
     if (read0 !== null) artResults[artResults.length - 1].integral_literals_read = INTEGRAL_READ.slice(read0);
   }
