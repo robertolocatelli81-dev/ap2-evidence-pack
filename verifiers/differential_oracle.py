@@ -580,6 +580,32 @@ def build_cases(d):
     return cases
 
 
+def payments_parity(d):
+    """1.12.0 — SPEC §14: the payment evaluation of both verifiers on generated packs (test_ap2_payments.Packs), receipt
+    against receipt: yields (name, python receipt, JS receipt)."""
+    import random
+    import ap2_evidence as ap2
+    from test_ap2_payments import Packs, closed_pay, ts
+    rnd, pk, entries = random.Random(14), Packs(d, 14), []
+    shapes = [{"type": "payment.amount_range", "currency": "EUR", "max": 5000, "min": 10}, {"type": "payment.budget", "currency": "EUR", "max": 60},
+              {"type": "payment.agent_recurrence", "frequency": "MONTHLY", "max_occurrences": 2}, {"type": "payment.allowed_payees", "allowed": [{"id": "m1"}]},
+              {"type": "payment.allowed_payment_instruments", "allowed": [{"id": "pi-1", "type": "card"}]},
+              {"type": "payment.execution_date", "not_before": "2026-01-01"}, {"type": "com.example.x"}, {"type": "checkout.line_items"},
+              {"type": "payment.budget", "currency": "JPY", "max": 9}, {"type": "payment.amount_range", "currency": "EUR", "max": 5000, "z": 1}]
+    for i in range(40):
+        o = {"vct": "mandate.payment.open.1", "constraints": rnd.sample(shapes, rnd.randint(0, 4))}
+        pays = [(closed_pay(rnd.choice([5, 2000, 4000, 6000]), **({"execution_date": "2026-02-01"} if rnd.random() < 0.5 else {})),
+                 ts("2026-01-31T00:00:00Z") + rnd.choice([0, 28, 29, 60]) * 86400) for _ in range(rnd.randint(1, 3))]
+        entries.append(("pay-%d" % i, pk.build(o, pays, name="pay%d" % i)))
+    man = os.path.join(d, "pay_manifest.json")
+    with open(man, "w", encoding="utf-8") as fh:
+        json.dump([{"name": n, "path": p, "flags": []} for n, p in entries], fh)
+    out = subprocess.run(["node", os.path.join(HERE, "js", "payments_many.mjs"), JS[1], man], capture_output=True, text=True, timeout=600, encoding="utf-8")
+    js = json.loads(out.stdout) if out.returncode == 0 else {}
+    for n, p in entries:
+        yield n, ap2.evaluate_payments(p), js.get(n, {"crash": out.stderr[-200:]})
+
+
 def _v112_cases(d, w):
     """1.12.0: packs built from AP2-shaped chains (test_ap2_mandate_type.Mandates) and their hand mutants, per rule."""
     import ap2_evidence as ap2
@@ -1063,6 +1089,10 @@ def main():
             ok = py == js; diffs += 0 if ok else 1
             print(f"  [{'OK ' if ok else 'DIFF'}] {name:34} py={py} js={js}")
         n_nbf = 0
+        n_pay = 0
+        for name, py, js in payments_parity(tmp):   # 1.12.0 — SPEC §14: the payment evaluation, receipt against receipt
+            ok = py == js; diffs += 0 if ok else 1; n += 1; n_pay += 1
+            print(f"  [{'OK ' if ok else 'DIFF'}] {name:34} met py={py.get('met')} js={js.get('met')} states={[e['state'] for e in py.get('evaluations', [])]}")
         for name, py, js in ([] if only_v112 else nb_function_parity(tmp)):   # 1.8.0 — SPEC §12: the window rule and the disclosures, called directly
             ok = py == js; diffs += 0 if ok else 1; n += 1; n_nbf += 1
             print(f"  [{'OK ' if ok else 'DIFF'}] {name:34} py={json.dumps(py, sort_keys=True)[:160]} js={json.dumps(js, sort_keys=True)[:160]}")
@@ -1085,7 +1115,7 @@ def main():
         print(f"  [WARN] declared divergences observed: {declared}/{len(DECLARED) + len(OPENSSL_VECTORS)} — the declaration no longer matches this machine"); diffs += 1
     n_vec = sum(1 for k in cases if k.startswith("vector-")); n_cli = 0 if only_nb else len(CLI)
     n_pos = sum(1 for k in cases if k in POSITIVE_CONTROLS)
-    print(f"decomposition: {n_vec} vector runs + {len(cases) - n_vec - n_pos} hostile files + {n_pos} positive controls + {n_nbf} not_before function cases + {n_cli} CLI cases = {n}")
+    print(f"decomposition: {n_vec} vector runs + {len(cases) - n_vec - n_pos} hostile files + {n_pos} positive controls + {n_nbf} not_before function cases + {n_pay} payment evaluations + {n_cli} CLI cases = {n}")
     print(f"disagreements: {diffs}/{n} (declared: {declared})"); return 1 if diffs else 0
 
 

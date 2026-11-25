@@ -10,6 +10,9 @@
 > without it is read as by 1.11.0. §4.1 (new): an AP2 receipt's `reference` is defined twice by AP2 today (the
 > specification's text, the SDK and AP2 PR #406); for every receipt of a pack both verifiers report, by name, which
 > artifacts the value names under each definition (`receipt_references`), and choose neither; no verdict changes.
+> §14 (new): the payment evaluation profile — every closed AP2 mandate of a valid pack judged against the open mandates
+> it descends from under AP2's ten constraint rules, the budget and the recurrence counted over the payments of the pack
+> (`payments`, both verifiers); §1–§13 unchanged by it.
 
 > Revision 1.11.2 (2026-11-26): §2, `build` seals the public members of a supplied key only (a closed list), refuses a
 > private member in it or in a token's header `jwk` or `cnf.jwk`, and refuses a URL with user information; verify is
@@ -2139,3 +2142,134 @@ draft-ietf-oauth-rfc8725bis is at -10, a draft, not in force) recommends explici
   said only that three were needed).
 
 The JavaScript verifier has no counterpart of these functions (they are not part of verifying a pack).
+
+## 14. Payment evaluation (profile `io.github.robertolocatelli81.payment-evaluation/1`, revision 1.12.0, 2026-11-25)
+
+Status: a profile of THIS repository, in its own namespace, not part of AP2 and not reviewed by AP2; both verifiers
+implement it (`ap2_evidence.py payments`, `evaluate_payments`; `verifiers/js/ap2-verify.mjs` `evaluatePayments`) and must
+give the same receipt (`verifiers/differential_oracle.py`, `test_ap2_payments.py`). §1–§13 are unchanged by it: it reads
+a pack that §6 found valid and changes none of its fields.
+
+**Why.** §11 compares two mandates; nothing judged a PAYMENT against the mandate it was made under. AP2 at `e1ea56d`
+writes how each constraint is evaluated (`docs/ap2/payment_mandate.md` and `checkout_mandate.md`, the "Evaluation"
+paragraphs, read on 2026-11-25), and two of them, `payment.budget` and `payment.agent_recurrence`, are about MORE than one
+payment: "the requested amount plus the total sum of amounts from previously closed Payment Mandates MUST be less than or
+equal to `max`"; "the current Payment Mandate is sufficiently separated in time from the previous presentation to meet
+the `frequency` definition, and the `max_occurrences` limit is greater than or equal to the current occurrences". A pack
+holding every payment made under one open mandate is where those sums can be checked after the fact, offline.
+
+### 14.1 What is evaluated
+
+The Mandate Content of every artifact is the one of §11.1. A CLOSED mandate is an artifact whose content's `vct` is
+`mandate.payment.1` or `mandate.checkout.1`; it is evaluated against EACH artifact up its chain (`key.chain_from`, §2.1,
+followed to the root) whose content's `vct` is the open type of the same family (`mandate.payment.open.1`,
+`mandate.checkout.open.1`) — every open mandate a delegation passed through binds the payment. A closed mandate with no
+such artifact up its chain is one entry `not_evaluated` / `open_mandate_not_in_pack`. ONE open mandate is one issuer JWT
+(§11.1's `issuer_jwt_hash`): the same open token at the root of several chains of the pack (each payment its own chain,
+as the SDK presents them) is one mandate, and its payments are counted together; the same closed mandate twice is one
+payment, counted once and named in `same_payment`.
+
+### 14.2 Receipt
+
+`ap2_evidence.py payments <pack> [--tsa-cert PEM] [--accept-integral-floats]` verifies the pack (§6, default policy, read
+once, from a private copy, as §11.2) and returns:
+
+| field | meaning |
+|---|---|
+| `payment_profile` | `"io.github.robertolocatelli81.payment-evaluation/1"` |
+| `admission`, `refusal_class`, `valid`, `time_anchor`, `existed_by` | as in §11.2 |
+| `evaluations` | one entry per (closed, open) pair, in artifact order: `closed`, `open` (or `null`), `kind` (`payment` / `checkout`), `state`, `results` |
+| `budgets` | one entry per open payment mandate with payments: `open` (the artifact names carrying it), `open_issuer_jwt_hash`, `payments` (each: `closed`, `amount`, `iat`, `issuer_jwt_hash`, `same_payment`), `order` (`iat` / `unknown`), `budget` and `recurrence` (one object per such constraint: `currency`, `max`, `max_minor`, `spent_minor`, `at` / `frequency`, `max_occurrences`, `count`, `at`) |
+| `met` | `true` iff `evaluations` is non-empty and every entry is `verified` |
+
+Each result is `{"check", "at", "state", "reason"}` (`at` a path in the open content; `reason` `null` when verified, or a
+note on a verified check). An entry's `state` is the highest of its results: `contradicted` > `not_evaluated` >
+`verified`. Nothing is evaluated when the pack is not `valid` (`evaluations: []`, `met: false`). Exit: `0` iff `met`, `1`
+otherwise, `2` usage, `74` as §6.10. The payment's own times are the `iat` of the closed hop — what the agent signed, not a
+proven time (§3.2 proves the pack's time, not each payment's).
+
+### 14.3 Payment constraints (open payment mandate O, closed payment C)
+
+Closed by construction: a constraint of a type outside the ten of §11.4 is `contradicted` / `unknown_constraint` (AP2,
+`agent_authorization.md`: "Any unknown Constraints MUST be treated as failing evaluation"); a checkout type in O
+`constraint_wrong_family`; a known type not of the §11.4 shape `constraint_malformed`; a known type with a name outside its
+list `not_evaluated` / `unknown_name`; a name of O outside `open_payment_mandate.json`, or of C outside
+`payment_mandate.json` (plus `iat`, `exp`, `cnf`), `not_evaluated` / `unknown_name`; this repository's restriction
+constraint (§11) is reported (`restriction_record_reported`) and judged by `restriction`. Merchants match as the SDK's
+`merchant_matches` at `e1ea56d`: by `id` when both carry a non-empty one, else by a non-empty `name` AND a non-empty
+`website`, both equal.
+
+| check | rule (`contradicted` reason; `not_evaluated` reason) |
+|---|---|
+| preset (`payee`, `payment_amount`, `payment_instrument`, `pisp`, `execution_date` present in O) | "The open Payment Mandate MAY optionally include any property from the closed Payment Mandate": C carries it (`closed_missing`) and equal — `payee` by merchant match, the others canonically (§3) (`preset_changed`) |
+| `payment.amount_range` | `payment_amount` an object with a string `currency` and an integer `amount` (`closed_missing`, `closed_malformed`); "The `currency` property … MUST match" — exactly, case included (`currency_mismatch`); `min` ≤ amount ≤ `max`, minor units (`below_min`, `above_max`) |
+| `payment.allowed_payees` | "The `payee` property … MUST be present in the `allowed` array": C's `payee` (`closed_missing`) matches an element (`not_allowed`; an empty array matches nothing) |
+| `payment.allowed_payment_instruments` | C's `payment_instrument` (`closed_missing`) has a string `id` equal to the `id` of an element (`not_allowed`) — the SDK's rule |
+| `payment.allowed_pisps` | "The PISP facilitating the transaction MUST be present in the `allowed` array": C's `pisp` (`closed_missing`) equal to an element on `domain_name`, `legal_name`, `brand_name` (`not_allowed`) — the SDK's rule |
+| `payment.execution_date` | C's `execution_date` "MUST be later than or equal to `not_before` … and earlier than or equal to `not_after`" (`before_window`, `after_window`); absent: `not_evaluated` / `execution_date_absent` (AP2 does not say); a bound in the other of the two §11.4 forms, or not a date: `not_evaluated` / `date_form` |
+| `payment.reference` | "The Checkout Mandate for the approved order MUST contain an open Checkout Mandate with a matching hash": an artifact of the pack whose content is `mandate.checkout.open.1` and whose hash under either form of §4.1 equals `conditional_transaction_id` (the reason names it and the form, `co/issuer_jwt`); none: `not_evaluated` / `checkout_not_in_pack` (the checkout may be outside the pack). SHA-256 only |
+| `payment.agent_recurrence` without `payment.budget` in O | `recurrence_without_budget` — AP2: budget "Defines the maximum total amount that can be spent when using the `payment.agent_recurrence` constraint"; the SDK and ap2-protocol-js refuse it too |
+
+### 14.4 Budget and recurrence, over the payments of the pack
+
+The payments of one open mandate are ordered by the `iat` of their closed hop (ties: artifact order). When one of them has
+no integer `iat`, `order` is `unknown`.
+
+- `payment.budget`: `max` is in MAJOR units (the SDK multiplies it by 100, @ar-agents/ap2 by the currency's divisor,
+  ap2-protocol-js by 100; AP2's example writes `1000.00`), converted with the ISO 4217 exponent of `currency` (EUR, USD,
+  GBP, CHF 2; JPY 0; another currency `not_evaluated` / `currency_exponent_unknown` — this package does not guess an
+  exponent). A payment in another currency is `currency_mismatch` and not summed. In order, payment k is `verified` iff the
+  sum of the amounts up to it is ≤ `max` × 10^exponent, else `budget_exceeded`. Order unknown: all `verified` when the
+  total is within, else `not_evaluated` / `order_unknown`. A maximum or a total beyond ±(2^53−1) is `amount_out_of_range`
+  (the integer range of §3.1, the same in both verifiers). `budgets[].budget[].spent_minor` is the total.
+- `payment.agent_recurrence`: payment k is `occurrences_exceeded` when k > `max_occurrences`; it is `frequency_too_close`
+  when its `iat` is earlier than the previous payment's `iat` plus one period: `DAILY` 1 day, `WEEKLY` 7 days, `BIWEEKLY` 14
+  days, `MONTHLY` / `QUARTERLY` / `ANNUALLY` 1 / 3 / 12 calendar months in UTC (the day clamped to the last of a shorter
+  month: 31 January + 1 month = 28 February), `ON_DEMAND` none. This is this package's reading of "sufficiently separated
+  in time … to meet the `frequency` definition", which AP2 does not define further (declared). Order unknown:
+  `order_unknown` whenever the count exceeds `max_occurrences` or the frequency is not `ON_DEMAND` with more than one
+  payment.
+
+What a `verified` budget proves: the payments IN THE PACK sum within the budget. A payment made under the same mandate and
+left out of the pack is not seen (§1: a pack proves what it contains). For a dispute, the party that holds every closed
+mandate of an open one builds the pack from all of them.
+
+### 14.5 Checkout constraints (open checkout mandate O, closed checkout C)
+
+C's `checkout_jwt` is read as the SDK's `extract_parsed_checkout_object` reads it — the payload decoded, the merchant's
+signature NOT verified (this package holds no merchant key: reported on the check `checkout_jwt` as
+`merchant_signature_not_verified`); a value that is not an ASCII string of three dot-separated parts whose payload is a
+JSON object under §3.1 is `checkout_jwt_malformed`, and `checkout_hash` must be BASE64URL(SHA-256(`checkout_jwt`))
+(`checkout_hash_mismatch`). Unknown types, wrong family, shapes and names as §14.3.
+
+- `checkout.allowed_merchants`: "The Merchant MUST be present in the revealed elements of `allowed`. If … `allowed`
+  contains no revealed elements, the constraint is invalid": empty → `allowed_empty`; the checkout's `merchant`
+  (`closed_missing`) matches an element (`not_allowed`).
+- `checkout.line_items`: the checkout's `line_items` a list of `{"item": {"id": string}, "quantity": integer ≥ 1}`
+  (`closed_malformed`); the maximal flow of the graph AP2 describes ("an edge from the source to each `items` node with a
+  capacity equal to the quantity … from each Checkout item node to the sink with a capacity equal to the total quantity of
+  that item ID … infinite capacity between each `items` node and each Checkout item node that matches the revealed
+  `acceptable_items`") must equal both totals: "The constraint is met if the maximal flow equals the total constraint
+  `items` quantity and the total checkout `items` quantity" (`line_items_unmatched`). An empty `acceptable_items` matches
+  nothing ("revealed `acceptable_items`").
+
+### 14.6 Differential comparison with two other implementations (measured 2026-11-25)
+
+`verifiers/payment_rivals.py <node_modules>` runs this evaluation and the payment evaluators of @ar-agents/ap2 0.3.1 (MIT,
+`evaluatePaymentConstraint`, `evaluateBudgetWithRecurrence` with its `InMemoryBudgetTracker`) and ap2-protocol-js 0.1.0
+(Apache-2.0, `checkPaymentConstraints`) on generated cases of ONE constraint or ONE preset each (seed 1203, 600 cases),
+with the previous spend and uses given to each the way it takes them. Their code is run, not copied, and not shipped here.
+Every disagreement measured, with the sentence of AP2 it rests on (counts: this package / the other):
+
+| constraint | ap2-protocol-js | @ar-agents/ap2 |
+|---|---|---|
+| `payment.amount_range` | 70 agree, 0 disagree | 64 / 6: it compares `currency` ignoring case; AP2: "MUST match" |
+| `payment.allowed_payees` | 74 / 0 | 61 / 13: it matches by `id` alone, so a payee or an element with an empty `id` never matches; the SDK and this package fall back to `name` + `website` (AP2 says "MUST be present in the `allowed` array" and defines no matching: the SDK's rule is taken) |
+| `payment.allowed_payment_instruments` | 73 / 0 | 62 / 11: it also accepts an element with no `id` whose `type` equals the instrument's; AP2: the instrument "MUST be present in the `allowed` array" — an element naming a type is not that instrument |
+| `payment.allowed_pisps` | 73 / 0 | 60 / 13: it reads `pisp.id`, which the PISP type does not have (`types/pisp.json`: `legal_name`, `brand_name`, `domain_name`), so every PISP fails |
+| `payment.budget` | 68 / 1: JPY, which it multiplies by 100 (ISO 4217: JPY has no minor unit) | 67 / 2: the currency compared ignoring case |
+| `payment.agent_recurrence` | 72 / 13: 11 it refuses for the absence of `payment.amount_range` (the SDK's rule; AP2 writes no such requirement — reported here only through the budget rule, §14.3); 2 `frequency_too_close` here, it does not evaluate `frequency` | 66 / 19: 15 the budget's currency ignoring case; 4 `frequency_too_close` here, where it measures a month as 30 days |
+| `payment.execution_date` | 47 / 0; 30 `not_evaluated` here (25 absent date, which it passes; 5 two date forms it compares as strings) | 47 / 0; 30 `not_evaluated` here (an absent date it replaces with the current time) |
+| preset | 66 / 13: it does not compare a preset `pisp` (7 missing, 6 changed); AP2's "MAY optionally include any property" gives no exception | 21 / 58: its constraint evaluator compares no preset |
+
+No case made either of them crash. The cases are the generator's, not traffic; the counts depend on its proportions.

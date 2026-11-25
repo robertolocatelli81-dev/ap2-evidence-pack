@@ -11,7 +11,9 @@
 // `not_before` as the reference; `paymentCommitment` / `checkDisclosure` exported. No TSA verification here, so NB3 never
 // closes the window (declared, as tsa_verified).
 // Usage: ap2-verify.mjs <evidence.json> [--trusted-producer-key ALG=B64]... [--require-producer] [--require-pq] [--require-anchor] [--min-anchors N] [--tsa-cert PEM] [--trust-set-complete] [--accept-integral-floats]
-import { statSync, accessSync, readFileSync, openSync, fstatSync, readSync, closeSync, writeSync, constants as FS } from "node:fs";
+import { statSync, accessSync, readFileSync, openSync, fstatSync, readSync, closeSync, writeSync, mkdtempSync, writeFileSync, rmSync, constants as FS } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createHash, createPublicKey, verify as cryptoVerify } from "node:crypto";
 
 const MAX_DEPTH = 512, MAX_BYTES = 64 * 1024 * 1024, SAFE = 2 ** 53 - 1;
@@ -1230,6 +1232,250 @@ function verifyEvidenceInner(path, opts) {
     admission: "admitted", refusal_class: null, states_vocabulary: STATES_VOCABULARY, states, policy: { met: unmet.length === 0, unmet: POLICY_UNMET.filter((u) => unmet.includes(u)), ...(bindingMissing ? { require_binding_missing: bindingMissing } : {}) },
     mldsa_backend: HAVE_MLDSA, ...(nbRep === null ? {} : { not_before: nbRep }), ...(refs.length ? { receipt_references: refs } : {}),
     ...(tsaCertBytes ? { tsa_cert_sha256: createHash("sha256").update(tsaCertBytes).digest("hex") } : {}) };   // 1.10.0 — SPEC §6.9: of the bytes the check read
+}
+// ---- payment evaluation (SPEC §14, 1.12.0): the reference's evaluate_payments, rule for rule ----
+const PAYMENT_PROFILE = "io.github.robertolocatelli81.payment-evaluation/1";
+const RESTRICTS_CONSTRAINT = "io.github.robertolocatelli81.restricts";
+const FREQ = ["ON_DEMAND", "DAILY", "WEEKLY", "BIWEEKLY", "MONTHLY", "QUARTERLY", "ANNUALLY"];
+const isInt = (v) => typeof v === "number" && Number.isInteger(v);
+const isListOfObj = (v) => Array.isArray(v) && v.every(isObj);
+const ALLOWED_LIST = [{ allowed: isListOfObj }, {}];
+const CONSTRAINT_SCHEMAS = {
+  "payment.amount_range": [{ currency: isStr, max: isInt }, { min: isInt }],
+  "payment.budget": [{ currency: isStr, max: isInt }, {}],
+  "payment.agent_recurrence": [{ frequency: (v) => typeof v === "string" && FREQ.includes(v) }, { max_occurrences: isInt }],
+  "payment.allowed_payees": ALLOWED_LIST, "payment.allowed_payment_instruments": ALLOWED_LIST, "payment.allowed_pisps": ALLOWED_LIST,
+  "checkout.allowed_merchants": ALLOWED_LIST,
+  "payment.execution_date": [{}, { not_before: isStr, not_after: isStr }],
+  "payment.reference": [{ conditional_transaction_id: isStr }, {}],
+  "checkout.line_items": [{ items: (v) => Array.isArray(v) && v.length > 0 && v.every(isObj) }, {}],
+};
+const CHECKOUT_TYPES = ["checkout.allowed_merchants", "checkout.line_items"];
+const PAYMENT_TYPES = Object.keys(CONSTRAINT_SCHEMAS).filter((t) => t.startsWith("payment."));
+const PRESET = ["payee", "payment_amount", "payment_instrument", "pisp", "execution_date"];
+const OPEN_PAY_KEYS = ["vct", "constraints", "cnf", "payee", "payment_amount", "payment_instrument", "pisp", "execution_date", "risk_data", "iat", "exp"];
+const CLOSED_PAY_KEYS = ["vct", "transaction_id", "payee", "pisp", "payment_amount", "payment_instrument", "execution_date", "risk_data", "iat", "exp", "cnf"];
+const MINOR = { EUR: 2, USD: 2, GBP: 2, CHF: 2, JPY: 0 };
+const isRef = (c) => isObj(c) && c.type === RESTRICTS_CONSTRAINT;
+function constraintShape(c) {   // the reference's _constraint_shape
+  if (!isObj(c) || typeof c.type !== "string") return ["malformed", "type"];
+  if (!Object.hasOwn(CONSTRAINT_SCHEMAS, c.type)) return ["unknown_type", c.type];
+  const [req, opt] = CONSTRAINT_SCHEMAS[c.type];
+  for (const [k, p] of Object.entries(req)) if (!Object.hasOwn(c, k) || !p(c[k])) return ["malformed", k];
+  for (const [k, p] of Object.entries(opt)) if (Object.hasOwn(c, k) && !p(c[k])) return ["malformed", k];
+  if (c.type === "checkout.line_items") for (let i = 0; i < c.items.length; i++) { const it = c.items[i];
+    if (!(isStr(it.id) && isListOfObj(it.acceptable_items) && isInt(it.quantity) && it.quantity > 0)) return ["malformed", "items[" + i + "]"]; }
+  const unknown = Object.keys(c).filter((k) => k !== "type" && !Object.hasOwn(req, k) && !Object.hasOwn(opt, k)).sort(byCodePoint);
+  if (unknown.length) return ["unknown_name", unknown[0]];
+  if (c.type === "checkout.line_items") for (let i = 0; i < c.items.length; i++) { const extra = Object.keys(c.items[i]).filter((k) => !["acceptable_items", "id", "quantity"].includes(k)).sort(byCodePoint);
+    if (extra.length) return ["unknown_name", "items[" + i + "]." + extra[0]]; }
+  return ["ok", null];
+}
+function dateForm(s) {   // the reference's _date_form: ASCII digits, a real calendar date (and time)
+  let m = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/.exec(s), form = "date";
+  if (!m) { m = /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})Z$/.exec(s); form = "datetime"; }
+  if (!m) return null;
+  const [Y, M, D, h = 0, mi = 0, se = 0] = m.slice(1).map(Number);
+  if (Y < 1 || M < 1 || M > 12 || D < 1 || h > 23 || mi > 59 || se > 59) return null;
+  const dim = [31, (Y % 4 === 0 && (Y % 100 !== 0 || Y % 400 === 0)) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][M - 1];
+  return D <= dim ? form : null;
+}
+export function merchantMatches(candidate, target) {   // the reference's merchant_matches (the AP2 SDK's at e1ea56d)
+  if (!isObj(candidate) || !isObj(target)) return false;
+  const ci = candidate.id, ti = target.id;
+  if (isStr(ci) && ci && isStr(ti) && ti) return ci === ti;
+  const cn = candidate.name, cw = candidate.website;
+  return isStr(cn) && cn !== "" && cn === target.name && isStr(cw) && cw !== "" && cw === target.website;
+}
+function addPeriod(t, freq) {   // the reference's _add_period: calendar months clamped, fixed days, null for ON_DEMAND
+  if (freq === "ON_DEMAND") return null;
+  const days = { DAILY: 1, WEEKLY: 7, BIWEEKLY: 14 }[freq];
+  if (days) return t + 86400 * days;
+  const d = new Date(t * 1000); const months = { MONTHLY: 1, QUARTERLY: 3, ANNUALLY: 12 }[freq];
+  let m = d.getUTCMonth() + months; const y = d.getUTCFullYear() + Math.floor(m / 12); m %= 12;
+  if (y > 9999) return null;
+  const dim = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return Math.floor(Date.UTC(y, m, Math.min(d.getUTCDate(), dim), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()) / 1000);
+}
+export function maxFlowLineItems(reqs, lineItems) {   // the reference's max_flow_line_items (Edmonds-Karp)
+  const cart = new Map(); for (const li of lineItems) cart.set(li.item.id, (cart.get(li.item.id) ?? 0) + li.quantity);
+  const ids = [...cart.keys()].sort(byCodePoint); const R = reqs.length, n = 2 + R + ids.length, src = 0, snk = n - 1;
+  const cap = Array.from({ length: n }, () => new Array(n).fill(0));
+  const need = reqs.reduce((s, r) => s + r.quantity, 0), have = [...cart.values()].reduce((s, q) => s + q, 0), big = need + have + 1;
+  reqs.forEach((r, i) => { cap[src][1 + i] = r.quantity; const acc = new Set(r.acceptable_items.map((a) => a.id).filter(isStr));
+    ids.forEach((sid, j) => { if (acc.has(sid)) cap[1 + i][1 + R + j] = big; }); });
+  ids.forEach((sid, j) => { cap[1 + R + j][snk] = cart.get(sid); });
+  let flow = 0;
+  for (;;) { const prev = new Array(n).fill(-1); prev[src] = src; const q = [src];
+    for (let qi = 0; qi < q.length; qi++) { const u = q[qi]; for (let v = 0; v < n; v++) if (prev[v] < 0 && cap[u][v] > 0) { prev[v] = u; q.push(v); } }
+    if (prev[snk] < 0) break;
+    let b = big; for (let v = snk; v !== src; v = prev[v]) b = Math.min(b, cap[prev[v]][v]);
+    for (let v = snk; v !== src; v = prev[v]) { cap[prev[v]][v] -= b; cap[v][prev[v]] += b; }
+    flow += b; }
+  return [flow, need, have];
+}
+const isAmount = (v) => isObj(v) && isStr(v.currency) && isInt(v.amount);
+function evalPayment(o, c, arts, res) {   // the reference's _eval_payment
+  const r = (check, at, state, reason = null) => res.push({ check, at, state, reason });
+  for (const k of Object.keys(o).sort(byCodePoint)) {
+    if (PRESET.includes(k)) { if (!Object.hasOwn(c, k)) r("preset", k, "contradicted", "closed_missing");
+      else if (!(k === "payee" ? merchantMatches(c[k], o[k]) : canon(c[k]) === canon(o[k]))) r("preset", k, "contradicted", "preset_changed");
+      else r("preset", k, "verified"); }
+    else if (!OPEN_PAY_KEYS.includes(k)) r("open_content", k, "not_evaluated", "unknown_name"); }
+  for (const k of Object.keys(c).sort(byCodePoint)) if (!CLOSED_PAY_KEYS.includes(k)) r("closed_content", k, "not_evaluated", "unknown_name");
+  const cons = o.constraints;
+  if (!Array.isArray(cons)) { r("constraints", "constraints", "contradicted", "constraints_malformed"); return; }
+  const types = cons.filter(isObj).map((x) => x.type);
+  if (types.includes("payment.agent_recurrence") && !types.includes("payment.budget")) r("payment.agent_recurrence", "constraints", "contradicted", "recurrence_without_budget");
+  cons.forEach((x, i) => {
+    const at = "constraints[" + i + "]";
+    if (isRef(x)) { r(RESTRICTS_CONSTRAINT, at, "verified", "restriction_record_reported"); return; }
+    const [shape, what] = constraintShape(x); const t = isObj(x) ? (x.type ?? null) : null;
+    if (shape === "unknown_type") { r(t, at, "contradicted", "unknown_constraint"); return; }
+    if (CHECKOUT_TYPES.includes(t)) { r(t, at, "contradicted", "constraint_wrong_family"); return; }
+    if (shape === "malformed") { r(t, at + "." + what, "contradicted", "constraint_malformed"); return; }
+    if (shape === "unknown_name") { r(t, at + "." + what, "not_evaluated", "unknown_name"); return; }
+    if (t === "payment.budget" || t === "payment.agent_recurrence") return;
+    if (t === "payment.amount_range") { const a = c.payment_amount;
+      if (!isAmount(a)) r(t, at, "contradicted", a === undefined ? "closed_missing" : "closed_malformed");
+      else if (a.currency !== x.currency) r(t, at, "contradicted", "currency_mismatch");
+      else if (Object.hasOwn(x, "min") && a.amount < x.min) r(t, at, "contradicted", "below_min");
+      else if (a.amount > x.max) r(t, at, "contradicted", "above_max");
+      else r(t, at, "verified"); }
+    else if (t === "payment.allowed_payees") { if (!Object.hasOwn(c, "payee")) r(t, at, "contradicted", "closed_missing");
+      else if (x.allowed.some((m) => merchantMatches(m, c.payee))) r(t, at, "verified"); else r(t, at, "contradicted", "not_allowed"); }
+    else if (t === "payment.allowed_payment_instruments") { const pi = c.payment_instrument;
+      if (!isObj(pi)) r(t, at, "contradicted", "closed_missing");
+      else if (isStr(pi.id) && x.allowed.some((m) => m.id === pi.id)) r(t, at, "verified"); else r(t, at, "contradicted", "not_allowed"); }
+    else if (t === "payment.allowed_pisps") { const p = c.pisp;
+      if (!isObj(p)) r(t, at, "contradicted", "closed_missing");
+      else if (x.allowed.some((m) => ["domain_name", "legal_name", "brand_name"].every((f) => canon(m[f] ?? null) === canon(p[f] ?? null)))) r(t, at, "verified");
+      else r(t, at, "contradicted", "not_allowed"); }
+    else if (t === "payment.execution_date") { const ed = c.execution_date;
+      if (ed === undefined || ed === null) { r(t, at, "not_evaluated", "execution_date_absent"); return; }
+      if (!isStr(ed)) { r(t, at, "contradicted", "closed_malformed"); return; }
+      const fe = dateForm(ed); let verdict = "verified";
+      for (const b of ["not_before", "not_after"]) { if (!Object.hasOwn(x, b)) continue;
+        if (fe === null || dateForm(x[b]) !== fe) verdict = "date_form";
+        else if (b === "not_before" ? cmp(ed, x[b]) < 0 : cmp(ed, x[b]) > 0) { verdict = b === "not_before" ? "before_window" : "after_window"; break; } }
+      if (verdict === "verified") r(t, at, "verified"); else if (verdict === "date_form") r(t, at, "not_evaluated", "date_form"); else r(t, at, "contradicted", verdict); }
+    else if (t === "payment.reference") { const hits = [];
+      for (const a of arts) if (a.vct === "mandate.checkout.open.1") for (const [d, h] of [["issuer_jwt", a.issuerJwtHash], ["sd_hash", a.sdHashForm]]) if (h === x.conditional_transaction_id) hits.push(a.name + "/" + d);
+      if (hits.length) r(t, at, "verified", "checkout_in_pack:" + hits.join(",")); else r(t, at, "not_evaluated", "checkout_not_in_pack"); }
+  });
+}
+function evalCheckout(o, c, res) {   // the reference's _eval_checkout
+  const r = (check, at, state, reason = null) => res.push({ check, at, state, reason });
+  const cj = c.checkout_jwt; let co = null;
+  if (!isStr(cj) || !/^[\x00-\x7f]*$/.test(cj) || cj.split(".").length !== 3) r("checkout_jwt", "checkout_jwt", "contradicted", "checkout_jwt_malformed");
+  else {
+    try { co = jsonOf(b64uDecode(cj.split(".")[1])); } catch { co = null; }
+    if (!isObj(co)) { r("checkout_jwt", "checkout_jwt", "contradicted", "checkout_jwt_malformed"); co = null; }
+    else r("checkout_jwt", "checkout_jwt", "verified", "merchant_signature_not_verified");
+    if (c.checkout_hash !== b64u(sha256(Buffer.from(cj, "ascii")))) r("checkout_hash", "checkout_hash", "contradicted", "checkout_hash_mismatch");
+  }
+  const cons = o.constraints;
+  if (!Array.isArray(cons)) { r("constraints", "constraints", "contradicted", "constraints_malformed"); return; }
+  cons.forEach((x, i) => {
+    const at = "constraints[" + i + "]";
+    if (isRef(x)) { r(RESTRICTS_CONSTRAINT, at, "verified", "restriction_record_reported"); return; }
+    const [shape, what] = constraintShape(x); const t = isObj(x) ? (x.type ?? null) : null;
+    if (shape === "unknown_type") { r(t, at, "contradicted", "unknown_constraint"); return; }
+    if (PAYMENT_TYPES.includes(t)) { r(t, at, "contradicted", "constraint_wrong_family"); return; }
+    if (shape === "malformed") { r(t, at + "." + what, "contradicted", "constraint_malformed"); return; }
+    if (shape === "unknown_name") { r(t, at + "." + what, "not_evaluated", "unknown_name"); return; }
+    if (co === null) { r(t, at, "not_evaluated", "checkout_unreadable"); return; }
+    if (t === "checkout.allowed_merchants") {
+      if (!x.allowed.length) r(t, at, "contradicted", "allowed_empty");
+      else if (!Object.hasOwn(co, "merchant")) r(t, at, "contradicted", "closed_missing");
+      else if (x.allowed.some((m) => merchantMatches(m, co.merchant))) r(t, at, "verified"); else r(t, at, "contradicted", "not_allowed");
+    } else { const li = co.line_items;
+      if (!(Array.isArray(li) && li.every((e) => isObj(e) && isObj(e.item) && isStr(e.item.id) && isInt(e.quantity) && e.quantity >= 1))) { r(t, at, "contradicted", "closed_malformed"); return; }
+      const [flow, need, have] = maxFlowLineItems(x.items, li);
+      if (flow === need && need === have) r(t, at, "verified"); else r(t, at, "contradicted", "line_items_unmatched"); }
+  });
+}
+function aggregate(openNames, openHash, o, payments) {   // the reference's _aggregate
+  const cons = (Array.isArray(o.constraints) ? o.constraints : []).filter(isObj);
+  const per = new Map(payments.map((p) => [p.name, []]));
+  const ordered = payments.every((p) => isInt(p.iat));
+  const seq = ordered ? [...payments].sort((a, b) => (a.iat - b.iat) || (a.index - b.index)) : [...payments];
+  const entry = { open: openNames, open_issuer_jwt_hash: openHash,
+    payments: seq.map((p) => ({ closed: p.name, amount: p.amount, iat: p.iat, issuer_jwt_hash: p.issuerJwtHash, same_payment: p.samePayment })),
+    order: ordered ? "iat" : "unknown", budget: [], recurrence: [] };
+  const push = (name, check, at, state, reason = null) => per.get(name).push({ check, at, state, reason });
+  cons.forEach((x, i) => {
+    const at = "constraints[" + i + "]"; const t = x.type;
+    if (!(t === "payment.budget" || t === "payment.agent_recurrence") || constraintShape(x)[0] !== "ok") return;
+    if (t === "payment.budget") {
+      const exp = Object.hasOwn(MINOR, x.currency) ? MINOR[x.currency] : null;
+      const info = { currency: x.currency, max: x.max, max_minor: exp === null ? null : x.max * 10 ** exp, spent_minor: null, at };
+      entry.budget.push(info);
+      if (exp === null || info.max_minor > SAFE || seq.reduce((acc, p) => acc + (isAmount(p.amount) ? BigInt(p.amount.amount) : 0n), 0n) > BigInt(SAFE)) {
+        const why = exp === null ? "currency_exponent_unknown" : "amount_out_of_range"; for (const p of seq) push(p.name, t, at, "not_evaluated", why); return; }
+      let total = 0;
+      for (const p of seq) { const a = p.amount;
+        if (!isAmount(a) || a.currency !== x.currency) { push(p.name, t, at, "contradicted", isAmount(a) ? "currency_mismatch" : "closed_malformed"); continue; }
+        total += a.amount; if (!ordered) continue;
+        const ok = total <= info.max_minor; push(p.name, t, at, ok ? "verified" : "contradicted", ok ? null : "budget_exceeded"); }
+      info.spent_minor = total;
+      if (!ordered) for (const p of seq) if (!per.get(p.name).some((e) => e.check === t)) { const ok = total <= info.max_minor; push(p.name, t, at, ok ? "verified" : "not_evaluated", ok ? null : "order_unknown"); }
+    } else {
+      entry.recurrence.push({ frequency: x.frequency, max_occurrences: Object.hasOwn(x, "max_occurrences") ? x.max_occurrences : null, count: seq.length, at });
+      const mo = Object.hasOwn(x, "max_occurrences") ? x.max_occurrences : null;
+      seq.forEach((p, idx) => { const k = idx + 1; let res;
+        if (!ordered) { const unknown = (mo !== null && seq.length > mo) || (x.frequency !== "ON_DEMAND" && seq.length > 1); res = unknown ? ["not_evaluated", "order_unknown"] : ["verified", null]; }
+        else if (mo !== null && k > mo) res = ["contradicted", "occurrences_exceeded"];
+        else { const nxt = k > 1 ? addPeriod(seq[k - 2].iat, x.frequency) : null; res = nxt !== null && p.iat < nxt ? ["contradicted", "frequency_too_close"] : ["verified", null]; }
+        push(p.name, t, at, res[0], res[1]); });
+    }
+  });
+  return { entry, per };
+}
+const stateOf = (results) => { const s = new Set(results.map((x) => x.state)); return s.has("contradicted") ? "contradicted" : s.has("not_evaluated") ? "not_evaluated" : "verified"; };
+// SPEC §14.2 — the reference's evaluate_payments: the pack read once, verified from a private copy of the bytes read
+export function evaluatePayments(path, opts = {}) {
+  if (opts.acceptIntegralFloats !== undefined && typeof opts.acceptIntegralFloats !== "boolean") throw new TypeError("acceptIntegralFloats must be a boolean");
+  const raw = readEvidenceBytes(path);
+  const dir = mkdtempSync(join(tmpdir(), "ap2-payments-")); let receipt, ev = null;
+  try { const copy = join(dir, "pack.json"); writeFileSync(copy, raw === null ? Buffer.alloc(0) : raw, { mode: 0o600 });
+    receipt = raw === null ? verifyEvidence(path, { acceptIntegralFloats: opts.acceptIntegralFloats }) : verifyEvidence(copy, { acceptIntegralFloats: opts.acceptIntegralFloats });
+    if (receipt.valid === true) { const saved = INTEGRAL_READ; INTEGRAL_READ = opts.acceptIntegralFloats ? [] : null; try { ev = parseStrict(UTF8.decode(raw)); } finally { INTEGRAL_READ = saved; } } }
+  finally { rmSync(dir, { recursive: true, force: true }); }
+  const out = { payment_profile: PAYMENT_PROFILE, admission: receipt.admission ?? null, refusal_class: receipt.refusal_class ?? null, valid: receipt.valid ?? null,
+    time_anchor: receipt.states ? receipt.states.time_anchor : null, existed_by: null, evaluations: [], budgets: [], met: false };
+  if (ev !== null) { const saved = INTEGRAL_READ; INTEGRAL_READ = opts.acceptIntegralFloats ? [] : null; try { evaluateInto(ev, out); } finally { INTEGRAL_READ = saved; } }
+  if (opts.acceptIntegralFloats) out.accept_integral_floats = true;
+  return out;
+}
+function evaluateInto(ev, out) {
+  const arts = [], byName = new Map();
+  ev.artifacts.forEach((a, i) => { const parsed = parseSdJwt(a.sd_jwt_compact); const resolved = resolveDisclosures(parsed.payload, parsed.disclosures);
+    const [form, content] = mandateForm(resolved); const c = parsed.compact;
+    const x = { name: a.name, index: i, content, form, vct: isObj(content) && Object.hasOwn(content, "vct") ? content.vct : null, from: Object.hasOwn(a.key, "chain_from") ? a.key.chain_from : null,
+      issuerJwtHash: b64u(sha256(Buffer.from(c.split("~")[0], "ascii"))), sdHashForm: b64u(sha256(Buffer.from(c.slice(0, c.lastIndexOf("~") + 1), "ascii"))),
+      iat: isObj(resolved) && Object.hasOwn(resolved, "iat") ? resolved.iat : null };
+    arts.push(x); byName.set(x.name, x); });
+  const under = new Map();
+  for (const x of arts) {
+    if (x.vct !== "mandate.payment.1" && x.vct !== "mandate.checkout.1") continue;
+    const fam = x.vct.split(".")[1]; const opens = [], seen = new Set(); let up = x.from;
+    while (up !== null && byName.has(up) && !seen.has(up)) { seen.add(up); if (byName.get(up).vct === "mandate." + fam + ".open.1") opens.push(byName.get(up)); up = byName.get(up).from; }
+    if (!opens.length) { out.evaluations.push({ closed: x.name, open: null, kind: fam, state: "not_evaluated", results: [{ check: "open_mandate", at: "closed", state: "not_evaluated", reason: "open_mandate_not_in_pack" }] }); continue; }
+    for (const o of opens) { const res = [];
+      if (fam === "payment") { evalPayment(o.content, x.content, arts, res);
+        if (!under.has(o.issuerJwtHash)) under.set(o.issuerJwtHash, { opens: [], content: o.content, pays: new Map() });
+        const grp = under.get(o.issuerJwtHash); if (!grp.opens.includes(o.name)) grp.opens.push(o.name);
+        if (!grp.pays.has(x.issuerJwtHash)) grp.pays.set(x.issuerJwtHash, { name: x.name, index: x.index, iat: x.iat, amount: Object.hasOwn(x.content, "payment_amount") ? x.content.payment_amount : null, issuerJwtHash: x.issuerJwtHash, samePayment: [] });
+        const pay = grp.pays.get(x.issuerJwtHash); if (pay.name !== x.name) pay.samePayment.push(x.name); }
+      else evalCheckout(o.content, x.content, res);
+      out.evaluations.push({ closed: x.name, open: o.name, kind: fam, state: null, results: res }); }
+  }
+  for (const [oh, grp] of under) { const pays = [...grp.pays.values()]; const ag = aggregate(grp.opens, oh, grp.content, pays); out.budgets.push(ag.entry);
+    const alias = new Map(); for (const p of pays) for (const n of [p.name, ...p.samePayment]) alias.set(n, p.name);
+    for (const e of out.evaluations) if (grp.opens.includes(e.open) && alias.has(e.closed)) e.results.push(...(ag.per.get(alias.get(e.closed)) ?? [])); }
+  for (const e of out.evaluations) e.state = stateOf(e.results);
+  out.met = out.evaluations.length > 0 && out.evaluations.every((e) => e.state === "verified");
 }
 function main(argv) {
   // 1.5.2 review: a usage line that stderr does not take (/dev/full) is 74, as in the Python CLI (console.error dropped the error and exited 2)

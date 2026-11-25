@@ -337,7 +337,7 @@ class Bytes(unittest.TestCase):
                 self.assertTrue(os.path.islink(at) if what == "link" else os.path.isdir(at))
 
     def test_a_denied_temporary_directory_is_refused_at_once(self):
-        """The private directories of openssl and of `restriction`, under Windows' conditions for tempfile (the test above):
+        """The private directories of openssl and of `restriction` (and `payments`, 1.12.0: the same one), under Windows' conditions for tempfile (the test above):
         one attempt and Ap2WriteError. tempfile.mkdtemp tries again there, as the control shows; before this test, mkdtemp
         put back in either place left every suite green."""
         import tempfile
@@ -346,7 +346,7 @@ class Bytes(unittest.TestCase):
         real_mkdir = os.mkdir
 
         def denied(path, *a, **kw):
-            if os.path.basename(path).startswith(("ap2-openssl-", "ap2-restriction-")):
+            if os.path.basename(path).startswith(("ap2-openssl-", "ap2-snapshot-")):
                 calls.append(path)
                 if len(calls) > 50:
                     raise RuntimeError("still trying")

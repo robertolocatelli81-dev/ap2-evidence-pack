@@ -4399,36 +4399,7 @@ def _verify_restrictions(path: str, tsa_cert: Optional[str] = None) -> Dict:
     parsed file), so a file swapped between two reads cannot give one verdict about two contents. Raises Ap2WriteError when
     the copy cannot be written (no receipt), or — like verify_evidence — when a check asked for could not be run here: its
     `receipt` is then the complete restriction receipt."""
-    import shutil
-    not_run, ev = None, None
-    try:
-        ev = read_evidence_file(path)
-    except Ap2EvidenceError as e:   # the refusal verify_evidence gives for the same file (SPEC §3.1), without a second read
-        receipt = _refusal_receipt(str(e), "malformed")
-    else:
-        try:
-            tmp = _private_tmpdir("ap2-restriction-")   # 1.11.0: bounded, as _create_exclusive
-        except OSError as e:
-            raise Ap2WriteError(f"cannot write the private copy of the pack: {type(e).__name__}: "
-                                f"{os.strerror(e.errno) if isinstance(e.errno, int) else e}") from e
-        try:
-            copy = os.path.join(tmp, "pack.json")
-            try:
-                with open(copy, "w", encoding="utf-8", newline="\n") as fh:
-                    # ensure_ascii=False + compact separators: never longer than the file read (an escaped emoji would be),
-                    # so a pack under the size bound stays under it; the parse is strict, so the copy means what the file meant
-                    fh.write(json.dumps(ev, ensure_ascii=False, separators=(",", ":")))
-            except OSError as e:
-                raise Ap2WriteError(f"cannot write the private copy of the pack: {type(e).__name__}: "
-                                    f"{os.strerror(e.errno) if isinstance(e.errno, int) else e}") from e
-            try:
-                receipt = verify_evidence(copy, tsa_cert=tsa_cert, accept_integral_floats=_INTEGRAL_READ.get() is not None)
-            except Ap2WriteError as e:
-                if e.receipt is None:
-                    raise
-                receipt, not_run = e.receipt, e
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
+    ev, receipt, not_run = _verified_snapshot(path, tsa_cert)
     out = {"restriction_profile": RESTRICTION_PROFILE, "constraint_type": RESTRICTS_CONSTRAINT,
            "admission": receipt.get("admission"), "refusal_class": receipt.get("refusal_class"), "valid": receipt.get("valid"),
            "time_anchor": (receipt.get("states") or {}).get("time_anchor"), "existed_by": _existed_by(receipt),
@@ -4489,6 +4460,435 @@ def _verify_restrictions(path: str, tsa_cert: Optional[str] = None) -> Dict:
     if not_run is not None:
         raise Ap2WriteError(str(not_run), receipt=out)
     return out
+
+
+# ────────────────────────────────────────────────────────── payment evaluation (SPEC §14, 1.12.0)
+# The closed mandates of a pack judged against the open mandates they were delegated from, under the constraint rules of
+# AP2 at e1ea56d (docs/ap2/payment_mandate.md and checkout_mandate.md, "Evaluation"), every payment of the pack counted for
+# the budget and the recurrence of its open mandate. Read only: the pack is verified first (§6), nothing is fetched. Closed
+# by construction: a constraint or a name outside the lists of SPEC §14 is never `verified`.
+
+PAYMENT_PROFILE = "io.github.robertolocatelli81.payment-evaluation/1"
+_CHECKOUT_TYPES = ("checkout.allowed_merchants", "checkout.line_items")
+_PAYMENT_TYPES = tuple(t for t in _CONSTRAINT_SCHEMAS if t.startswith("payment."))
+_PRESET = ("payee", "payment_amount", "payment_instrument", "pisp", "execution_date")   # SPEC §14.3: compared when O has them
+_CLOSED_PAY_KEYS = ("vct", "transaction_id", "payee", "pisp", "payment_amount", "payment_instrument", "execution_date",
+                    "risk_data", "iat", "exp", "cnf")   # payment_mandate.json at e1ea56d (+ iat, exp, cnf of §11.4)
+_PERIOD_MONTHS = {"MONTHLY": 1, "QUARTERLY": 3, "ANNUALLY": 12}
+_PERIOD_DAYS = {"DAILY": 1, "WEEKLY": 7, "BIWEEKLY": 14}
+
+
+def merchant_matches(candidate, target) -> bool:
+    """SPEC §14.3: the AP2 SDK's merchant_matches at e1ea56d (constraints.py) — `id` when both carry a non-empty one,
+    else a non-empty `name` AND a non-empty `website`, both equal. Non-objects never match."""
+    if not isinstance(candidate, dict) or not isinstance(target, dict):
+        return False
+    ci, ti = candidate.get("id"), target.get("id")
+    if isinstance(ci, str) and ci and isinstance(ti, str) and ti:
+        return ci == ti
+    cn, cw = candidate.get("name"), candidate.get("website")
+    return (isinstance(cn, str) and bool(cn) and cn == target.get("name")
+            and isinstance(cw, str) and bool(cw) and cw == target.get("website"))
+
+
+def _add_period(t: int, freq: str) -> Optional[int]:
+    """SPEC §14.4: the earliest time (Unix seconds, UTC) the next payment may carry after one at `t`; None for ON_DEMAND.
+    Months are calendar months, the day clamped to the last of a shorter month (31 January + 1 month = 28/29 February)."""
+    import calendar
+    if freq == "ON_DEMAND":
+        return None
+    d = datetime.fromtimestamp(t, timezone.utc)
+    if freq in _PERIOD_DAYS:
+        return t + 86400 * _PERIOD_DAYS[freq]
+    m = d.month - 1 + _PERIOD_MONTHS[freq]
+    y, m = d.year + m // 12, m % 12 + 1
+    if y > 9999:
+        return None
+    nd = d.replace(year=y, month=m, day=min(d.day, calendar.monthrange(y, m)[1]))
+    return int(nd.timestamp())
+
+
+def max_flow_line_items(requirements: List[Dict], line_items: List[Dict]) -> Tuple[int, int, int]:
+    """SPEC §14.5 (checkout_mandate.md "Line Items", at e1ea56d): (max flow, total required quantity, total checkout
+    quantity) of the graph AP2 describes — source → each `items` entry (its quantity) → each checkout item id it accepts
+    (unbounded) → sink (the total quantity of that id). Edmonds-Karp on integers."""
+    cart: Dict[str, int] = {}
+    for li in line_items:
+        cart[li["item"]["id"]] = cart.get(li["item"]["id"], 0) + li["quantity"]
+    ids = sorted(cart)
+    n = 2 + len(requirements) + len(ids)
+    src, snk = 0, n - 1
+    cap = [[0] * n for _ in range(n)]
+    big = sum(r["quantity"] for r in requirements) + sum(cart.values()) + 1
+    for i, r in enumerate(requirements):
+        cap[src][1 + i] = r["quantity"]
+        acc = {a.get("id") for a in r["acceptable_items"] if isinstance(a.get("id"), str)}
+        for j, sid in enumerate(ids):
+            if sid in acc:
+                cap[1 + i][1 + len(requirements) + j] = big
+    for j, sid in enumerate(ids):
+        cap[1 + len(requirements) + j][snk] = cart[sid]
+    flow = 0
+    while True:
+        prev = [-1] * n
+        prev[src] = src
+        q = [src]
+        for u in q:
+            for v in range(n):
+                if prev[v] < 0 and cap[u][v] > 0:
+                    prev[v] = u
+                    q.append(v)
+        if prev[snk] < 0:
+            break
+        b, v = big, snk
+        while v != src:
+            b = min(b, cap[prev[v]][v]); v = prev[v]
+        v = snk
+        while v != src:
+            cap[prev[v]][v] -= b; cap[v][prev[v]] += b; v = prev[v]
+        flow += b
+    return flow, sum(r["quantity"] for r in requirements), sum(cart.values())
+
+
+def _is_amount(v) -> bool:
+    return isinstance(v, dict) and isinstance(v.get("currency"), str) and _is_int(v.get("amount"))
+
+
+def _eval_payment(o: Dict, c: Dict, arts: List[Dict], res: List[Dict]) -> None:
+    """SPEC §14.3: the constraints of the open payment mandate content `o` and its preset properties against the closed
+    content `c`, one result per check into `res` ({"check", "at", "state", "reason"}). Budget and recurrence are counted
+    across payments in `_aggregate`; here only their shape and the rule that recurrence needs a budget."""
+    def r(check, at, state, reason=None):
+        res.append({"check": check, "at": at, "state": state, "reason": reason})
+    for k in sorted(o):
+        if k in _PRESET:
+            if k not in c:
+                r("preset", k, "contradicted", "closed_missing")
+            elif not (merchant_matches(c[k], o[k]) if k == "payee" else _canon(c[k]) == _canon(o[k])):
+                r("preset", k, "contradicted", "preset_changed")
+            else:
+                r("preset", k, "verified")
+        elif k not in _OPEN_CONTENT_KEYS["mandate.payment.open.1"]:
+            r("open_content", k, "not_evaluated", "unknown_name")
+    for k in sorted(c):
+        if k not in _CLOSED_PAY_KEYS:
+            r("closed_content", k, "not_evaluated", "unknown_name")
+    cons = o.get("constraints")
+    if not isinstance(cons, list):
+        r("constraints", "constraints", "contradicted", "constraints_malformed")
+        return
+    types = [x.get("type") for x in cons if isinstance(x, dict)]
+    if "payment.agent_recurrence" in types and "payment.budget" not in types:
+        r("payment.agent_recurrence", "constraints", "contradicted", "recurrence_without_budget")
+    for i, x in enumerate(cons):
+        at = f"constraints[{i}]"
+        if _is_ref(x):   # SPEC §11: this repository's own type, judged by `restriction`, not here
+            r(RESTRICTS_CONSTRAINT, at, "verified", "restriction_record_reported")
+            continue
+        shape, what = _constraint_shape(x)
+        t = x.get("type") if isinstance(x, dict) else None
+        if shape == "unknown_type":   # AP2: "Any unknown Constraints MUST be treated as failing evaluation"
+            r(t, at, "contradicted", "unknown_constraint"); continue
+        if t in _CHECKOUT_TYPES:
+            r(t, at, "contradicted", "constraint_wrong_family"); continue
+        if shape == "malformed":
+            r(t, f"{at}.{what}", "contradicted", "constraint_malformed"); continue
+        if shape == "unknown_name":
+            r(t, f"{at}.{what}", "not_evaluated", "unknown_name"); continue
+        if t in ("payment.budget", "payment.agent_recurrence"):
+            continue   # counted in _aggregate
+        if t == "payment.amount_range":
+            a = c.get("payment_amount")
+            if not _is_amount(a):
+                r(t, at, "contradicted", "closed_missing" if a is None else "closed_malformed")
+            elif a["currency"] != x["currency"]:
+                r(t, at, "contradicted", "currency_mismatch")
+            elif "min" in x and a["amount"] < x["min"]:
+                r(t, at, "contradicted", "below_min")
+            elif a["amount"] > x["max"]:
+                r(t, at, "contradicted", "above_max")
+            else:
+                r(t, at, "verified")
+        elif t == "payment.allowed_payees":
+            if "payee" not in c:
+                r(t, at, "contradicted", "closed_missing")
+            else:
+                r(t, at, *(("verified",) if any(merchant_matches(m, c["payee"]) for m in x["allowed"]) else ("contradicted", "not_allowed")))
+        elif t == "payment.allowed_payment_instruments":
+            pi = c.get("payment_instrument")
+            if not isinstance(pi, dict):
+                r(t, at, "contradicted", "closed_missing")
+            else:
+                ok = isinstance(pi.get("id"), str) and any(m.get("id") == pi["id"] for m in x["allowed"])
+                r(t, at, *(("verified",) if ok else ("contradicted", "not_allowed")))
+        elif t == "payment.allowed_pisps":
+            p = c.get("pisp")
+            if not isinstance(p, dict):
+                r(t, at, "contradicted", "closed_missing")
+            else:
+                ok = any(all(m.get(f) == p.get(f) for f in ("domain_name", "legal_name", "brand_name")) for m in x["allowed"])
+                r(t, at, *(("verified",) if ok else ("contradicted", "not_allowed")))
+        elif t == "payment.execution_date":
+            ed = c.get("execution_date")
+            if ed is None:
+                r(t, at, "not_evaluated", "execution_date_absent")
+                continue
+            if not isinstance(ed, str):
+                r(t, at, "contradicted", "closed_malformed"); continue
+            fe, verdict = _date_form(ed), "verified"
+            for b in ("not_before", "not_after"):
+                if b not in x:
+                    continue
+                if fe is None or _date_form(x[b]) != fe:
+                    verdict = "date_form"
+                elif (ed < x[b]) if b == "not_before" else (ed > x[b]):
+                    verdict = "before_window" if b == "not_before" else "after_window"
+                    break
+            r(t, at, *(("verified",) if verdict == "verified" else ("not_evaluated", "date_form") if verdict == "date_form"
+                       else ("contradicted", verdict)))
+        elif t == "payment.reference":
+            hits = [(a["name"], d) for a in arts if a.get("vct") == "mandate.checkout.open.1"
+                    for d, h in (("issuer_jwt", a["issuer_jwt_hash"]), ("sd_hash", a["sd_hash_form"])) if h == x["conditional_transaction_id"]]
+            r(t, at, *(("verified", "checkout_in_pack:" + ",".join(f"{n}/{d}" for n, d in hits)) if hits
+                       else ("not_evaluated", "checkout_not_in_pack")))
+
+
+def _eval_checkout(o: Dict, c: Dict, res: List[Dict]) -> None:
+    """SPEC §14.5: the open checkout mandate content `o` against the checkout of the closed one (`checkout_jwt`, its
+    payload read without the merchant's signature, which this format does not verify — reported)."""
+    def r(check, at, state, reason=None):
+        res.append({"check": check, "at": at, "state": state, "reason": reason})
+    cj = c.get("checkout_jwt")
+    co = None
+    if not isinstance(cj, str) or not cj.isascii() or len(cj.split(".")) != 3:
+        r("checkout_jwt", "checkout_jwt", "contradicted", "checkout_jwt_malformed")
+    else:
+        try:
+            co = _loads_segment(_b64url_decode(cj.split(".")[1]), "checkout_jwt payload")
+        except Ap2EvidenceError:
+            co = None
+        if not isinstance(co, dict):
+            r("checkout_jwt", "checkout_jwt", "contradicted", "checkout_jwt_malformed"); co = None
+        else:
+            r("checkout_jwt", "checkout_jwt", "verified", "merchant_signature_not_verified")
+        if c.get("checkout_hash") != _sha256_b64url(cj.encode("ascii")):
+            r("checkout_hash", "checkout_hash", "contradicted", "checkout_hash_mismatch")
+    cons = o.get("constraints")
+    if not isinstance(cons, list):
+        r("constraints", "constraints", "contradicted", "constraints_malformed"); return
+    for i, x in enumerate(cons):
+        at = f"constraints[{i}]"
+        if _is_ref(x):
+            r(RESTRICTS_CONSTRAINT, at, "verified", "restriction_record_reported"); continue
+        shape, what = _constraint_shape(x)
+        t = x.get("type") if isinstance(x, dict) else None
+        if shape == "unknown_type":
+            r(t, at, "contradicted", "unknown_constraint"); continue
+        if t in _PAYMENT_TYPES:
+            r(t, at, "contradicted", "constraint_wrong_family"); continue
+        if shape == "malformed":
+            r(t, f"{at}.{what}", "contradicted", "constraint_malformed"); continue
+        if shape == "unknown_name":
+            r(t, f"{at}.{what}", "not_evaluated", "unknown_name"); continue
+        if co is None:
+            r(t, at, "not_evaluated", "checkout_unreadable"); continue
+        if t == "checkout.allowed_merchants":
+            if not x["allowed"]:
+                r(t, at, "contradicted", "allowed_empty")
+            elif "merchant" not in co:
+                r(t, at, "contradicted", "closed_missing")
+            else:
+                r(t, at, *(("verified",) if any(merchant_matches(m, co["merchant"]) for m in x["allowed"]) else ("contradicted", "not_allowed")))
+        else:   # checkout.line_items
+            li = co.get("line_items")
+            if not (isinstance(li, list) and all(isinstance(e, dict) and isinstance(e.get("item"), dict) and isinstance(e["item"].get("id"), str)
+                                                 and _is_int(e.get("quantity")) and e["quantity"] >= 1 for e in li)):
+                r(t, at, "contradicted", "closed_malformed"); continue
+            flow, need, have = max_flow_line_items(x["items"], li)
+            r(t, at, *(("verified",) if flow == need == have else ("contradicted", "line_items_unmatched")))
+
+
+def _aggregate(open_names: List[str], open_hash: str, o: Dict, payments: List[Dict]) -> Dict:
+    """SPEC §14.4: budget and recurrence of one open payment mandate over every closed payment of the pack under it,
+    in the order of the closed hops' `iat` (then pack order). Returns the budget entry and, per closed name, its results."""
+    cons = [x for x in (o.get("constraints") if isinstance(o.get("constraints"), list) else []) if isinstance(x, dict)]
+    per: Dict[str, List[Dict]] = {p["name"]: [] for p in payments}
+    iats = [p["iat"] for p in payments]
+    ordered = all(_is_int(t) for t in iats)
+    seq = sorted(payments, key=lambda p: (p["iat"], p["index"])) if ordered else list(payments)
+    entry = {"open": open_names, "open_issuer_jwt_hash": open_hash,
+             "payments": [{"closed": p["name"], "amount": p["amount"], "iat": p["iat"], "issuer_jwt_hash": p["issuer_jwt_hash"],
+                           "same_payment": p["same_payment"]} for p in seq],
+             "order": "iat" if ordered else "unknown", "budget": [], "recurrence": []}
+    for i, x in enumerate(cons):
+        at = f"constraints[{i}]"
+        t = x.get("type")
+        if t not in ("payment.budget", "payment.agent_recurrence") or _constraint_shape(x)[0] != "ok":
+            continue
+        if t == "payment.budget":
+            exp = MINOR_UNITS.get(x["currency"])
+            info = {"currency": x["currency"], "max": x["max"], "max_minor": None if exp is None else x["max"] * 10 ** exp,
+                    "spent_minor": None, "at": at}
+            entry["budget"].append(info)
+            if exp is None or info["max_minor"] > _SAFE_INT or sum(p["amount"]["amount"] for p in seq if _is_amount(p["amount"])) > _SAFE_INT:
+                why = "currency_exponent_unknown" if exp is None else "amount_out_of_range"   # one integer range in every verifier (SPEC §3.1)
+                for p in seq:
+                    per[p["name"]].append({"check": t, "at": at, "state": "not_evaluated", "reason": why})
+                continue
+            total = 0
+            for p in seq:
+                a = p["amount"]
+                if not _is_amount(a) or a["currency"] != x["currency"]:
+                    per[p["name"]].append({"check": t, "at": at, "state": "contradicted",
+                                           "reason": "currency_mismatch" if _is_amount(a) else "closed_malformed"})
+                    continue
+                total += a["amount"]
+                if not ordered:
+                    continue
+                ok = total <= info["max_minor"]
+                per[p["name"]].append({"check": t, "at": at, "state": "verified" if ok else "contradicted",
+                                       "reason": None if ok else "budget_exceeded"})
+            info["spent_minor"] = total
+            if not ordered:
+                for p in seq:
+                    if not any(e["check"] == t for e in per[p["name"]]):
+                        ok = total <= info["max_minor"]
+                        per[p["name"]].append({"check": t, "at": at, "state": "verified" if ok else "not_evaluated",
+                                               "reason": None if ok else "order_unknown"})
+        else:
+            entry["recurrence"].append({"frequency": x["frequency"], "max_occurrences": x.get("max_occurrences"), "count": len(seq), "at": at})
+            mo = x.get("max_occurrences")
+            for k, p in enumerate(seq, 1):
+                if not ordered:   # without an order, a count over the bound or a frequency between payments cannot be placed
+                    unknown = (mo is not None and len(seq) > mo) or (x["frequency"] != "ON_DEMAND" and len(seq) > 1)
+                    res = ("not_evaluated", "order_unknown") if unknown else ("verified", None)
+                elif mo is not None and k > mo:
+                    res = ("contradicted", "occurrences_exceeded")
+                else:
+                    nxt = _add_period(seq[k - 2]["iat"], x["frequency"]) if k > 1 else None
+                    res = ("contradicted", "frequency_too_close") if nxt is not None and p["iat"] < nxt else ("verified", None)
+                per[p["name"]].append({"check": t, "at": at, "state": res[0], "reason": res[1]})
+    return {"entry": entry, "per": per}
+
+
+def _state_of(results: List[Dict]) -> str:
+    s = {x["state"] for x in results}
+    return "contradicted" if "contradicted" in s else "not_evaluated" if "not_evaluated" in s else "verified"
+
+
+def _verified_snapshot(path: str, tsa_cert: Optional[str]):
+    """The pack read ONCE, verified (§6, default policy) from a private copy of what was read: (ev or None, receipt,
+    the Ap2WriteError of a check not run or None). Shared by §11.2 and §14.2."""
+    import shutil
+    try:
+        ev = read_evidence_file(path)
+    except Ap2EvidenceError as e:
+        return None, _refusal_receipt(str(e), "malformed"), None
+    try:
+        tmp = _private_tmpdir("ap2-snapshot-")
+    except OSError as e:
+        raise Ap2WriteError(f"cannot write the private copy of the pack: {type(e).__name__}: "
+                            f"{os.strerror(e.errno) if isinstance(e.errno, int) else e}") from e
+    try:
+        copy = os.path.join(tmp, "pack.json")
+        try:
+            with open(copy, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(json.dumps(ev, ensure_ascii=False, separators=(",", ":")))
+        except OSError as e:
+            raise Ap2WriteError(f"cannot write the private copy of the pack: {type(e).__name__}: "
+                                f"{os.strerror(e.errno) if isinstance(e.errno, int) else e}") from e
+        try:
+            return ev, verify_evidence(copy, tsa_cert=tsa_cert, accept_integral_floats=_INTEGRAL_READ.get() is not None), None
+        except Ap2WriteError as e:
+            if e.receipt is None:
+                raise
+            return ev, e.receipt, e
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def evaluate_payments(path: str, tsa_cert: Optional[str] = None, accept_integral_floats: bool = False) -> Dict:
+    """SPEC §14.2: verify the pack (§6, default policy), then judge every closed AP2 mandate of it against each open
+    mandate of the same family it descends from (the chain of `key.chain_from`), and every closed payment against the
+    budget and the recurrence of its open payment mandate, counted over the payments of the pack."""
+    if tsa_cert is not None and not _holds_pem_certificate(tsa_cert):
+        raise ValueError(f"tsa_cert: no PEM certificate in {tsa_cert!r} (SPEC §6.10)")
+    if type(accept_integral_floats) is not bool:
+        raise ValueError(f"accept_integral_floats must be a boolean (got {accept_integral_floats!r})")
+    tok = _INTEGRAL_READ.set([] if accept_integral_floats else None)
+    try:
+        ev, receipt, not_run = _verified_snapshot(path, tsa_cert)
+        out = {"payment_profile": PAYMENT_PROFILE, "admission": receipt.get("admission"),
+               "refusal_class": receipt.get("refusal_class"), "valid": receipt.get("valid"),
+               "time_anchor": (receipt.get("states") or {}).get("time_anchor"), "existed_by": _existed_by(receipt),
+               "evaluations": [], "budgets": [], "met": False}
+        if receipt.get("valid") is True:
+            _evaluate_payments(ev, out)
+    finally:
+        _INTEGRAL_READ.reset(tok)
+    if accept_integral_floats:
+        out["accept_integral_floats"] = True
+    if not_run is not None:
+        raise Ap2WriteError(str(not_run), receipt=out)
+    return out
+
+
+def _evaluate_payments(ev: Dict, out: Dict) -> None:
+    arts, by_name = [], {}
+    for i, a in enumerate(ev["artifacts"]):   # a valid pack: every artifact parses and verified
+        parsed = parse_sd_jwt(a["sd_jwt_compact"])
+        resolved = resolve_disclosures(parsed["payload"], parsed["disclosures"])
+        form, content = _mandate_form(resolved)
+        c = parsed["compact"]
+        x = {"name": a["name"], "index": i, "resolved": resolved, "content": content, "form": form,
+             "vct": content.get("vct") if isinstance(content, dict) else None,
+             "from": a["key"].get("chain_from"), "issuer_jwt_hash": issuer_jwt_hash(c),
+             "sd_hash_form": _sha256_b64url(c[:c.rindex("~") + 1].encode("ascii")),
+             "iat": resolved.get("iat") if isinstance(resolved, dict) else None}
+        arts.append(x); by_name[x["name"]] = x
+    under: Dict[str, List[Dict]] = {}
+    for x in arts:
+        if x["vct"] not in ("mandate.payment.1", "mandate.checkout.1"):
+            continue
+        fam = x["vct"].split(".")[1]
+        opens, seen, up = [], set(), x["from"]
+        while up is not None and up in by_name and up not in seen:
+            seen.add(up)
+            if by_name[up]["vct"] == f"mandate.{fam}.open.1":
+                opens.append(by_name[up])
+            up = by_name[up]["from"]
+        if not opens:
+            out["evaluations"].append({"closed": x["name"], "open": None, "kind": fam, "state": "not_evaluated",
+                                       "results": [{"check": "open_mandate", "at": "closed", "state": "not_evaluated",
+                                                    "reason": "open_mandate_not_in_pack"}]})
+            continue
+        for o in opens:
+            res: List[Dict] = []
+            if fam == "payment":
+                _eval_payment(o["content"], x["content"], arts, res)
+                # one open mandate = one issuer JWT, whatever chain of the pack carries it (each payment is its own chain)
+                grp = under.setdefault(o["issuer_jwt_hash"], {"opens": [], "content": o["content"], "pays": {}})
+                if o["name"] not in grp["opens"]:
+                    grp["opens"].append(o["name"])
+                pay = grp["pays"].setdefault(x["issuer_jwt_hash"], {"name": x["name"], "index": x["index"], "iat": x["iat"],
+                                                                     "amount": x["content"].get("payment_amount"),
+                                                                     "issuer_jwt_hash": x["issuer_jwt_hash"], "same_payment": []})
+                if pay["name"] != x["name"]:   # the same closed mandate twice in the pack: one payment, counted once
+                    pay["same_payment"].append(x["name"])
+            else:
+                _eval_checkout(o["content"], x["content"], res)
+            out["evaluations"].append({"closed": x["name"], "open": o["name"], "kind": fam, "state": None, "results": res})
+    for oh, grp in under.items():
+        pays = list(grp["pays"].values())
+        ag = _aggregate(grp["opens"], oh, grp["content"], pays)
+        out["budgets"].append(ag["entry"])
+        alias = {n: p["name"] for p in pays for n in [p["name"]] + p["same_payment"]}
+        for e in out["evaluations"]:
+            if e["open"] in grp["opens"] and e["closed"] in alias:
+                e["results"] += ag["per"].get(alias[e["closed"]], [])
+    for e in out["evaluations"]:
+        e["state"] = _state_of(e["results"])
+    out["met"] = bool(out["evaluations"]) and all(e["state"] == "verified" for e in out["evaluations"])
 
 
 # ────────────────────────────────────────────────────────── CLI
@@ -4813,6 +5213,10 @@ def _main(argv: Optional[List[str]] = None) -> int:
     rs.add_argument("evidence")
     rs.add_argument("--tsa-cert", help="PEM certificate (or chain) of the TSA, as for verify: without it `existed_by` is null")
     rs.add_argument("--accept-integral-floats", action="store_true", help="1.7.2 (SPEC §3.1): read a number of a token written with a fraction or an exponent whose value is an integer within +/-(2^53-1) (10.0, as the AP2 SDK writes a budget) as that integer, and say so in the result; without it such a token is refused")
+    pm = sub.add_parser("payments", allow_abbrev=False, add_help=False)   # SPEC §14 (1.12.0)
+    pm.add_argument("evidence")
+    pm.add_argument("--tsa-cert", help="PEM certificate (or chain) of the TSA, as for verify: without it `existed_by` is null")
+    pm.add_argument("--accept-integral-floats", action="store_true", help="1.7.2 (SPEC §3.1): read a number of a token written with a fraction or an exponent whose value is an integer within +/-(2^53-1) (10.0, as the AP2 SDK writes a budget) as that integer, and say so in the result; without it such a token is refused")
     raw = list(sys.argv[1:] if argv is None else argv)
     # 1.9.0: `ap2-evidence -h` / `--help` ALONE prints the commands and their options (stdout, exit 0); no argument at all
     # is a usage error that names them (exit 2). Up to 1.8.0 both answered "unexpected argument" and no help existed
@@ -4820,7 +5224,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
     # `verify` is shared with the JavaScript verifier (verifiers/differential_oracle.py, cases cli-help and cli-h).
     if raw in (["-h"], ["--help"]):
         out = [p.format_help().rstrip(), "", "commands (each refuses -h; the options below are all there is):"]
-        for name, sp in (("build", b), ("stamp", st), ("verify", v), ("restriction", rs)):
+        for name, sp in (("build", b), ("stamp", st), ("verify", v), ("restriction", rs), ("payments", pm)):
             sp.prog = "ap2-evidence " + name
             out += ["", sp.format_help().rstrip()]
         why = _emit("\n".join(out))   # 1.9.0: through the receipt's writer — print() on /dev/full or a closed stdout exited 0 with no help written
@@ -4829,7 +5233,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
             return EX_IOERR
         return 0
     if not raw:
-        p.error("a command is needed: build, stamp, verify or restriction (ap2-evidence --help lists them)")
+        p.error("a command is needed: build, stamp, verify, restriction or payments (ap2-evidence --help lists them)")
     # 1.1.0: one CLI grammar with the sibling verifiers — "" or a flag as a value, "--", -h/--help, a value on a boolean flag,
     # an abbreviated flag = usage (exit 2, no verdict); the file path itself must not be "" or flag-like
     if "--" in raw or any(x in ("-h", "--help") for x in raw) or any(x.split("=", 1)[0] in ("--require-producer", "--require-pq", "--require-anchor", "--trust-set-complete", "--accept-integral-floats") and "=" in x for x in raw):
@@ -5007,7 +5411,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
         if why is not None:   # 1.5.2: never the verdict's 0/1 when the receipt did not reach stdout whole
             return _not_written(why)
         return 0 if r["valid"] else 1
-    if a.cmd == "restriction":   # SPEC §11.2: exit 0 iff every restriction record of a valid pack is verified
+    if a.cmd in ("restriction", "payments"):   # SPEC §11.2 / §14.2: exit 0 iff every record / evaluation of a valid pack is verified
         if a.evidence == "" or a.evidence.startswith("-"):
             p.error(f"evidence path needs a value (got {a.evidence!r})")
         if _pack_unreadable(a.evidence):
@@ -5022,7 +5426,8 @@ def _main(argv: Optional[List[str]] = None) -> int:
             if not _holds_pem_certificate(a.tsa_cert):   # SPEC §6.10, as for verify
                 p.error(f"--tsa-cert: cannot read {a.tsa_cert!r} (no PEM certificate in it)")
         try:
-            r = verify_restrictions(a.evidence, tsa_cert=a.tsa_cert, accept_integral_floats=a.accept_integral_floats)
+            r = (verify_restrictions if a.cmd == "restriction" else evaluate_payments)(
+                a.evidence, tsa_cert=a.tsa_cert, accept_integral_floats=a.accept_integral_floats)
         except Ap2WriteError as e:
             if e.receipt is None:
                 return _not_written(str(e))

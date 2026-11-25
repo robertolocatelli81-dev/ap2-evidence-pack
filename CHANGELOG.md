@@ -28,6 +28,19 @@ A minor version: it adds members and checks a pack may carry; a pack without the
   returns the same list. No verdict changes. `test_ap2_receipt_reference.py` (5 tests, a receipt the AP2 SDK issued among
   them; 4 fail on v1.11.0, the fifth is the control without `reference`); oracle, 7 new receipt cases and the 1.9.0
   chain cases now compared on the member too.
+- SPEC §14 (new), both verifiers, command `payments` (library `evaluate_payments`, JS `evaluatePayments`): every closed
+  AP2 mandate of a valid pack judged against each open mandate of its family up its chain, under the evaluation rules of
+  AP2 at `e1ea56d` for the ten constraint types — amount range, payees, instruments, PISPs, execution date, reference,
+  budget, recurrence, merchants, line items (AP2's maximal flow) — and the preset properties. The budget and the recurrence
+  of an open payment mandate are counted over every payment of the pack made under it (one open mandate = one issuer
+  JWT, one payment = one closed issuer JWT), in the order of the closed hops' `iat`, each payment listed with its amount,
+  `iat` and `issuer_jwt_hash`. Closed by construction: an unknown constraint type fails (AP2's rule), an unknown name is
+  `not_evaluated`, nothing outside the lists is `verified`. Up to 1.11.0 no payment was judged against its mandate (§11
+  compares two mandates only). `test_ap2_payments.py` (10 tests; every pack also evaluated by the JS verifier, receipt
+  equal); oracle, 40 generated packs, receipt against receipt. `verifiers/payment_rivals.py`: 600 generated cases against
+  @ar-agents/ap2 0.3.1 and ap2-protocol-js 0.1.0, run not copied; every disagreement explained in SPEC §14.6 by the AP2
+  sentence it rests on (no crash of either). `_verify_restrictions` now reads the pack through the same single-read
+  snapshot as `payments`.
 
 ## 1.11.2 — 2026-11-26 — security: `build` sealed secrets given with a key or a URL
 

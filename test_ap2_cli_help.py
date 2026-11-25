@@ -76,7 +76,7 @@ class Help(unittest.TestCase):
         import re
         text = cli("--help").stdout
         found = set()
-        for cmd in ("build", "stamp", "verify", "restriction"):
+        for cmd in ("build", "stamp", "verify", "restriction", "payments"):
             block = text.split("usage: ap2-evidence " + cmd, 1)[1].split("usage: ap2-evidence ", 1)[0]
             usage = block.split("\n\n", 1)[0]
             for opt in re.findall(r"(--[a-z-]+) [A-Za-z]", usage):   # in a usage line, an option followed by its metavar
@@ -94,7 +94,7 @@ class Help(unittest.TestCase):
         p = cli()
         self.assertEqual(p.returncode, 2)
         self.assertEqual(p.stdout, "")
-        self.assertIn("build, stamp, verify or restriction", p.stderr)
+        self.assertIn("build, stamp, verify, restriction or payments", p.stderr)
 
     def test_help_after_a_command_stays_a_usage_error(self):
         for args in (("verify", "--help"), ("verify", "-h"), ("build", "-h"), ("-h", "verify"), ("--help", "--help")):
