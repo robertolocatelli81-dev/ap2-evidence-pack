@@ -2,8 +2,9 @@
 
 ## 1.12.0 — not released
 
-A minor version: it adds members and checks a pack may carry; a pack without them is read as by 1.11.1, and every
-1.11.1 vector keeps its expected file. One build is refused that 1.11.1 did: a supplied key with a private member (below).
+A minor version: it adds members and checks a pack may carry; a pack without them is read as by 1.11.2, and every
+1.11.2 vector (the same files as 1.11.1) keeps its expected file. The refusal of a supplied key with a private member, new
+in 1.11.2, holds for the keys this version adds too (below).
 
 - SPEC §2.2 (new), §9.1, both verifiers, `build`: the AP2 mandate type of an artifact. `build --mandate-type NAME=VCT`
   (library `mandate_types={NAME: VCT}`; a hop of a chain by its name `N.i`) declares it, one of `mandate.checkout.1`,
