@@ -32,3 +32,18 @@ implement — they are not a legal conformity claim.
 If you integrate this software into a commercial product placed on the EU market,
 CRA obligations for that product are **yours** as its manufacturer; nothing here
 transfers or discharges them.
+
+## The owner name in older source archives
+
+The source archives (`.tar.gz`) of some releases were built on the author's machine and record the name of the
+local account as the owner of every file in their tar headers (`uname` and `gname`). They hold no key, token or
+password; of the machine they record that name, the numeric ids 1000 and the times of the files. The files inside
+are those of the tag, but README.md in 1.0.2 plus the metadata the build adds. They stay as they were published:
+replacing them would change hashes that users may have pinned, and PyPI does not allow a published file to be
+replaced. Counted on 29 November 2026 by reading the tar headers of every `.tar.gz` attached to a GitHub release
+and of every sdist on PyPI:
+
+- GitHub releases: 1.0.2, 1.1.0, 1.1.1, 1.2.0, 1.2.1, 1.2.2, 1.3.0, 1.4.0, 1.4.1, 1.5.0, 1.5.1, 1.5.2, 1.5.3, 1.5.4, 1.6.0, 1.7.0, 1.7.1, 1.7.2, 1.7.3, 1.8.0, 1.9.0, 1.10.0.
+- PyPI: 1.7.3, 1.8.0, 1.9.0, 1.10.0.
+
+Wheels are zip files and carry no owner name. 1.11.1 and 1.11.2 were built by the CI and record its account name, `runner`.
