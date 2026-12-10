@@ -582,7 +582,6 @@ def run(quick=True, py_root=ROOT, js=JS_DEFAULT, keep=False, out_json=None, log=
         log(f"corpus: {len(muts)} mutations from {sum(1 for r in recs if not r['cls'])} sources ({'quick' if quick else 'full'}), in {d}")
         py = run_python(py_root, recs)
         jsr = run_js(js, recs, d) if js else None
-        by_name = {r["name"]: r for r in recs}
         unmet = {"py": [], "js": []}; silent_n = {"py": 0, "js": 0}; diffs = []; per_class = {}
         for r in muts:
             base_py = py[r["base"]]; mp, why_p = judge(r, py[r["name"]], base_py)

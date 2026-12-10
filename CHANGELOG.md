@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.11.3 — not released — security: a chain signed with MD5 or SHA-1; the order of the anchors of one name
+
+- Security, `verify --trust-anchor` and `--tsa-cert` (SPEC §3.2, §6 step 7): a certificate of the chain signed with MD5 was
+  accepted, in the `x5c` chain (`chain_verified: true`, which clears `self_asserted_only`) and in both forms of the TSA
+  check (`tsa_verified: true`), because `openssl verify` and `openssl ts -verify` accept it at the security level they use
+  by default. RFC 6151 §2 (Informational, March 2011): MD5 "is no longer acceptable where collision resistance is required
+  such as digital signatures". The three checks now run with `-auth_level 1`, which refuses SHA-1 signatures too, so an
+  `x5c` chain or a TSA certificate signed with SHA-1 is now refused. The signature of a supplied root on itself is not
+  read: an old root signed with either is still an anchor.
+- `--trust-anchor` or `--tsa-cert` with two CAs of one name, and a certificate without authorityKeyIdentifier: a valid chain
+  was refused depending on the order of the file, because openssl builds the chain on one certificate of the issuer's
+  name only. A refused chain is now checked again on the certificates of the file that signed it, and every order gives
+  the same verdict. A chain that ends at no supplied root is refused as before. A refusal costs one or more runs of
+  openssl for each certificate of the file, when it holds more than one. A file with a `TRUSTED CERTIFICATE` block
+  (openssl's trust settings, `openssl x509 -addreject`) is checked once, as openssl reads it: a certificate it rejects
+  stays rejected, and the order of such a file can still decide. A file openssl cannot load (a damaged block in it) is
+  refused as before (SPEC §6.10), and a certificate whose `-----BEGIN` line does not start its line is no anchor, as before.
+- A certificate of the file that is not a self-signed root is a link like the others: an intermediate, or the leaf or
+  TSA certificate itself, signed with MD5 or SHA-1 is refused also when the file holds it.
+- An openssl that does not know an option of `ts -verify` (LibreSSL, OpenSSL 1.1.1) is a check not run (`null`, SPEC
+  §6.10), as it was for `verify`. OpenSSL 1.1.1 accepts a SHA-1 signature at `-auth_level 1` (measured with 1.1.1w), so
+  the command also carries `-propquery ""`, which only OpenSSL 3.0 or later knows and which changes nothing there: with
+  1.1.1 no token is `tsa_verified: true`.
+- OpenSSL as AlmaLinux and Fedora package it (Red Hat's crypto-policies) lets the system's policy allow SHA-1: after `update-crypto-policies --set LEGACY` on AlmaLinux
+  9.9 (OpenSSL 3.5.9), and by default on Fedora 40 (3.2.4), a certificate signed with SHA-1 is still accepted; one signed
+  with MD5 is refused there too (measured on 2026-12-11).
+- `test_ap2_chain_digests.py` (3 tests; the first two fail on 1.11.2), with OpenSSL 3.0.22 and 4.1.0. The JS verifier does not
+  validate chains (`null`, declared). The format and the 61 vectors are unchanged.
+- CI: also Linux and Windows on ARM64, macOS 15 and macOS on Intel; `ruff` for unused imports and names and syntax errors.
+
 ## 1.11.2 — 2026-11-26 — security: `build` sealed secrets given with a key or a URL
 
 - Security, `build --key` and `build_evidence(keys=…)` (SPEC §2): the key the caller gives was sealed in the pack as given,

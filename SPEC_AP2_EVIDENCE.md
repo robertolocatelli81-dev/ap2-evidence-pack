@@ -1,8 +1,10 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright 2026 Roberto Locatelli -->
 
-# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.11.2 (2026-11-26)
+# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.11.3 (not released)
 
+> Revision 1.11.3: §3.2 and §6 step 7, no certificate of a validated chain may be signed with MD5 or SHA-1, and the order
+> of the certificates the relying party supplies does not decide. The format and every vector are unchanged.
 > Revision 1.11.2 (2026-11-26): §2, `build` seals the public members of a supplied key only (a closed list), refuses a
 > private member in it or in a token's header `jwk` or `cnf.jwk`, and refuses a URL with user information; verify is
 > unchanged, and so is every pack and vector there is.
@@ -643,7 +645,18 @@ granted (0 or 1) and the TSTInfo `messageImprint` equals the recomputed
 pack). `verified` states BINDING, not TSA authenticity: a self-forged TimeStampResp
 with the right imprint satisfies it. TSA authenticity is `rfc3161.tsa_verified`: the
 reference verifies the token's signature and chain with `openssl ts -verify -CAfile`
-when the relying party passes `--tsa-cert <PEM>`. A SignerInfo may name its signer by issuerAndSerialNumber or by
+when the relying party passes `--tsa-cert <PEM>`. From 1.11.3 this chain, in both forms below, and the one of §6 step 7
+are checked with `-auth_level 1`: no certificate below the root may be signed with MD5 (RFC 6151 §2) or SHA-1. This
+needs OpenSSL 3.0 or later: 1.1.1 accepts SHA-1 at that level (measured on 2026-12-11 with 1.1.1w), and the reference gives
+`ts -verify` an option 1.1.1 does not know (`-propquery ""`), so that there the check is not run (`null`, §6.10).
+A system policy that allows SHA-1 (Red Hat's `update-crypto-policies`) prevails for SHA-1, not for MD5. When a
+chain is refused and the file holds more than one certificate, the same check is made again with those of them that
+signed the certificate or one another (`openssl verify -partial_chain` with one at a time): openssl builds the chain on
+one certificate of the issuer's name, and the order of the file must not decide. A file that holds a `TRUSTED CERTIFICATE`
+block (openssl's trust settings) is checked once, as openssl reads it, so that a certificate it rejects stays rejected;
+and nothing is looked for in a file openssl cannot load (`openssl verify` exits 1 on it; 0 and 2 are its answers), and a block whose `-----BEGIN` line does not start its line is
+none, as for openssl. A
+certificate of the file that is not a self-signed root is a link like the others. A SignerInfo may name its signer by issuerAndSerialNumber or by
 subjectKeyIdentifier (RFC 5652 §5.3, Internet Standard, updated by RFC 8933 and 9629; status read on rfc-editor.org on
 2026-11-17); `openssl ts` reads the token as PKCS #7 and refuses the second form with an ASN.1 error, so until 1.8.0 a
 valid token of that form was `tsa_verified: false` (measured on 2026-11-17 with OpenSSL 3.0.22 on a token re-signed by
@@ -984,7 +997,7 @@ flags: `require_producer`, `require_pq`, `require_anchor`, and `min_anchors` (1.
    reported in `chain_verified`: `true`/`false`, or `null` when no anchor was given, the verifier
    cannot validate chains, or the check was not measurable — openssl absent). That anchor and nothing
    else (1.8.1): no default certificate store of the platform (system CAs, `SSL_CERT_FILE`, `SSL_CERT_DIR`) takes part —
-   the reference runs `openssl verify -CAfile <anchor> -no-CApath -no-CAstore`, and an openssl that does not know those
+   the reference runs `openssl verify -auth_level 1 -CAfile <anchor> -no-CApath -no-CAstore` (§3.2, 1.11.3), and an openssl that does not know those
    options (before 3.0) is a check not run here, `null` (§6.10). Up to 1.8.0 the default store was added: measured on
    2026-11-18, a leaf of a CA in that store was `ca_certified` under an unrelated anchor. 1.6.0: a verifier that cannot validate
    chains refuses `--trust-anchor` as a usage error instead of accepting a flag that does nothing (the JS verifier). The chain is validated

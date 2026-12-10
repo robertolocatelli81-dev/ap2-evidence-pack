@@ -13,7 +13,6 @@ x5c: absent / signer / other / [] / null} × {header jwk: absent / signer / othe
 other y: a real, distinct P-256 key) and as a jwk mixing two keys' coordinates, with the fetch replaced in-process (no network). The verify side runs on hand-made packs
 in both verifiers. Run: python3 test_ap2_key_choice.py
 """
-import copy
 import datetime
 import http.server
 import itertools

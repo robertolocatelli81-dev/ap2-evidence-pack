@@ -12,10 +12,20 @@ concurrency:
   group: ${{ startsWith(github.ref, 'refs/heads/ci-prova-') && github.ref || github.run_id }}
   cancel-in-progress: true
 jobs:
+  static:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: ruff - unused imports and names, undefined names, syntax errors
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ruff" && "$RUNNER_TEMP/ruff/bin/pip" install -q ruff==0.15.12
+          "$RUNNER_TEMP/ruff/bin/ruff" check --no-cache --select F,E9 .
   tests:
     name: tests (python ${{ matrix.python }}, ${{ matrix.os }}, ${{ matrix.tools }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 150 || 60 }}   # Windows 3.13 took 55 minutes in run 45467635237
+    timeout-minutes: ${{ startsWith(matrix.os, 'windows') && 150 || 60 }}   # Windows 3.13 took 55 minutes in run 45467635237
     defaults:
       run:
         shell: bash
@@ -31,6 +41,17 @@ jobs:
           - {os: macos-latest, python: "3.13", tools: with-tools}
           - {os: windows-latest, python: "3.13", tools: with-tools}
           - {os: windows-latest, python: "3.9", tools: with-tools}   # the declared floor, where os.fchmod does not exist
+          # the other processors, and the macOS before the latest: the oldest Python published for each and the newest
+          - {os: ubuntu-24.04-arm, python: "3.9", tools: with-tools}
+          - {os: ubuntu-24.04-arm, python: "3.14", tools: with-tools}
+          - {os: macos-latest, python: "3.9", tools: with-tools}
+          - {os: macos-latest, python: "3.14", tools: with-tools}
+          - {os: macos-15, python: "3.9", tools: with-tools}
+          - {os: macos-15-intel, python: "3.9", tools: with-tools}
+          - {os: macos-26-intel, python: "3.14", tools: with-tools}
+          - {os: windows-latest, python: "3.14", tools: with-tools}
+          - {os: windows-11-arm, python: "3.11", tools: with-tools}
+          - {os: windows-11-arm, python: "3.14", tools: with-tools}
     steps:
       # Git for Windows turns LF into CRLF by default (core.autocrlf=true): asked for on every system, so .gitattributes is
       # what keeps the committed bytes (1.11.1; up to 1.11.0 this step turned the conversion off)
@@ -51,6 +72,13 @@ jobs:
         run: |
           brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
           echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+      - name: "Mac Intel: what pip needs to build cryptography (no x86-64 macOS wheel from 49.0.0 on)"
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        shell: bash
+        run: |
+          cargo --version
+          brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
+          echo "OPENSSL_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
       - name: "macOS: a full volume, the equivalent of Linux's /dev/full (writes there fail with ENOSPC)"
         if: runner.os == 'macOS'
         run: |

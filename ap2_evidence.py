@@ -1366,7 +1366,48 @@ def _run_openssl(cmd: List[str], timeout: int, **kw):
         # answer — measured 18/10/2026 with an openssl killed by SIGSEGV: `tsa_invalid` / `chain_unresolved`, a finding about
         # the input, and exit 1 on a valid pack under --require-anchor
         raise Ap2WriteError(f"cannot run openssl here: {_crash_text(r.returncode)}")
+    err = r.stderr.encode("utf-8", "replace") if isinstance(r.stderr, str) else r.stderr or b""
+    # 1.11.3: its usage error, the first words on stderr (a token's own text can only come later), in every check
+    if re.match(rb"(?:[a-z0-9]+: )?(?:(?:Option )?[Uu]nknown option|Unrecognized flag)\b", err):
+        raise Ap2WriteError("this openssl does not know an option of `%s` (OpenSSL 3.0 or later is needed): %s"
+                            % (cmd[1], err.decode("utf-8", "replace").strip()[:120]))
     return r
+
+
+def _anchors_above(exe: str, cert: str, ca_file: str, untrusted: List[str], at: List[str], d: str) -> Optional[str]:
+    """1.11.3 (SPEC §3.2, §6 step 7): the file of the certificates of `ca_file` that signed `cert` (a PEM path), or another
+    of them, through the `untrusted` ones; None when there is one certificate, or when these are all or none. openssl
+    builds a chain on one certificate of the issuer's name, and which one is not the order given on every system: with two
+    CAs of one name and no authorityKeyIdentifier a valid chain was refused in one order. The verdict is not given here:
+    the caller runs its whole check again on this subset, so nothing the relying party did not supply is trusted."""
+    try:
+        with open(ca_file, "rb") as fh:
+            pems = re.findall(rb"(?m)^-----BEGIN (?:X509 |TRUSTED )?CERTIFICATE-----[ \t\r]*\n.*?-----END [A-Z0-9 ]+-----", fh.read(), re.S)
+    except OSError:
+        return None   # openssl read it already, and said so
+    if len(pems) < 2 or any(c.startswith(b"-----BEGIN TRUSTED") for c in pems):
+        return None   # openssl's trust settings (x509 -addreject) are read with the whole file: a subset would drop a refusal
+    if _run_openssl([exe, "verify", "-auth_level", "1", "-partial_chain", "-CAfile", ca_file, "-no-CApath", "-no-CAstore"]
+                    + at + untrusted + [cert], 30).returncode not in (0, 2):
+        return None   # exit 1: openssl cannot load the file (a damaged block in it); 0 and 2 are its answers
+    one, below, found, todo = os.path.join(d, "one_anchor.pem"), os.path.join(d, "below.pem"), [], [None]
+    while todo:
+        child = todo.pop()
+        if child is not None:
+            _tmp_write(below, child + b"\n")
+        for c in pems:
+            if c in found:
+                continue
+            _tmp_write(one, c + b"\n")
+            if _run_openssl([exe, "verify", "-auth_level", "1", "-partial_chain", "-CAfile", one, "-no-CApath", "-no-CAstore"]
+                            + at + untrusted + [cert if child is None else below], 30).returncode == 0:
+                found.append(c)
+                todo.append(c)
+    if len(found) in (0, len(pems)):
+        return None
+    path = os.path.join(d, "anchors.pem")
+    _tmp_write(path, b"\n".join(found) + b"\n")
+    return path
 
 
 def _crashed(rc: int) -> bool:
@@ -1423,22 +1464,27 @@ def _verify_x5c_chain(x5c: List[str], trust_anchor: str, at_time: Optional[str] 
         # openssl adds its default store (the system CAs, SSL_CERT_FILE, SSL_CERT_DIR): measured on 2026-11-18 on 1.8.0,
         # a leaf of a CA in that store was verified / ca_certified under an unrelated --trust-anchor. As the TSA
         # key-identifier step (key_id_token_problem).
-        cmd = [exe, "verify", "-CAfile", trust_anchor, "-no-CApath", "-no-CAstore"]
+        # -auth_level 1 (1.11.3): no certificate of the chain signed with MD5 or SHA-1
+        opts: List[str] = []
         if at_time:
             import calendar
             import time as _t
             try:
-                cmd += ["-attime", str(calendar.timegm(_t.strptime(at_time.split(".")[0].rstrip("Z"), "%Y%m%d%H%M%S")))]
+                opts += ["-attime", str(calendar.timegm(_t.strptime(at_time.split(".")[0].rstrip("Z"), "%Y%m%d%H%M%S")))]
             except ValueError:
                 pass
         if len(chain) > 1:
             unt = os.path.join(d, "untrusted.pem")
             _tmp_write(unt, b"".join(pem(c) for c in chain[1:]))
-            cmd += ["-untrusted", unt]
-        r = _run_openssl(cmd + [leaf_path], timeout, text=True)
-        if r.returncode != 0 and "nknown option" in (r.stderr or "") + (r.stdout or ""):   # before OpenSSL 3.0
-            raise Ap2WriteError("this openssl does not know an option of `verify` (OpenSSL 3.0 or later is needed): "
-                                + ((r.stderr or r.stdout or "").strip()[-120:]))
+            opts += ["-untrusted", unt]
+
+        def run(anchors: str):
+            return _run_openssl([exe, "verify", "-auth_level", "1", "-CAfile", anchors, "-no-CApath", "-no-CAstore"]
+                                + opts + [leaf_path], timeout, text=True)
+        r = run(trust_anchor)
+        if r.returncode != 0:
+            some = _anchors_above(exe, leaf_path, trust_anchor, [], opts, d)
+            r = run(some) if some else r
         ok = r.returncode == 0 and ": OK" in (r.stdout or "")
         if not ok and diag is not None and "certificate signature failure" in ((r.stdout or "") + (r.stderr or "")):
             diag["broken"] = "certificate signature failure"   # 1.6.0 (SPEC §6.9): a signature inside the chain does not verify
@@ -1864,7 +1910,6 @@ def check_chain_hop(parsed: Dict, resolved: Dict, prev_compact: str) -> Dict:
 def _rfc3161_stamp(digest_hex: str, tsa_url: str, timeout: int = 20) -> Dict:
     """OPTIONAL RFC 3161 timestamp via openssl (graceful when absent). Its absence
     never invalidates the evidence — signatures and digests stand on their own."""
-    import subprocess
     if _url_problem(tsa_url):   # a direct call: build and stamp refuse it before (1.11.2)
         return {"anchored": False, "note": "TSA URL not allowed (http/https, a host, no user information; SPEC §2)"}
     exe = _which_absolute("openssl")   # 1.11.0: never the current folder (Windows)
@@ -2216,8 +2261,7 @@ def _ski_issuer_serial(cert_der):
     return tbs[k][1], _ski_tlv(0x30, tbs[k + 2][1])
 
 
-class KeyIdCheckNotRun(Exception):
-    """the key-id step could not be run here (an openssl whose `verify` does not know an option it needs)"""
+KeyIdCheckNotRun = Ap2WriteError   # until 1.11.2 its own class, raised by key_id_token_problem: the name still catches it
 
 
 def _ski_policies_shape(el):
@@ -2276,7 +2320,7 @@ def _which_absolute(name: str) -> Optional[str]:
 def key_id_token_problem(der, digest_hex, ca_file, at, tmp, exe=None):
     """the checks of `openssl ts -verify -digest D -CAfile CA -attime T`, made one by one for a token whose signer is
     named by subjectKeyIdentifier: None when they hold, else why not. `tmp` is an empty private directory. Raises
-    KeyIdCheckNotRun or (1.10.0) Ap2WriteError when openssl could not run a step here, or a temporary file it needs could
+    Ap2WriteError when openssl could not run a step here, or a temporary file it needs could
     not be written: never a "why not". `exe` (1.11.0): the openssl to run, by default the one _which_absolute finds; a
     bare name is looked up the same way (a bare "openssl" given to the system would be looked up in the current folder
     first on Windows)."""
@@ -2404,15 +2448,35 @@ def key_id_token_problem(der, digest_hex, ca_file, at, tmp, exe=None):
         certs = [c for c in certs if c in allowed]
     up = os.path.join(tmp, "ski_untrusted.pem")
     _tmp_write(up, b"".join(_ski_pem(c) for c in certs))   # 1.10.0 (SPEC §6.10), as ski_token.der above
-    cmd = [exe, "verify", "-purpose", "timestampsign", "-attime", str(int(at)), "-CAfile", ca_file, "-no-CApath",
-           "-no-CAstore"] + (["-untrusted", up] if certs else []) + [sp]
-    r = _run_openssl(cmd, 30)
-    if r.returncode != 0 and b"nknown option" in (r.stderr or b"") + (r.stdout or b""):   # before OpenSSL 3.0
-        raise KeyIdCheckNotRun("this openssl does not know an option of `verify` (OpenSSL 3.0 or later is needed): "
-                               + (r.stderr or r.stdout or b"").decode(errors="replace").strip()[-120:])
+    opts = ["-attime", str(int(at))] + (["-untrusted", up] if certs else [])
+
+    def run(anchors):   # -auth_level 1 (1.11.3): no certificate of the chain signed with MD5 or SHA-1
+        return _run_openssl([exe, "verify", "-auth_level", "1", "-purpose", "timestampsign", "-CAfile", anchors, "-no-CApath",
+                             "-no-CAstore"] + opts + [sp], 30)
+    r = run(ca_file)
+    if r.returncode != 0:
+        some = _anchors_above(exe, sp, ca_file, [], opts, tmp)
+        r = run(some) if some else r
     if r.returncode != 0:
         return "openssl verify: " + ((r.stderr or r.stdout or b"").decode(errors="replace").strip().splitlines() or ["refused"])[-1][:160]
     return None
+
+
+def _tsa_anchors(exe: str, tsr: bytes, ca_file: str, at: List[str], d: str) -> Optional[str]:
+    """_anchors_above for the signer certificate of a token, the certificates the token carries as untrusted ones"""
+    tok, signer, up = (os.path.join(d, n) for n in ("anchors_token.der", "anchors_signer.pem", "anchors_token.pem"))
+    try:
+        token = _ski_token(tsr)
+        certs = _ski_parts(token)[2]
+    except (ValueError, IndexError):
+        return None   # not read here: the refusal of `openssl ts -verify` stands
+    _tmp_write(tok, token)
+    _tmp_write(up, b"".join(_ski_pem(c) for c in certs))
+    r = _run_openssl([exe, "cms", "-verify", "-noverify", "-binary", "-inform", "DER", "-in", tok, "-signer", signer, "-out",
+                      os.devnull], 30)
+    if r.returncode != 0 or not certs or not os.path.exists(signer):
+        return None
+    return _anchors_above(exe, signer, ca_file, ["-untrusted", up], at, d)
 
 
 def _verify_rfc3161(tsr_b64: str, expected_digest_hex: str, timeout: int = 15, tsa_cert: Optional[str] = None) -> Dict:
@@ -2465,21 +2529,25 @@ def _verify_rfc3161(tsr_b64: str, expected_digest_hex: str, timeout: int = 15, t
             import calendar, time as _t
             at = calendar.timegm(_t.strptime(info["gen_time"].split(".")[0].rstrip("Z"), "%Y%m%d%H%M%S")) \
                 if info.get("gen_time") else int(_t.time())
-            try:
-                why = key_id_token_problem(tsr, expected_digest_hex, tsa_cert, at, d, exe)
-            except KeyIdCheckNotRun as e:   # SPEC §3.2, §6.10: not run here = not measured (None), never a failed TSA
-                out["tsa_verified"] = None; out["tsa_note"] = f"check not run here: {e}"[:200]; out["_not_run"] = str(e)
-                return out
+            why = key_id_token_problem(tsr, expected_digest_hex, tsa_cert, at, d, exe)
             out["tsa_verified"] = why is None
             if why:
                 out["tsa_note"] = why[-160:]
             return out
-        cmd = [exe, "ts", "-verify", "-digest", expected_digest_hex, "-sha256", "-in", path, "-CAfile", tsa_cert]
+        at: List[str] = []
         if info.get("gen_time"):   # r4: validate the chain at the token's own genTime (`-attime`), so a TSA certificate that expired
             # AFTER issuing does not turn `tsa_verified` False years later; revocation is not checked (declared)
             import calendar, time as _t
-            cmd += ["-attime", str(calendar.timegm(_t.strptime(info["gen_time"].split(".")[0].rstrip("Z"), "%Y%m%d%H%M%S")))]
-        r = _run_openssl(cmd, timeout, text=True)
+            at = ["-attime", str(calendar.timegm(_t.strptime(info["gen_time"].split(".")[0].rstrip("Z"), "%Y%m%d%H%M%S")))]
+
+        def run(anchors: str):   # -auth_level 1 (1.11.3): no certificate of the chain signed with MD5 or SHA-1
+            # -propquery "": OpenSSL 1.1.1 accepts SHA-1 at level 1 and does not know this option
+            return _run_openssl([exe, "ts", "-verify", "-auth_level", "1", "-propquery", "", "-digest", expected_digest_hex, "-sha256",
+                                 "-in", path, "-CAfile", anchors] + at, timeout, text=True)
+        r = run(tsa_cert)
+        if r.returncode != 0:
+            some = _tsa_anchors(exe, tsr, tsa_cert, at, d)
+            r = run(some) if some else r
         out["tsa_verified"] = r.returncode == 0 and "Verification: OK" in (r.stdout or "")
         if not out["tsa_verified"]:   # `verified` keeps its §3.2 meaning (binding); the TSA outcome is its own field, in both verifiers
             out["tsa_note"] = (r.stderr or r.stdout).strip()[-160:]

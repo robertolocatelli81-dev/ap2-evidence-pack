@@ -11,7 +11,6 @@ openssl (test_ap2_tsa_key_id.Lab), in both SignerInfo forms (issuer and serial n
 certificates kept or removed (as certReq FALSE), under the own CA, the own CA and the TSA certificate, or another CA,
 intact or with its signature altered."""
 import base64
-import hashlib
 import json
 import os
 import shutil

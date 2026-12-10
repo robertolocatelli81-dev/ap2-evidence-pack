@@ -1193,7 +1193,7 @@ class TestMutantGaps(PackCase):
         from _ap2_platform import full_sink, NO_FULL   # 1.11.0: /dev/full, or a file on a full volume (macOS, Windows)
         if full_sink() is None:
             self.skipTest(NO_FULL)
-        with open(os.devnull, "w", encoding="utf-8") as dn, open(full_sink(), "w", encoding="utf-8") as full:   # the receipt cannot be written: 74
+        with open(full_sink(), "w", encoding="utf-8") as full:   # the receipt cannot be written: 74
             r = subprocess.run([sys.executable, "-B", os.path.join(_HERE, "ap2_evidence.py"), "restriction", p], stdout=full, stderr=subprocess.PIPE, text=True, timeout=120, encoding="utf-8")
         self.assertEqual(r.returncode, 74, r.stderr)
         self.assertIn("receipt not written", r.stderr)
