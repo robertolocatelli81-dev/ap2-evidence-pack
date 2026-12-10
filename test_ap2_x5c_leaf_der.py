@@ -43,8 +43,7 @@ import ap2_evidence as A  # noqa: E402
 from cryptography import x509  # noqa: E402
 from cryptography.hazmat.primitives import hashes, serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import ec  # noqa: E402
-from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature  # noqa: E402
-from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID, ObjectIdentifier  # noqa: E402
+from cryptography.x509.oid import NameOID, ObjectIdentifier  # noqa: E402
 
 NODE = shutil.which("node")
 JS = os.path.join(ROOT, "verifiers", "js", "ap2-verify.mjs")

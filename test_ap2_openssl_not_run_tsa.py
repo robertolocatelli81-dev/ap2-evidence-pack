@@ -88,7 +88,7 @@ class KeyIdStepNotRun(unittest.TestCase):
         self.assertIn("_not_run", r)
 
     def test_killed_in_verify_purpose_is_not_run(self):
-        r = self._with_fake("kill_verify", ("verify -purpose", "crash"))
+        r = self._with_fake("kill_verify", ("verify -auth_level", "crash"))
         self.assertIsNone(r["tsa_verified"], r)
         self.assertIn("ended by exception 0xC0000005" if os.name == "nt" else "terminated by signal", r["tsa_note"])
 
@@ -98,9 +98,21 @@ class KeyIdStepNotRun(unittest.TestCase):
         self.assertIn("no answer within 30 s", r["tsa_note"])
 
     def test_no_answer_is_not_run(self):
-        r = self._with_fake("slow", ("verify -purpose", "slow"))
+        r = self._with_fake("slow", ("verify -auth_level", "slow"))
         self.assertIsNone(r["tsa_verified"], r)
         self.assertIn("no answer within", r["tsa_note"])
+
+    def test_an_option_openssl_does_not_know_is_not_run(self):
+        """1.11.3: `ts -verify` too (LibreSSL, the openssl of macOS); up to 1.11.2 tsa_verified false"""
+        token = base64.b64encode(self.K.reply(self.lab.token())).decode()
+        # LibreSSL (apps.c), OpenSSL 3 and 4, OpenSSL 1.1.1 (apps/opt.c: "%s: Option unknown option -%s")
+        for err, want in (("unknown option '-auth_level'", None), ("ts: Unknown option: -auth_level", None),
+                          ("ts: Option unknown option -auth_level", None),
+                          ("Status info: unknown option", False)):      # the words inside another text: an answer
+            p = mock.Mock(returncode=1, stdout="", stderr=err + "\n")
+            with mock.patch("subprocess.run", return_value=p), mock.patch.object(A, "_tsa_anchors", return_value=None):
+                r = A._verify_rfc3161(token, self.K.DIGEST.hex(), tsa_cert=self.lab.j("ca.crt"))
+            self.assertIs(r["tsa_verified"], want, r)
 
     def test_temporary_file_not_written_is_not_run(self):   # SPEC §6.10: "a temporary file openssl needs that cannot be written"
         import builtins

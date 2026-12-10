@@ -28,7 +28,6 @@ sys.path.insert(0, _HERE)
 import ap2_evidence as ap2  # noqa: E402
 import test_ap2_evidence as T  # noqa: E402
 from cryptography.hazmat.primitives import serialization  # noqa: E402
-from cryptography.hazmat.primitives.asymmetric import ec  # noqa: E402
 
 PRIVATE = ("d", "p", "q", "dp", "dq", "qi", "oth", "k", "priv")
 

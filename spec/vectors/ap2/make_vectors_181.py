@@ -18,7 +18,6 @@ v1.8.0. The error text is not in the normative block; the `states` block is the 
   python3 make_vectors_181.py       write the three vectors (fresh keys: rebuild only deliberately)
 """
 import hashlib
-import json
 import os
 import sys
 

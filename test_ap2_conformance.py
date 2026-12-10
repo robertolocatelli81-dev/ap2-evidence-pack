@@ -229,7 +229,7 @@ class TestAp2ConformanceVectors(unittest.TestCase):
         # r7: `build` tracebacked (bare ValueError / URLError) on a leaf wrapped at 76 columns, a non-certificate, a
         # non-string entry, an unreachable JWKS — the verify side had been made fail-closed in r1, build had not
         import base64 as _b64, datetime, textwrap, subprocess
-        sys.path.insert(0, os.path.join(_HERE, "verifiers")); import differential_oracle as O
+        sys.path.insert(0, os.path.join(_HERE, "verifiers"))
         from cryptography import x509
         from cryptography.x509.oid import NameOID
         from cryptography.hazmat.primitives import hashes, serialization
@@ -410,7 +410,6 @@ class TestExpectedFilesAndBackend(unittest.TestCase):
         return d
 
     def test_requires_backend_is_the_measured_dependence(self):
-        import run_ap2_conformance as rc
         import make_vectors_154 as mv
         if not ap2._sigsuite.MLDSA_AVAILABLE:
             self.skipTest("no ML-DSA-65 backend here: the dependence cannot be measured")
