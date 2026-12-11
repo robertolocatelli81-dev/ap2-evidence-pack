@@ -10,7 +10,7 @@
 #   ecdsa-p256   classical (Secure Enclave / StrongBox / TPM)     — 33B key / 64B sig (raw r||s)
 #   ml-dsa-65    POST-QUANTUM, FIPS 204 (NIST)                    — 1952B key / ~3309B sig
 #
-# ML-DSA is provided by the AUDITED `cryptography` library (>=50.0.1), never home-grown.
+# ML-DSA is provided by the AUDITED `cryptography` library (>=48), never home-grown.
 # A HYBRID pack carries a classical + a PQ signature: it is `pq_protected` when a valid (and, with a pinned set, pinned)
 # ML-DSA signature is present in a block that verifies (1.5.4: never on a block that is not ok), so the pack's integrity/authenticity survives the quantum
 # transition (NIST IR 8547: deprecate classical ~2030, disallow ~2035 — inside a window
@@ -90,7 +90,7 @@ def generate(alg: str) -> Tuple[object, str]:
         pk = sk.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
     elif alg == "ml-dsa-65":
         if not MLDSA_AVAILABLE:
-            raise SigError("ml-dsa-65 needs cryptography>=50.0.1 (FIPS 204 ML-DSA)")
+            raise SigError("ml-dsa-65 needs cryptography>=48 (FIPS 204 ML-DSA)")
         sk = mldsa.MLDSA65PrivateKey.generate()
         pk = sk.public_key().public_bytes_raw()
     else:
@@ -338,7 +338,7 @@ def _gen_priv(alg: str):
         return ec.generate_private_key(ec.SECP256R1())
     if alg == "ml-dsa-65":
         if not MLDSA_AVAILABLE:
-            raise SigError("ml-dsa-65 needs cryptography>=50.0.1")
+            raise SigError("ml-dsa-65 needs cryptography>=48")
         return mldsa.MLDSA65PrivateKey.generate()
     raise SigError(f"unknown alg {alg!r}")
 

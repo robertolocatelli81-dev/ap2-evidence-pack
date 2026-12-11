@@ -43,7 +43,7 @@ class TestSigSuite(unittest.TestCase):
             self.assertIs(S.verify(alg, pk2, sig, msg), False, alg + " wrong key")
 
     def test_mldsa_is_real_fips204_sizes(self):
-        self.assertTrue(S.MLDSA_AVAILABLE, "cryptography>=50.0.1 required")
+        self.assertTrue(S.MLDSA_AVAILABLE, "cryptography>=48 required")
         sk, pk = S.generate("ml-dsa-65")
         self.assertEqual(len(base64.b64decode(pk)), 1952)          # FIPS 204 ML-DSA-65 pubkey
         self.assertEqual(len(base64.b64decode(S.sign("ml-dsa-65", sk, b"x"))), 3309)  # sig

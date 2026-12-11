@@ -30,7 +30,8 @@
   validate chains (`null`, declared). The format and the 61 vectors are unchanged.
 - A `cryptography` that has the `mldsa` module and not the algorithm (measured with the Linux wheel of 47.0.0, older than
   the 48 this package requires): the backend was taken as present and the check of an `ml-dsa-65` signature raised an
-  exception. It is now a missing backend, as without the module.
+  exception. It is now a missing backend, as without the module; the messages that asked for `cryptography>=50.0.1` now
+  say 48, as `pyproject.toml` does.
 - CI: also Linux and Windows on ARM64, macOS 15 and macOS on Intel; `ruff` for unused imports and names and syntax errors.
 
 ## 1.11.2 — 2026-11-26 — security: `build` sealed secrets given with a key or a URL

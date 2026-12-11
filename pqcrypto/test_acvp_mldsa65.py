@@ -51,7 +51,7 @@ def _load_vectors():
         return [_parse(line) for line in f if line.strip()]
 
 
-@unittest.skipUnless(sigsuite.MLDSA_AVAILABLE, "cryptography>=50.0.1 (FIPS 204 ML-DSA) required")
+@unittest.skipUnless(sigsuite.MLDSA_AVAILABLE, "cryptography>=48 (FIPS 204 ML-DSA) required")
 class TestAcvpMlDsa65SigVer(unittest.TestCase):
     def test_acvp_sigver_external_pure(self):
         from cryptography.exceptions import InvalidSignature
