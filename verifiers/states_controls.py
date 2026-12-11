@@ -106,8 +106,9 @@ def check_receipt(r: dict, kw: dict, bind_match=None) -> list:
     if st["issuer_identity"]["state"] == "verified" and (r.get("chain_verified") is not True or any(
             ((a.get("x5c_leaf") or {}).get("key_purpose") or {}).get("signing") is not True for a in arts if a.get("x5c_leaf"))):   # 1.10.0
         v.append("C2 issuer_identity verified without a validated chain")
-    if st["holder_binding"]["state"] == "verified" and not any((a.get("kb_jwt") or {}).get("verified") is True for a in arts):
-        v.append("C2 holder_binding verified without a KB-JWT that verified")
+    if st["holder_binding"]["state"] == "verified" and not any((a.get("kb_jwt") or {}).get("verified") is True or (
+            "error" not in a and a.get("provenance_class") == "chain_cnf" and a.get("chain_hop")) for a in arts):   # chain_hop: 1.9.0, SPEC §2.1
+        v.append("C2 holder_binding verified without a KB-JWT or a chain hop that verified")
     if st["sealed_content"]["state"] == "verified" and not (r.get("digest_ok") is True and bind_match is True and arts
                                                              and all("error" not in a and a.get("signature_ok") is True and a.get("claims_match") is True for a in arts)):
         v.append("C2 sealed_content verified without digest and bindings")

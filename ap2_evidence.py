@@ -45,7 +45,7 @@ vendor-free, years later. It does NOT prove the issuer authorised the key (that 
 provenance class's job to DECLARE), does NOT confer eIDAS art. 45j qualified-archive legal
 presumption (a QTSP service does), and validates x5c chains only when the relying party supplies a trust anchor
 (`--trust-anchor`, SPEC §6.7): nothing about a chain is sealed in the file itself.
-ES256 only, by design; other algs are rejected loudly, never half-verified.
+ES256, and since 1.12.0 ML-DSA-65 (SPEC §2.4); other algs are rejected, never half-verified.
 
 Usage:
   python3 ap2_evidence.py build out.json checkout=checkout.sdjwt payment=payment.sdjwt \
@@ -176,7 +176,8 @@ def _integral_literal(text: str) -> Optional[int]:
     ex_digits = ex.lstrip("+-").lstrip("0")
     if len(ex_digits) > 9:                           # an exponent of ten digits or more: far outside the range, either way
         return None
-    shift = int(ex) - len(fp)                        # value = int(digits) * 10**shift
+    shift = int(ex_digits or "0") * (-1 if ex[0] == "-" else 1) - len(fp)   # value = int(digits) * 10**shift; 1.12.0: without
+    # the exponent's leading zeros, which int() refuses past 4300 digits on some Pythons (1e00…01 was "not JSON" there, 10 in JS)
     if shift < 0:
         if len(digits) <= -shift or digits[shift:].strip("0"):
             return None                              # a non-zero digit below the units: not an integer
@@ -209,10 +210,19 @@ def _token_number(text: str):
 
 
 def _bounded_int(text: str) -> int:
-    v = int(text)
-    if abs(v) > _SAFE_INT:
+    # 1.12.0: the length first (-9007199254740991 has 17 characters): int() of a long literal is refused past 4300 digits by
+    # some Pythons, with another reason, and takes quadratic time on those that do not (3.9.13, 3.10.6: 3 million digits, 5 s)
+    if len(text) > 17 or abs(int(text)) > _SAFE_INT:
         raise Ap2EvidenceError("integer outside the portable range +/-(2^53-1)")
-    return v
+    return int(text)
+
+
+def _int_4300(text: str) -> int:
+    """1.12.0: the bound of Python's int() (4300 digits) on every Python, for the JSON whose integers §3.1 does not bound:
+    a --key / --status-key file, a fetched JWKS."""
+    if len(text.lstrip("-")) > 4300:
+        raise ValueError("an integer of more than 4300 digits")
+    return int(text)
 
 
 def _no_constant(name: str):
@@ -280,6 +290,19 @@ def loads_strict(text: str, token: bool = False):
 _OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0) | getattr(os, "O_CLOEXEC", 0)
 
 
+def _read_bounded(f, limit: int) -> bytes:
+    """At most `limit` + 1 bytes of the open file `f`, with a buffer of its size, not of the bound: f.read(limit + 1) reserves
+    64 MiB to read a file of 7 bytes (1.12.0)."""
+    parts, n, want = [], 0, os.fstat(f.fileno()).st_size + 1   # one more than the size: the end, or a file that grew
+    while n <= limit:
+        b = f.read(min(want, limit + 1 - n))
+        if not b:
+            break
+        parts.append(b)
+        n, want = n + len(b), 1 << 20
+    return b"".join(parts)
+
+
 def read_evidence_file(path: str):
     """Read + decode + parse the evidence file under the profile. UTF-8 strict (a raw byte is a refusal, never U+FFFD),
     a size bound before reading, an unreadable path is a refusal — all Ap2EvidenceError, never a traceback.
@@ -301,7 +324,7 @@ def read_evidence_file(path: str):
             if st.st_size > MAX_EVIDENCE_BYTES:
                 raise Ap2EvidenceError(f"evidence file exceeds {MAX_EVIDENCE_BYTES} bytes")
             with os.fdopen(os.dup(fd), "rb") as f:
-                raw = f.read(MAX_EVIDENCE_BYTES + 1)
+                raw = _read_bounded(f, MAX_EVIDENCE_BYTES)
         finally:
             os.close(fd)
         if len(raw) > MAX_EVIDENCE_BYTES:   # a file that grows while it is read is refused, never buffered past the bound
@@ -590,6 +613,7 @@ def resolve_disclosures(payload: Dict, disclosures: List[str], census: Optional[
         by_digest[dig] = (d, arr)
     used = set()
     reserved: List[str] = []   # a plain "..." key met outside an array placeholder (RFC 9901 §4.1 item 7), reported
+    hidden: List = []   # 1.12.0 (SPEC §14.1): the resolved containers (by identity) that hold a digest with no disclosure
     encountered: List[str] = []   # 1.7.0: every digest value met, matched or decoy (RFC 9901 §7.1 step 4 says "encountered")
     seen = set()
 
@@ -635,6 +659,8 @@ def resolve_disclosures(payload: Dict, disclosures: List[str], census: Optional[
                         raise Ap2EvidenceError(f"disclosed claim {arr[1]!r} collides")
                     out[arr[1]] = yield (arr[2], depth + 1)
                     used.add(dig)
+                else:
+                    hidden.append(out)
             return out
         if isinstance(node, list):
             out_l = []
@@ -650,7 +676,8 @@ def resolve_disclosures(payload: Dict, disclosures: List[str], census: Optional[
                             raise Ap2EvidenceError("array disclosure must be [salt,value]")
                         out_l.append((yield (arr[1], depth + 1)))
                         used.add(dig)
-                    # undisclosed array element: omitted (that is selective disclosure)
+                    else:   # undisclosed array element: omitted (that is selective disclosure)
+                        hidden.append(out_l)
                 else:
                     out_l.append((yield (item, depth + 1)))
             return out_l
@@ -677,6 +704,7 @@ def resolve_disclosures(payload: Dict, disclosures: List[str], census: Optional[
     if census is not None:
         census["encountered"] = encountered
         census["matched"] = used
+        census["hidden"] = hidden
         census["reserved_names_in_clear"] = {k: reserved.count(k) for k in sorted(set(reserved))}
     return resolved
 
@@ -1144,6 +1172,59 @@ def _jwk_from_pubkey(pub) -> Dict:
             "y": _b64url(nums.y.to_bytes(32, "big"))}
 
 
+ISSUER_ALGS = ("ES256", "ML-DSA-65")   # 1.12.0 — SPEC §2.4: the issuer signature algorithms this format verifies
+
+
+def _key_fields(jwk) -> Tuple[str, ...]:
+    """The members that name a key (1.12.0): an AKP key (RFC 9964 §3) by kty, alg, pub; an EC key by kty, crv, x, y."""
+    return ("kty", "alg", "pub") if isinstance(jwk, dict) and jwk.get("kty") == "AKP" else ("kty", "crv", "x", "y")
+
+
+def akp_public_key(jwk) -> bytes:
+    """1.12.0 — SPEC §2.4, RFC 9964 §3/§5: an ML-DSA-65 public key as a JWK — kty "AKP", alg "ML-DSA-65" (REQUIRED for
+    AKP keys), pub the base64url of the 1952-byte FIPS 204 public key; "priv … MUST NOT be present in public keys"."""
+    if not isinstance(jwk, dict) or jwk.get("kty") != "AKP":
+        raise Ap2EvidenceError("issuer_key_alg_mismatch: alg ML-DSA-65 needs a JWK with kty AKP (RFC 9964 §3)")
+    if jwk.get("alg") != "ML-DSA-65":
+        raise Ap2EvidenceError("issuer_key_alg_mismatch: the AKP key's alg is not ML-DSA-65 (RFC 9964 §3: alg is REQUIRED)")
+    if "priv" in jwk:
+        raise Ap2EvidenceError("issuer_key_private: the AKP key carries priv, which MUST NOT be in a public key (RFC 9964 §3)")
+    try:
+        pub = _b64url_decode(jwk.get("pub")) if isinstance(jwk.get("pub"), str) else b""
+    except Ap2EvidenceError:
+        pub = b""
+    if len(pub) != 1952:
+        raise Ap2EvidenceError("issuer_key_malformed: pub is not the base64url of a 1952-byte ML-DSA-65 key (RFC 9964 §5)")
+    return pub
+
+
+def verify_issuer(alg: str, signing_input: bytes, signature: bytes, jwk: Dict) -> bool:
+    """1.12.0 — SPEC §2.4: the issuer signature under the alg the signed header names (RFC 7515 §5.2 step 8). ES256 as
+    before; ML-DSA-65 as RFC 9964 §5 (FIPS 204 ML-DSA.Verify, pure, ctx the empty string) through `cryptography`. Raises
+    Ap2EvidenceError when the key does not fit the alg, or when no ML-DSA backend is here (never a pass)."""
+    if alg == "ES256":
+        if isinstance(jwk, dict) and jwk.get("kty") == "AKP":
+            raise Ap2EvidenceError("issuer_key_alg_mismatch: alg ES256 with an AKP key")
+        return verify_es256(signing_input, signature, jwk)
+    if alg != "ML-DSA-65":
+        raise Ap2EvidenceError(f"issuer_alg_not_es256: the signed header names {_jkey(alg)[:30]}, neither ES256 nor ML-DSA-65 (SPEC §2.4)")
+    pub = akp_public_key(jwk)
+    absent = "issuer_mldsa_backend_absent: this verifier cannot check ML-DSA-65 (cryptography >= 48 on OpenSSL >= 3.5 needed): no verdict on this artifact"
+    if not _sigsuite.MLDSA_AVAILABLE:
+        raise Ap2EvidenceError(absent)
+    from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
+    from cryptography.hazmat.primitives.asymmetric import mldsa
+    if len(signature) != 3309:
+        return False
+    try:
+        mldsa.MLDSA65PublicKey.from_public_bytes(pub).verify(signature, signing_input)
+        return True
+    except UnsupportedAlgorithm as e:   # the module is there and the OpenSSL under it has no ML-DSA
+        raise Ap2EvidenceError(absent) from e
+    except (InvalidSignature, ValueError):
+        return False
+
+
 def verify_es256(signing_input: bytes, signature: bytes, jwk: Dict) -> bool:
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives import hashes
@@ -1168,7 +1249,8 @@ PROVENANCE_CLASSES = frozenset({"supplied", "x5c_header", "jwk_header", "jwks_fe
 # defines is now an exhaustive key list (§9.1: unknown = refusal / artifact error / FAIL entry, with the key named); every
 # object a standard defines follows that standard's rule for the unknown (§9.2: ignored AND reported).
 _JOSE_HEADER_REGISTERED = frozenset({"alg", "jku", "jwk", "kid", "x5u", "x5c", "x5t", "x5t#S256", "typ", "cty", "crit"})   # RFC 7515 §4.1, RFC 7519 §5
-_JWK_REGISTERED = frozenset({"kty", "use", "key_ops", "alg", "kid", "x5u", "x5c", "x5t", "x5t#S256", "crv", "x", "y", "d"})   # RFC 7517 §4, RFC 7518 §6.2
+_JWK_REGISTERED = frozenset({"kty", "use", "key_ops", "alg", "kid", "x5u", "x5c", "x5t", "x5t#S256", "crv", "x", "y", "d",
+                             "pub", "priv"})   # pub, priv: RFC 9964 §8.1.6 (priv refused in a public key, SPEC §2.4)   # RFC 7517 §4, RFC 7518 §6.2
 _CNF_REGISTERED = frozenset({"jwk", "jwe", "jku", "kid"})                                                                     # RFC 7800 §3.1
 _KB_CLAIMS_REGISTERED = frozenset({"iss", "sub", "aud", "exp", "nbf", "iat", "jti", "nonce", "sd_hash"})                      # RFC 7519 §4.1, RFC 9901 §4.3
 
@@ -1219,7 +1301,8 @@ _TOP_KEYS = {"evidence_format": (_is_str, "a string", True), "subject": (_is_str
              "artifacts": (_is_list, "a list", True), "bindings": (_is_list, "a list", False), "honest_scope": (_is_str, "a string", True),
              "evidence_digest_sha256": (_is_str, "a string", True), "rfc3161_timestamp": (_is_obj, "an object", False), "producer_signatures": (_is_obj, "an object", False),
              "anchors": (lambda v: isinstance(v, list) and len(v) > 0, "a non-empty list", False),   # 1.5.0 — SPEC §3.3
-             "not_before": (_is_obj, "an object", False)}   # 1.8.0 — SPEC §12
+             "not_before": (_is_obj, "an object", False),   # 1.8.0 — SPEC §12
+             "status_snapshots": (lambda v: isinstance(v, list) and len(v) > 0, "a non-empty list", False)}   # 1.12.0 — SPEC §2.3
 _ANCHOR_MECHANISMS = ("rfc3161",)   # SPEC §3.3: the mechanisms this revision defines; any other is a refusal naming it
 _ANCHOR_RFC3161_KEYS = {"mechanism": (lambda v: v == "rfc3161", '"rfc3161"', True), "tsr_b64": (_is_str, "a string", True),
                         "tsa_url": (_is_str, "a string", False), "note": (_is_str, "a string", False)}
@@ -1231,9 +1314,14 @@ _PRODUCER_KEYS = {"scheme": (lambda v: v in ("hybrid", "classical-only"), '"hybr
 _BINDING_KEYS = {"in": (_is_str, "a string", True), "claim": (_is_str, "a string", True), "commits_to": (_is_str, "a string", True),
                  "encoding": (lambda v: v in ("hex", "b64url"), '"hex" or "b64url"', True),
                  "over": (lambda v: v == "issuer_jwt", '"issuer_jwt"', False)}   # 1.9.0 (SPEC §4)
+# 1.12.0 — SPEC §2.2: the vct values of AP2 at google-agentic-commerce/AP2 e1ea56d (docs/ap2/checkout_mandate.md and
+# payment_mandate.md "Type"; code/sdk/schemas/ap2/*.json `const`); "Implementations MUST match the exact vct string,
+# including the version suffix" (docs/ap2/specification.md, "Mandate Versioning"). Closed: any other declared type is refused.
+AP2_MANDATE_TYPES = ("mandate.checkout.1", "mandate.checkout.open.1", "mandate.payment.1", "mandate.payment.open.1")
 _ARTIFACT_KEYS = {"name": (_is_str, "a string", True), "sd_jwt_compact": (_is_str, "a string", True), "header": (_is_obj, "an object", True),
                   "key": (_is_obj, "an object", True), "resolved_claims": (lambda v: True, "", True), "kb_jwt": (_is_obj, "an object", True),
-                  "verified_at_build": (_is_obj, "an object", True)}
+                  "verified_at_build": (_is_obj, "an object", True),
+                  "mandate_type": (lambda v: isinstance(v, str) and v in AP2_MANDATE_TYPES, "one of " + ", ".join(AP2_MANDATE_TYPES), False)}
 _KEY_KEYS = {"jwk": (_is_obj, "an object", True), "provenance_class": (_is_str, "a string", True), "note": (_is_str, "a string", False),
              "x5c_chain_sha256": (_is_list_of_str, "a list of strings", False), "jwks_url": (_is_str, "a string", False),
              "jwks_sha256": (_is_str, "a string", False), "fetched_utc": (_is_str, "a string", False),
@@ -1279,7 +1367,7 @@ def _check_provenance(pc, parsed: Dict, key: Dict, trust_anchor: Optional[str] =
     jwk = key.get("jwk") or {}
     if pc == "jwk_header":
         hj = header.get("jwk")
-        if not isinstance(hj, dict) or any(hj.get(f) != jwk.get(f) for f in ("kty", "crv", "x", "y")):
+        if not isinstance(hj, dict) or any(hj.get(f) != jwk.get(f) for f in _key_fields(jwk)):
             raise Ap2EvidenceError("provenance_class jwk_header but the signed header carries no matching jwk")
         return True, None
     x5c = header.get("x5c")
@@ -1509,7 +1597,7 @@ def _key_material_not_used(header: Dict, pc) -> List[str]:
 
 
 def _same_key(a, b) -> bool:
-    return isinstance(a, dict) and isinstance(b, dict) and all(a.get(f) == b.get(f) for f in ("kty", "crv", "x", "y"))
+    return isinstance(a, dict) and isinstance(b, dict) and a.get("kty") == b.get("kty") and all(a.get(f) == b.get(f) for f in _key_fields(a))
 
 
 def _reconcile_unused_header_keys(header: Dict, jwk: Dict, pc) -> None:
@@ -1548,6 +1636,18 @@ def _not_used_note(header: Dict, pc) -> str:
 
 _JWK_PRIVATE = ("d", "p", "q", "dp", "dq", "qi", "oth", "k", "priv")   # RFC 7518 §6.2.2, §6.3.2, §6.4; RFC 9964 §3
 _JWK_SEALED = ("kty", "crv", "x", "y", "kid")   # 1.11.2 (SPEC §2): the members of a supplied key that are sealed, as of a JWKS key
+_AKP_SEALED = ("kty", "alg", "pub", "kid")      # 1.12.0 (SPEC §2.4): the same for an ML-DSA-65 key (RFC 9964 §3)
+
+
+def _sealed_jwk(jwk: Dict) -> Dict:
+    """1.11.2 (SPEC §2), 1.12.0: the public members of a key the caller gives, the ones that are sealed (a string kid)."""
+    keep = _AKP_SEALED if jwk.get("kty") == "AKP" else _JWK_SEALED
+    return {m: jwk[m] for m in keep if m in jwk and (m != "kid" or isinstance(jwk[m], str))}
+
+
+def _not_sealed(given: Dict, sealed: Dict) -> List[str]:
+    """The names of the members of `given` that were not sealed, a long one not repeated (1.11.2)."""
+    return sorted(_nameable(m) if len(str(m)) > 32 else str(m) for m in set(given) - set(sealed))
 _URL_SEALED = re.compile(r"[Hh][Tt][Tt][Pp][Ss]?://(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._~-]+)(?::[0-9]{0,5})?(?:[/?#][!-\[\]-~]*)?")   # SPEC §2 (1.11.2)
 
 
@@ -1590,14 +1690,18 @@ def _snapshot_key(parsed: Dict, supplied_jwk: Optional[Dict] = None,
     and the self-declared key won in silence (measured 2026-11-03). The header key sources not used are compared by
     `_reconcile_unused_header_keys` after the signature check, and named in the note."""
     header = parsed["header"]
-    if header.get("alg") != "ES256":
-        raise Ap2EvidenceError(f"alg {header.get('alg')!r} unsupported: ES256 only "
+    if header.get("alg") not in ISSUER_ALGS:   # 1.12.0 (SPEC §2.4): + ML-DSA-65
+        raise Ap2EvidenceError(f"alg {header.get('alg')!r} unsupported: ES256 or ML-DSA-65 only "
                                "(other algs are rejected, never half-verified)")
+    if header["alg"] == "ML-DSA-65":   # SPEC §2.4: a supplied key or the header jwk, an AKP key (RFC 9964 §3)
+        if jwks_url is not None or (supplied_jwk is None and "jwk" not in header):
+            raise Ap2EvidenceError("ML-DSA-65: the key is a supplied JWK or the header jwk (SPEC §2.4); a JWKS or an x5c is not read for it")
+        akp_public_key(supplied_jwk if supplied_jwk is not None else header["jwk"])
     if supplied_jwk is not None:
         if not isinstance(supplied_jwk, dict) or not supplied_jwk:
             raise Ap2EvidenceError("a supplied key must be a non-empty JSON object, a JWK (SPEC §2 (b))")
         _no_private_member(supplied_jwk, "the supplied key")   # 1.11.2: up to 1.11.1 the pack carried its `d`
-        return {"jwk": {m: supplied_jwk[m] for m in _JWK_SEALED if m in supplied_jwk and (m != "kid" or isinstance(supplied_jwk[m], str))},
+        return {"jwk": _sealed_jwk(supplied_jwk),
                 "provenance_class": "supplied",
                 "note": "key material supplied by the caller (caller vouches); "
                         "the caller's choice is the policy, whatever the header carries" + _not_used_note(header, "supplied")}
@@ -1624,7 +1728,7 @@ def _snapshot_key(parsed: Dict, supplied_jwk: Optional[Dict] = None,
             text = raw.decode()
             if _nesting_depth(text) > MAX_JSON_DEPTH:   # 1.11.0 (SPEC §3.1): counted before the parser, the same on every Python
                 raise Ap2EvidenceError(f"JWKS body is not JSON: json_too_deep: nesting exceeds {MAX_JSON_DEPTH}")
-            jwks = json.loads(text)
+            jwks = json.loads(text, parse_int=_int_4300)
         except Ap2EvidenceError:
             raise
         except Exception as e:  # noqa: BLE001
@@ -1676,7 +1780,7 @@ def _snapshot_key(parsed: Dict, supplied_jwk: Optional[Dict] = None,
     if "jwk" in header:
         if not isinstance(header["jwk"], dict):
             raise Ap2EvidenceError("the header jwk is not a JSON object (RFC 7515 §4.1.3)")
-        return {"jwk": {k: header["jwk"][k] for k in ("kty", "crv", "x", "y")
+        return {"jwk": {k: header["jwk"][k] for k in _key_fields(header["jwk"])
                         if k in header["jwk"]},
                 "provenance_class": "jwk_header",
                 "note": "key embedded in the protected header (self-asserted)" + _not_used_note(header, "jwk_header")}
@@ -1792,6 +1896,34 @@ def find_bindings(artifacts: List[Dict]) -> List[Dict]:
     for a in artifacts:
         scan(a["resolved_claims"], "", a["name"])
     return found
+
+
+REFERENCE_DEFINITIONS = ("issuer_jwt", "sd_hash")   # SPEC §4.1 (1.12.0): the two readings of an AP2 receipt's `reference`
+
+
+def receipt_references(artifacts: List[Dict]) -> List[Dict]:
+    """1.12.0 — SPEC §4.1: for every artifact whose resolved claims carry a top-level string `reference` (an AP2 Checkout or
+    Payment Receipt), the other artifacts that value names under EACH of the two definitions AP2 has today, never one chosen
+    in silence: `issuer_jwt` = BASE64URL(SHA-256(the issuer-signed JWT)) — the SDK's `get_closed_mandate_jwt` at e1ea56d
+    and AP2 PR #406; `sd_hash` = BASE64URL(SHA-256(`issuer-JWT~disclosure*~`)), "calculated in the same manner as the
+    sd_hash would be" (docs/ap2/specification.md, Dispute, at e1ea56d). `artifacts`: [{name, compact, resolved_claims}]
+    of artifacts that verified, in pack order."""
+    by_issuer_jwt: Dict[str, List[str]] = {}
+    by_sd_hash: Dict[str, List[str]] = {}
+    for a in artifacts:
+        c = a["compact"]
+        by_issuer_jwt.setdefault(_sha256_b64url(c.split("~", 1)[0].encode("ascii")), []).append(a["name"])
+        by_sd_hash.setdefault(_sha256_b64url(c[:c.rindex("~") + 1].encode("ascii")), []).append(a["name"])
+    out = []
+    for a in artifacts:
+        rc = a["resolved_claims"]
+        if not isinstance(rc, dict) or not isinstance(rc.get("reference"), str):
+            continue
+        v = rc["reference"]
+        out.append({"in": a["name"], "reference": v,
+                    "issuer_jwt": [n for n in by_issuer_jwt.get(v, ()) if n != a["name"]],
+                    "sd_hash": [n for n in by_sd_hash.get(v, ()) if n != a["name"]]})
+    return out
 
 
 def bindings_recorded_match(found: List[Dict], recorded) -> Optional[List[Dict]]:
@@ -2560,7 +2692,7 @@ def _verify_rfc3161(tsr_b64: str, expected_digest_hex: str, timeout: int = 15, t
     return out
 
 def _verify_one(parsed: Dict, key: Dict) -> Dict:
-    sig_ok = verify_es256(parsed["signing_input"], parsed["signature"], key["jwk"])
+    sig_ok = verify_issuer(parsed["header"].get("alg"), parsed["signing_input"], parsed["signature"], key["jwk"])
     c: Dict = {}
     resolved = resolve_disclosures(parsed["payload"], parsed["disclosures"], census=c)
     return {"signature_ok": sig_ok, "resolved_claims": resolved, "reserved_names_in_clear": c["reserved_names_in_clear"],
@@ -2682,8 +2814,12 @@ def build_evidence(artifacts: List[Dict], out_path: str,
                    tsa_url: Optional[str] = None,
                    subject: str = "agentic-payment mandate evidence",
                    extra_tsa_urls: Optional[List[str]] = None,
-                   accept_integral_floats: bool = False, not_before: Optional[Dict] = None) -> Dict:
-    """See `_build_evidence`. 1.7.2 (SPEC §3.1): without `accept_integral_floats` a token whose JSON writes a number with a
+                   accept_integral_floats: bool = False, not_before: Optional[Dict] = None,
+                   mandate_types: Optional[Dict[str, str]] = None, status_tokens: Optional[Dict[str, str]] = None,
+                   status_keys: Optional[Dict[str, Dict]] = None, status_fetch: Optional[List[str]] = None) -> Dict:
+    """See `_build_evidence`. 1.12.0 (SPEC §2.3): `status_tokens` {name: Status List Token}, `status_fetch` [names whose
+    token is fetched from their status_list uri now], `status_keys` {name: JWK of the Status Issuer}: snapshots sealed. 1.12.0 (SPEC §2.2): `mandate_types` maps an artifact name (a hop N.i of a chain included) to
+    the AP2 mandate type its Mandate Content's vct must equal; it is sealed in that entry as `mandate_type`. 1.7.2 (SPEC §3.1): without `accept_integral_floats` a token whose JSON writes a number with a
     fraction or an exponent (`10.0`, as the AP2 SDK writes every budget) is refused; with it an integral one is read as its
     integer, the pack records the integer (`resolved_claims`), and the result says so and lists the literals. A pack built
     that way verifies only under `accept_integral_floats` (declared in SPEC §3.1)."""
@@ -2692,7 +2828,8 @@ def build_evidence(artifacts: List[Dict], out_path: str,
     tok = _INTEGRAL_READ.set([] if accept_integral_floats else None)
     try:
         r = _build_evidence(artifacts, out_path, keys=keys, jwks_urls=jwks_urls, tsa_url=tsa_url, subject=subject,
-                            extra_tsa_urls=extra_tsa_urls, not_before=not_before)
+                            extra_tsa_urls=extra_tsa_urls, not_before=not_before, mandate_types=mandate_types,
+                            status_tokens=status_tokens, status_keys=status_keys, status_fetch=status_fetch)
         read = _INTEGRAL_READ.get()
     finally:
         _INTEGRAL_READ.reset(tok)
@@ -2707,7 +2844,9 @@ def _build_evidence(artifacts: List[Dict], out_path: str,
                     jwks_urls: Optional[Dict[str, str]] = None,
                     tsa_url: Optional[str] = None,
                     subject: str = "agentic-payment mandate evidence",
-                    extra_tsa_urls: Optional[List[str]] = None, not_before: Optional[Dict] = None) -> Dict:
+                    extra_tsa_urls: Optional[List[str]] = None, not_before: Optional[Dict] = None,
+                    mandate_types: Optional[Dict[str, str]] = None, status_tokens: Optional[Dict[str, str]] = None,
+                    status_keys: Optional[Dict[str, Dict]] = None, status_fetch: Optional[List[str]] = None) -> Dict:
     """artifacts: [{name, sd_jwt}]. not_before (1.8.0, SPEC §12): the block, sealed with the artifacts; refused
     (no file) when §12.2 refuses it or when its NB1/NB2 check does not verify at build. Verifies every artifact NOW, snapshots the key material
     used, records bindings, and writes ONE self-contained evidence file. Any artifact that
@@ -2757,6 +2896,33 @@ def _build_evidence(artifacts: List[Dict], out_path: str,
     if len(set(hop_names)) != len(hop_names):
         raise Ap2EvidenceError("duplicate artifact names once the AP2 chains are split into hops (N.0, N.1, ...; SPEC §2.1) "
                                "— refused fail-closed")
+    mandate_types = {} if mandate_types is None else mandate_types   # 1.12.0 — SPEC §2.2: closed, before any key is fetched
+    if not isinstance(mandate_types, dict):
+        raise Ap2EvidenceError("mandate_types must be an object from artifact name to AP2 mandate type (SPEC §2.2)")
+    status_tokens = {} if status_tokens is None else status_tokens   # 1.12.0 — SPEC §2.3: names and shapes, before any fetch
+    status_keys = {} if status_keys is None else status_keys
+    status_fetch = [] if status_fetch is None else status_fetch
+    if not isinstance(status_tokens, dict) or not isinstance(status_keys, dict) or not isinstance(status_fetch, list):
+        raise Ap2EvidenceError("status_tokens and status_keys must be objects, status_fetch a list (SPEC §2.3)")
+    for what, given in (("status_tokens", status_tokens), ("status_keys", status_keys), ("status_fetch", status_fetch)):
+        for name in given:
+            if name not in hop_names:
+                raise Ap2EvidenceError(f"{what}: no artifact named {_nameable(name)} in this build (SPEC §2.3)")
+    if len(set(status_fetch)) != len(status_fetch) or set(status_fetch) & set(status_tokens):
+        raise Ap2EvidenceError("status_fetch: an artifact named twice, or both fetched and supplied (SPEC §2.3)")
+    if any(not isinstance(v, str) for v in status_tokens.values()) or any(not isinstance(v, dict) or not v for v in status_keys.values()):
+        raise Ap2EvidenceError("status_tokens values are compact JWTs (strings), status_keys values JWKs (non-empty objects) (SPEC §2.3)")
+    for name, k in status_keys.items():   # 1.11.2 (SPEC §2): its public members are sealed, a private one is refused
+        _no_private_member(k, f"the status key of {_nameable(name)}")
+    stray = sorted(set(status_keys) - set(status_tokens) - set(status_fetch))
+    if stray:
+        raise Ap2EvidenceError(f"status_keys: {_nameable(stray[0])} has no status token supplied or fetched (SPEC §2.3)")
+    for name, mt in mandate_types.items():
+        if name not in hop_names:
+            raise Ap2EvidenceError(f"mandate_types: no artifact named {_nameable(name)} in this build (a hop of a chain is N.0, N.1, ...; SPEC §2.2)")
+        if not isinstance(mt, str) or mt not in AP2_MANDATE_TYPES:
+            raise Ap2EvidenceError(f"mandate_types[{_nameable(name)}]: mandate_type_unknown: {_nameable(mt)} is not one of "
+                                   f"{', '.join(AP2_MANDATE_TYPES)} (SPEC §2.2)")
     done = {}
     for a in expanded:
         parsed = parse_sd_jwt(a["sd_jwt"])
@@ -2799,7 +2965,13 @@ def _build_evidence(artifacts: List[Dict], out_path: str,
         except Ap2EvidenceError as e:
             raise Ap2EvidenceError(f"artifact {a['name']!r}: {e} (build refused: the token itself discloses the key)") from e
         if key["provenance_class"] == "supplied" and set(keys[a["key_for"]]) != set(key["jwk"]):
-            not_sealed[a["name"]] = sorted(_nameable(m) if len(str(m)) > 32 else str(m) for m in set(keys[a["key_for"]]) - set(key["jwk"]))
+            not_sealed[a["name"]] = _not_sealed(keys[a["key_for"]], key["jwk"])
+        if a["name"] in mandate_types:   # 1.12.0 — SPEC §2.2: the vct against the declared type, refused at the source
+            prev_mt = mandate_types.get(a["chain_from"]) if a["chain_from"] is not None else None
+            try:
+                check_mandate_type(mandate_types[a["name"]], v["resolved_claims"], prev_mt)
+            except Ap2EvidenceError as e:
+                raise Ap2EvidenceError(f"artifact {a['name']!r}: {e} (build refused)") from e
         done[a["name"]] = {"compact": parsed["compact"], "resolved_claims": v["resolved_claims"]}
         kb = verify_kb_jwt(parsed, v["resolved_claims"], chain_hop=a["chain_from"] is not None); kb.pop("_ignored", None)   # the receipt's report, not part of the sealed copy
         if kb.get("verified") is None:   # 1.8.1 (SPEC §9.2): sd_hash_ok of the holder-key-unknown branch is the receipt's,
@@ -2812,15 +2984,44 @@ def _build_evidence(artifacts: List[Dict], out_path: str,
                         "resolved_claims": v["resolved_claims"],
                         "kb_jwt": kb,
                         "verified_at_build": {"signature_ok": True,
-                                              "disclosures_ok": True}})
+                                              "disclosures_ok": True},
+                        **({"mandate_type": mandate_types[a["name"]]} if a["name"] in mandate_types else {})})
         for_bindings.append({"name": a["name"], "compact": parsed["compact"],
                              "resolved_claims": v["resolved_claims"]})
+    created = _utcnow()
+    snapshots, not_captured = [], []   # 1.12.0 — SPEC §2.3: each Status List Token checked now, as verify will check it
+    for e in entries:
+        ref = status_reference(e["resolved_claims"])
+        named = e["name"] in status_tokens or e["name"] in status_fetch
+        if not isinstance(ref, tuple):
+            if named:
+                raise Ap2EvidenceError(f"artifact {e['name']!r}: a status token was given but the artifact names no status_list (SPEC §2.3)")
+            continue
+        if not named:
+            not_captured.append(e["name"])
+            continue
+        snap = {"artifact": e["name"], "uri": ref[0], "idx": ref[1], "captured": "supplied" if e["name"] in status_tokens else "fetched",
+                "key": {"jwk": _sealed_jwk(status_keys[e["name"]]), "source": "supplied"} if e["name"] in status_keys
+                else {"jwk": e["key"]["jwk"], "source": "artifact_issuer"}}
+        if snap["captured"] == "fetched":
+            snap["token"] = _fetch_status_token(ref[0])
+            snap["fetched_utc"] = _utcnow()
+        else:
+            snap["token"] = status_tokens[e["name"]].strip()
+        try:
+            check_status_snapshot(snap, ref, _epoch_utc(created))
+        except Ap2EvidenceError as ex:
+            raise Ap2EvidenceError(f"artifact {e['name']!r}: {ex} (build refused)") from ex
+        snapshots.append(dict(sorted(snap.items())))
+    refs = receipt_references(for_bindings)
     evidence = {
         "evidence_format": EVIDENCE_FORMAT, "subject": subject,
-        "created_utc": _utcnow(), "artifacts": entries,
+        "created_utc": created, "artifacts": entries,
         "bindings": find_bindings(for_bindings),
         "honest_scope": HONEST_SCOPE,
     }
+    if snapshots:
+        evidence["status_snapshots"] = snapshots
     if not_before is not None:   # 1.8.0 — SPEC §12: inside the digest; a producer does not write a block §12 refuses
         parse_not_before(not_before)
         chk = check_not_before(not_before, evidence, [{"signature_ok": True, "claims_match": True}] * len(entries), None)
@@ -2871,6 +3072,12 @@ def _build_evidence(artifacts: List[Dict], out_path: str,
             "evidence_digest_sha256": evidence["evidence_digest_sha256"],
             "rfc3161_anchored": evidence["rfc3161_timestamp"].get("anchored", False),
             "anchors_added": len(added), **({"anchors_failed": failed} if failed else {}),
+            **({"mandate_types": dict(sorted(mandate_types.items()))} if mandate_types else {}),   # 1.12.0 (SPEC §2.2)
+            **({"status_captured": [x["artifact"] for x in snapshots]} if snapshots else {}),   # 1.12.0 (SPEC §2.3)
+            **({"status_key_members_not_sealed": {n: _not_sealed(k, _sealed_jwk(k)) for n, k in sorted(status_keys.items()) if _not_sealed(k, _sealed_jwk(k))}}
+               if any(_not_sealed(k, _sealed_jwk(k)) for k in status_keys.values()) else {}),
+            **({"status_not_captured": not_captured} if not_captured else {}),
+            **({"receipt_references": refs} if refs else {}),   # 1.12.0 (SPEC §4.1)
             **({"key_material_not_used": not_used} if not_used else {}),   # 1.7.3 (SPEC §2 (d))
             **({"key_members_not_sealed": not_sealed} if not_sealed else {}),   # 1.11.2 (SPEC §2)
             **({"reserved_names_in_clear": in_clear} if in_clear else {})}   # SPEC §6 step 2: reported, not refused
@@ -3684,6 +3891,17 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
             _check_unknown(e, f"producer_signatures.signatures[{i}]", _sigsuite.ENTRY_KEYS)
         if "not_before" in ev:   # 1.8.0 — SPEC §12.2: closed at every level, IBANs checked, before any check runs
             parse_not_before(ev["not_before"])
+        snaps: Dict[str, Dict] = {}
+        name_set = set(names)
+        for i, sn in enumerate(ev.get("status_snapshots", [])):   # 1.12.0 — SPEC §2.3: closed entries, one per artifact of the pack
+            _check_closed(sn, f"status_snapshots[{i}]", _SNAP_KEYS)
+            _check_closed(sn["key"], f"status_snapshots[{i}].key", _SNAP_KEY_KEYS)
+            if sn["artifact"] not in name_set:
+                raise Ap2EvidenceError(f"status_snapshots[{i}]: no artifact named {_jkey(sn['artifact'])} (SPEC §2.3)")
+            if snaps.setdefault(sn["artifact"], sn) is not sn:
+                raise Ap2EvidenceError(f"status_snapshots[{i}]: a second snapshot of artifact {_jkey(sn['artifact'])} (SPEC §2.3)")
+            if (sn["captured"] == "fetched") != ("fetched_utc" in sn):
+                raise Ap2EvidenceError(f"status_snapshots[{i}]: fetched_utc goes with captured fetched, and only with it (SPEC §2.3)")
     except Ap2UnknownMember as e:
         return refusal(str(e), "unknown_member")
     except Ap2EvidenceError as e:
@@ -3719,7 +3937,7 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
     proven_time = earliest
 
     art_results, all_ok = [], True
-    for_bindings = []
+    for_bindings, verified_arts = [], []   # verified_arts: 1.12.0 (SPEC §4.1), the artifacts whose signature and claims verified
     chain_seen = {}   # 1.9.0 (SPEC §2.1): the artifacts verified so far, by name, for chain_from
     for a in ev["artifacts"]:
         _read = _INTEGRAL_READ.get()   # 1.7.2 (SPEC §3.1): the literals this artifact had read as integers, when asked
@@ -3754,12 +3972,13 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
                 raise Ap2EvidenceError("JWT header and payload must be objects")
             if _canon(a["header"]) != _canon(parsed["header"]):   # 1.4.0 — SPEC §2: the informative copy must say what the signed header says
                 raise Ap2EvidenceError("artifact header copy differs from the decoded protected header (SPEC §2)")
-            if parsed["header"].get("alg") != "ES256":   # 1.10.0 (SPEC §6 step 2, RFC 7515 §5.2 step 8): the signature is checked
+            if parsed["header"].get("alg") not in ISSUER_ALGS:   # 1.10.0 (SPEC §6 step 2, RFC 7515 §5.2 step 8): the signature is checked
                 # under the alg the signed header names, and this format knows ES256 only. Up to 1.9.0 verify checked ES256
                 # whatever the header said: measured 2026-11-20, a header saying "none", "HS256", "ES384" or "RS256" over an
                 # ES256 signature was valid: true in both verifiers (build refused it, in _snapshot_key)
-                raise Ap2EvidenceError("issuer_alg_not_es256: the signed header does not name alg ES256 "
-                                       "(RFC 7515 §5.2 step 8, SPEC §6 step 2)")   # whole within the 120 characters of the receipt
+                raise Ap2EvidenceError("issuer_alg_not_es256: the header names no alg verified here (RFC 7515 §5.2 step 8, SPEC §6 step 2)")   # 1.12.0: ES256 or ML-DSA-65 (SPEC §2.4)
+            if parsed["header"]["alg"] == "ML-DSA-65" and pc not in ("supplied", "jwk_header"):   # 1.12.0 — SPEC §2.4
+                raise Ap2EvidenceError("issuer_mldsa_key_source: an ML-DSA-65 key is supplied or jwk_header (SPEC §2.4)")   # whole within the 120 characters of the receipt
             if bool(parsed["kb_jwt"]) != a["kb_jwt"]["present"]:
                 raise Ap2EvidenceError("artifact kb_jwt.present contradicts the compact serialization (SPEC §9.1)")
             # SPEC §9.2 — the standards' rule for the unknown: ignored, and REPORTED (crit: RFC 7515 §4.1.11, a rejection)
@@ -3769,10 +3988,26 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
             self_asserted, leaf_ident = _check_provenance(pc, parsed, key, trust_anchor, at_time=proven_time)   # r5: reconciled, not believed; r7/r8: it decides self_asserted_only; r9: at a proven time, and it names the leaf
             _reconcile_unused_header_keys(parsed["header"], key["jwk"], pc)   # 1.7.3 (SPEC §2 (d), §6 step 2)
             ignored["key_material"] = _key_material_not_used(parsed["header"], pc)   # SPEC §9.2: named, never dropped in silence
-            sig_ok = verify_es256(parsed["signing_input"], parsed["signature"], key["jwk"])
+            sig_ok = verify_issuer(parsed["header"]["alg"], parsed["signing_input"], parsed["signature"], key["jwk"])
             _census: Dict = {}
             resolved = resolve_disclosures(parsed["payload"], parsed["disclosures"], census=_census)
             claims_ok = _canon(resolved) == _canon(a.get("resolved_claims"))
+            mt_checked = None
+            if "mandate_type" in a and sig_ok and claims_ok:   # 1.12.0 — SPEC §2.2: the sealed type against the signed vct
+                check_mandate_type(a["mandate_type"], resolved, prev_hop.get("mandate_type") if prev_hop is not None else None)
+                mt_checked = a["mandate_type"]
+            status_rep = None   # 1.12.0 — SPEC §2.3: the status at the snapshot's time, or "not_captured"; no network here
+            if sig_ok and claims_ok:
+                snap = snaps.get(a["name"])
+                ref = status_reference(resolved)
+                if not isinstance(ref, tuple):
+                    if snap is not None:
+                        raise Ap2EvidenceError("status_snapshot_without_status_list: the artifact names no status_list (SPEC §2.3)")
+                    status_rep = None if ref is None else {"state": "mechanism_not_supported" if ref == "other" else "claim_malformed"}
+                elif snap is None:
+                    status_rep = {"state": "not_captured", "uri": ref[0], "idx": ref[1]}
+                else:
+                    status_rep = check_status_snapshot(snap, ref, _epoch_utc(ev["created_utc"]))
             chain_hop = None
             if prev_hop is not None and sig_ok and claims_ok:   # 1.9.0 (SPEC §2.1): the AP2 hop rules, each an artifact error
                 chain_hop = dict(check_chain_hop(parsed, resolved, prev_hop["compact"]), **{"from": key["chain_from"]})
@@ -3788,14 +4023,18 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
                                 "ignored": {k: v for k, v in sorted(ignored.items()) if v},   # SPEC §9.2: only the non-empty slots
                                 **({"x5c_leaf": leaf_ident} if leaf_ident else {}),
                                 **({"chain_hop": chain_hop} if chain_hop else {}),
+                                **({"mandate_type": mt_checked} if mt_checked else {}),
+                                **({"status": status_rep} if status_rep else {}),
                                 **({"reserved_names_in_clear": _census["reserved_names_in_clear"]}
                                    if _census["reserved_names_in_clear"] else {})})
             all_ok = (all_ok and sig_ok and claims_ok
                       and kb.get("verified") is not False)
             for_bindings.append({"name": a.get("name"), "compact": parsed["compact"],
                                  "resolved_claims": resolved})
+            if sig_ok and claims_ok:
+                verified_arts.append({"name": a["name"], "compact": parsed["compact"], "resolved_claims": resolved})
             if sig_ok and claims_ok and isinstance(a.get("name"), str):
-                chain_seen[a["name"]] = {"compact": parsed["compact"], "resolved": resolved}
+                chain_seen[a["name"]] = {"compact": parsed["compact"], "resolved": resolved, "mandate_type": a.get("mandate_type")}
         except Ap2WriteError:   # this process could not run a check (no writable temporary file): not the artifact's error
             raise
         except Exception as e:  # noqa: BLE001 — any malformation of an artifact is that artifact's error, never a traceback
@@ -3932,11 +4171,163 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
             "mldsa_backend": bool(_sigsuite.MLDSA_AVAILABLE)}
     if nb_rep is not None:   # 1.8.0 — SPEC §12.3: only when the pack carries the block
         receipt["not_before"] = nb_rep
+    refs = receipt_references(verified_arts)   # 1.12.0 — SPEC §4.1: only when an artifact that verified carries `reference`
+    if refs:
+        receipt["receipt_references"] = refs
     if tsa_cert_sha256 is not None:   # 1.10.0 — SPEC §6.9: which certificate file the TSA checks ran under (tsa_invalid: another TSA, or a token altered?)
         receipt["tsa_cert_sha256"] = tsa_cert_sha256
     if not_run:   # 1.6.0 — SPEC §6.10: a check asked for could not be run here — the COMPLETE receipt travels with the error
         raise Ap2WriteError(not_run[0], receipt=receipt)
     return receipt
+
+
+# ────────────────────────────────────────────────────────── Token Status List snapshot (SPEC §2.3, 1.12.0)
+# draft-ietf-oauth-status-list-21 (2026-11-19, in the RFC Editor queue on 2026-11-25): a Referenced Token names its entry
+# in a Status List Token (`status.status_list` {idx, uri}); the pack records the Status List Token as captured at build,
+# and the verifier reads it OFFLINE — the state at the token's `iat`, never "now", never fetched at verify.
+STATUS_LIST_DRAFT = "draft-ietf-oauth-status-list-21"
+STATUS_NAMES = {0: "valid", 1: "invalid", 2: "suspended"}   # draft-21 §7.1: 0x00 VALID, 0x01 INVALID (revoked), 0x02 SUSPENDED
+MAX_STATUS_LIST_BYTES = 16 << 20   # the decompressed list, bounded (a small `lst` can inflate without bound)
+MAX_STATUS_TOKEN_BYTES = 1 << 20   # a fetched Status List Token, as the 1 MiB of a JWKS
+_SNAP_KEYS = {"artifact": (lambda v: _is_str(v) and v != "", "a non-empty string", True), "uri": (_is_str, "a string", True),
+              "idx": (lambda v: _is_int(v) and v >= 0, "a non-negative integer", True), "token": (_is_str, "a string", True),
+              "key": (_is_obj, "an object", True), "captured": (lambda v: v in ("fetched", "supplied"), '"fetched" or "supplied"', True),
+              "fetched_utc": (_is_str, "a string", False)}
+_SNAP_KEY_KEYS = {"jwk": (_is_obj, "an object", True),
+                  "source": (lambda v: v in ("supplied", "artifact_issuer"), '"supplied" or "artifact_issuer"', True)}
+
+
+def status_reference(resolved):
+    """draft-21 §6.2, the referenced token's claim (top level of the resolved claims): None without `status`; "other" when
+    `status` holds no `status_list` (another mechanism: §6.1, reported, not refused); "malformed" when `status` is not an
+    object or `status_list` breaks §6.2's MUSTs (§8.3 step 1: no statement can be made — reported); (uri, idx) otherwise."""
+    if not isinstance(resolved, dict) or "status" not in resolved:
+        return None
+    st = resolved["status"]
+    if not isinstance(st, dict):
+        return "malformed"
+    if "status_list" not in st:
+        return "other"
+    sl = st["status_list"]
+    if not (isinstance(sl, dict) and _is_int(sl.get("idx")) and sl["idx"] >= 0 and isinstance(sl.get("uri"), str) and sl["uri"]):
+        return "malformed"
+    return sl["uri"], sl["idx"]
+
+
+MAX_EPOCH = 253402300799   # 9999-12-31T23:59:59Z, the last second of the four-digit years
+
+
+def _utc_of(t: int) -> datetime:
+    """A Unix time from 0 to MAX_EPOCH as a UTC datetime. Not fromtimestamp: on Windows it refuses a time after the year 3000."""
+    return datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=t)
+
+
+def _epoch_utc(s: str) -> int:
+    """SPEC §2.3: the capture time, `created_utc` as a Unix time; a string that is no calendar time is the snapshot's error."""
+    try:
+        return int(datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp())
+    except ValueError as e:
+        raise Ap2EvidenceError("status_capture_time_invalid: created_utc is not a calendar time (SPEC §2.3)") from e
+
+
+def status_list_value(lst: str, bits: int, idx: int) -> int:
+    """draft-21 §4.1/§8.3 steps 5-6: the status value at `idx` of the base64url ZLIB-compressed list `lst` of `bits`-bit
+    entries. Raises Ap2EvidenceError status_list_malformed / status_list_too_large / status_index_out_of_bounds."""
+    try:
+        raw = _b64url_decode(lst)
+    except Ap2EvidenceError as e:
+        raise Ap2EvidenceError(f"status_list_malformed: lst {e}") from e
+    import zlib
+    d = zlib.decompressobj()
+    try:
+        data = d.decompress(raw, MAX_STATUS_LIST_BYTES + 1)
+    except zlib.error as e:
+        raise Ap2EvidenceError(f"status_list_malformed: not a ZLIB stream ({e}) (draft-21 §4.1 step 4)") from e
+    if len(data) > MAX_STATUS_LIST_BYTES:
+        raise Ap2EvidenceError(f"status_list_too_large: more than {MAX_STATUS_LIST_BYTES} bytes once decompressed (SPEC §2.3)")
+    if not d.eof or d.unused_data:
+        raise Ap2EvidenceError("status_list_malformed: the ZLIB stream is truncated or followed by other bytes (draft-21 §4.1 step 4)")
+    pos = idx * bits
+    if pos // 8 >= len(data):
+        raise Ap2EvidenceError("status_index_out_of_bounds: idx is beyond the list (draft-21 §8.3 step 6: the token MUST be rejected)")
+    value = (data[pos // 8] >> (pos % 8)) & ((1 << bits) - 1)
+    return value
+
+
+def check_status_snapshot(snap: Dict, ref: Tuple[str, int], captured_at: int) -> Dict:
+    """SPEC §2.3: the Status List Token of a snapshot, offline. `ref` = the artifact's (uri, idx); `captured_at` = the Unix
+    time of capture (the pack's `created_utc`). Returns the receipt's `status` member; raises Ap2EvidenceError naming the
+    reason first (each draft-21 §8.3 step that fails: "no statement about the status … can be made")."""
+    uri, idx = ref
+    if snap["uri"] != uri or snap["idx"] != idx:
+        raise Ap2EvidenceError("status_reference_mismatch: the snapshot's uri/idx are not the artifact's status_list (SPEC §2.3)")
+    tok = snap["token"]
+    parts = tok.split(".") if tok.isascii() else []
+    if len(parts) != 3:
+        raise Ap2EvidenceError("status_token_malformed: not a compact JWS of three parts (draft-21 §5.1)")
+    try:
+        header = _loads_segment(_b64url_decode(parts[0]), "status list token header")
+        payload = _loads_segment(_b64url_decode(parts[1]), "status list token payload")
+        sig = _b64url_decode(parts[2])
+    except Ap2EvidenceError as e:
+        raise Ap2EvidenceError(f"status_token_malformed: {e}") from e
+    if not isinstance(header, dict) or not isinstance(payload, dict):
+        raise Ap2EvidenceError("status_token_malformed: header and payload must be objects (RFC 7519 §7.2)")
+    if "crit" in header:   # RFC 7515 §4.1.11: no extension is understood here
+        raise Ap2EvidenceError("status_token_crit: a crit header parameter is not understood (RFC 7515 §4.1.11)")
+    hj = check_jose_header(header, "statuslist+jwt", ["ES256"])
+    if not hj["ok"]:
+        raise Ap2EvidenceError(f"status_token_header: {hj['why']} (typ statuslist+jwt, alg ES256; draft-21 §5.1)")
+    _no_private_member(snap["key"]["jwk"], "the snapshot's key")
+    try:
+        sig_ok = verify_es256(f"{parts[0]}.{parts[1]}".encode("ascii"), sig, snap["key"]["jwk"])
+    except Ap2EvidenceError as e:
+        raise Ap2EvidenceError(f"status_key_malformed: not a P-256 key: {e} (SPEC §2.3)") from e
+    if not sig_ok:
+        raise Ap2EvidenceError("status_token_signature_invalid: the Status List Token does not verify under the snapshot's key (draft-21 §5.1 rule 2)")
+    if payload.get("sub") != uri:
+        raise Ap2EvidenceError("status_token_sub_mismatch: sub is not the referenced token's uri (draft-21 §8.3 step 4.a)")
+    if not _is_int(payload.get("iat")):
+        raise Ap2EvidenceError("status_token_claims: iat is REQUIRED, an integer (draft-21 §5.1)")
+    for k in ("exp", "ttl"):
+        if k in payload and not (_is_int(payload[k]) and (k != "ttl" or payload[k] > 0)):
+            raise Ap2EvidenceError(f"status_token_claims: {k} must be {'a positive' if k == 'ttl' else 'an'} integer (draft-21 §5.1)")
+    if "exp" in payload and payload["exp"] <= captured_at:
+        raise Ap2EvidenceError("status_token_expired_at_capture: exp is not after the pack's created_utc (draft-21 §8.3 step 4.c)")
+    sl = payload.get("status_list")
+    if not (isinstance(sl, dict) and sl.get("bits") in (1, 2, 4, 8) and type(sl.get("bits")) is int and isinstance(sl.get("lst"), str)):
+        raise Ap2EvidenceError("status_token_claims: status_list needs bits (1, 2, 4 or 8) and lst (string) (draft-21 §4.2)")
+    value = status_list_value(sl["lst"], sl["bits"], idx)
+    state = STATUS_NAMES.get(value, "application_specific" if value == 3 or 0x0C <= value <= 0x0F else "reserved")
+    out = {"state": state, "value": value, "at": _utc_of(payload["iat"]).strftime("%Y-%m-%dT%H:%M:%SZ")
+           if 0 <= payload["iat"] <= MAX_EPOCH else None, "iat": payload["iat"], "exp": payload.get("exp"), "uri": uri, "idx": idx,
+           "captured": snap["captured"], "key_source": snap["key"]["source"], "draft": STATUS_LIST_DRAFT}
+    if "fetched_utc" in snap:
+        out["fetched_utc"] = snap["fetched_utc"]
+    return out
+
+
+def _fetch_status_token(uri: str, timeout: int = 20) -> str:
+    """SPEC §2.3: the Status List Token at `uri` over https (draft-21 §8.1: Accept application/statuslist+jwt), at build only."""
+    if not uri.startswith("https://"):
+        raise Ap2EvidenceError("status fetch: the uri is not https:// (TLS is the whole witness of a fetch)")
+    if _url_problem(uri, https_only=True):   # 1.11.2 (SPEC §2): the uri is the token's, its user information is not sent
+        raise Ap2EvidenceError("status fetch: the status_list uri " + _url_problem(uri, https_only=True)[8:])
+    req = urllib.request.Request(uri, headers={"Accept": "application/statuslist+jwt"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:  # nosec B310 - https enforced above
+            raw = r.read(MAX_STATUS_TOKEN_BYTES + 1)
+            final_url = r.geturl()
+    except Exception as e:  # noqa: BLE001
+        raise Ap2EvidenceError(f"status fetch failed: {type(e).__name__}") from e
+    if not isinstance(final_url, str) or not final_url.startswith("https://"):
+        raise Ap2EvidenceError("status fetch was redirected to a URL that is not https://: refused")
+    if len(raw) > MAX_STATUS_TOKEN_BYTES:
+        raise Ap2EvidenceError("status fetch: the response exceeds 1 MiB (refused)")
+    try:
+        return raw.decode("ascii").strip()
+    except UnicodeDecodeError as e:
+        raise Ap2EvidenceError("status fetch: the response is not a compact JWT (not ASCII)") from e
 
 
 # ────────────────────────────────────────────────────────── restriction record (SPEC §11, 1.7.0)
@@ -4016,6 +4407,25 @@ def _mandate_form(resolved: Dict) -> Tuple[Optional[str], Optional[Dict]]:
     if isinstance(dp, list) and len(dp) == 1 and isinstance(dp[0], dict):
         return "delegate_payload", dp[0]
     return None, None
+
+
+def check_mandate_type(declared: str, resolved, prev_declared: Optional[str] = None) -> None:
+    """1.12.0 — SPEC §2.2: the vct of the Mandate Content (§11.1 forms, the SDK's from_sd_jwt) against the mandate type the
+    builder declared, as the AP2 SDK validates it against the payload type its caller chooses (the `Literal` vct of the
+    generated models at e1ea56d). Raises Ap2EvidenceError naming the reason first: vct_form_unsupported, vct_missing,
+    vct_mismatch, mandate_type_chain. `prev_declared`: the declared type of the hop named by chain_from, if any."""
+    if not isinstance(declared, str) or declared not in AP2_MANDATE_TYPES:   # reachable by a direct call: the entry's §9.1 check runs first
+        raise Ap2EvidenceError(f"mandate_type_unknown: {_jkey(declared)[:40]} is not an AP2 mandate type (SPEC §2.2)")
+    form, content = _mandate_form(resolved) if isinstance(resolved, dict) else (None, None)
+    if form is None:
+        raise Ap2EvidenceError("vct_form_unsupported: delegate_payload is not a list of exactly one object (SPEC §2.2)")
+    if "vct" not in content:
+        raise Ap2EvidenceError(f"vct_missing: the Mandate Content has no vct, declared {declared} (SPEC §2.2)")
+    if content["vct"] != declared:
+        raise Ap2EvidenceError(f"vct_mismatch: declared {declared}, the Mandate Content has {_jkey(content['vct'])[:40]} (SPEC §2.2)")
+    if prev_declared is not None:   # the SDK's typed chains: an open mandate, then a closed or open one of the SAME family
+        if not prev_declared.endswith(".open.1") or prev_declared.split(".")[1] != declared.split(".")[1]:
+            raise Ap2EvidenceError(f"mandate_type_chain: {declared} cannot follow {prev_declared} (SPEC §2.2)")
 
 
 def _is_ref(c) -> bool:
@@ -4212,7 +4622,7 @@ def evaluate_restriction(original: Dict, restriction: Dict) -> Dict:
         return {"state": state, "reasons": reasons, "reported": reported}
 
     ko, kr = original["jwk"], restriction["jwk"]   # step 4: the same issuer key
-    if not (isinstance(ko, dict) and isinstance(kr, dict)) or any(ko.get(k) != kr.get(k) for k in ("kty", "crv", "x", "y")):
+    if not (isinstance(ko, dict) and isinstance(kr, dict)) or ko.get("kty") != kr.get("kty") or any(ko.get(k) != kr.get(k) for k in _key_fields(ko)):
         no("contradicted", "issuer_key_differs", "restriction")
     for side, art in (("original", original), ("restriction", restriction)):   # step 5: nothing hidden
         try:
@@ -4386,36 +4796,7 @@ def _verify_restrictions(path: str, tsa_cert: Optional[str] = None) -> Dict:
     parsed file), so a file swapped between two reads cannot give one verdict about two contents. Raises Ap2WriteError when
     the copy cannot be written (no receipt), or — like verify_evidence — when a check asked for could not be run here: its
     `receipt` is then the complete restriction receipt."""
-    import shutil
-    not_run, ev = None, None
-    try:
-        ev = read_evidence_file(path)
-    except Ap2EvidenceError as e:   # the refusal verify_evidence gives for the same file (SPEC §3.1), without a second read
-        receipt = _refusal_receipt(str(e), "malformed")
-    else:
-        try:
-            tmp = _private_tmpdir("ap2-restriction-")   # 1.11.0: bounded, as _create_exclusive
-        except OSError as e:
-            raise Ap2WriteError(f"cannot write the private copy of the pack: {type(e).__name__}: "
-                                f"{os.strerror(e.errno) if isinstance(e.errno, int) else e}") from e
-        try:
-            copy = os.path.join(tmp, "pack.json")
-            try:
-                with open(copy, "w", encoding="utf-8", newline="\n") as fh:
-                    # ensure_ascii=False + compact separators: never longer than the file read (an escaped emoji would be),
-                    # so a pack under the size bound stays under it; the parse is strict, so the copy means what the file meant
-                    fh.write(json.dumps(ev, ensure_ascii=False, separators=(",", ":")))
-            except OSError as e:
-                raise Ap2WriteError(f"cannot write the private copy of the pack: {type(e).__name__}: "
-                                    f"{os.strerror(e.errno) if isinstance(e.errno, int) else e}") from e
-            try:
-                receipt = verify_evidence(copy, tsa_cert=tsa_cert, accept_integral_floats=_INTEGRAL_READ.get() is not None)
-            except Ap2WriteError as e:
-                if e.receipt is None:
-                    raise
-                receipt, not_run = e.receipt, e
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
+    ev, receipt, not_run = _verified_snapshot(path, tsa_cert)
     out = {"restriction_profile": RESTRICTION_PROFILE, "constraint_type": RESTRICTS_CONSTRAINT,
            "admission": receipt.get("admission"), "refusal_class": receipt.get("refusal_class"), "valid": receipt.get("valid"),
            "time_anchor": (receipt.get("states") or {}).get("time_anchor"), "existed_by": _existed_by(receipt),
@@ -4476,6 +4857,521 @@ def _verify_restrictions(path: str, tsa_cert: Optional[str] = None) -> Dict:
     if not_run is not None:
         raise Ap2WriteError(str(not_run), receipt=out)
     return out
+
+
+# ────────────────────────────────────────────────────────── payment evaluation (SPEC §14, 1.12.0)
+# The closed mandates of a pack judged against the open mandates they were delegated from, under the constraint rules of
+# AP2 at e1ea56d (docs/ap2/payment_mandate.md and checkout_mandate.md, "Evaluation"), every payment of the pack counted for
+# the budget and the recurrence of its open mandate. Read only: the pack is verified first (§6), nothing is fetched. Closed
+# by construction: a constraint or a name outside the lists of SPEC §14 is never `verified`.
+
+PAYMENT_PROFILE = "io.github.robertolocatelli81.payment-evaluation/1"
+_CHECKOUT_TYPES = ("checkout.allowed_merchants", "checkout.line_items")
+_PAYMENT_TYPES = tuple(t for t in _CONSTRAINT_SCHEMAS if t.startswith("payment."))
+_PRESET = ("payee", "payment_amount", "payment_instrument", "pisp", "execution_date")   # SPEC §14.3: compared when O has them
+_CLOSED_PAY_KEYS = ("vct", "transaction_id", "payee", "pisp", "payment_amount", "payment_instrument", "execution_date",
+                    "risk_data", "iat", "exp", "cnf")   # payment_mandate.json at e1ea56d (+ iat, exp, cnf of §11.4)
+_PERIOD_MONTHS = {"MONTHLY": 1, "QUARTERLY": 3, "ANNUALLY": 12}
+_PERIOD_DAYS = {"DAILY": 1, "WEEKLY": 7, "BIWEEKLY": 14}
+
+
+def merchant_matches(candidate, target) -> bool:
+    """SPEC §14.3: the AP2 SDK's merchant_matches at e1ea56d (constraints.py) — `id` when both carry a non-empty one,
+    else a non-empty `name` AND a non-empty `website`, both equal. Non-objects never match."""
+    if not isinstance(candidate, dict) or not isinstance(target, dict):
+        return False
+    ci, ti = candidate.get("id"), target.get("id")
+    if isinstance(ci, str) and ci and isinstance(ti, str) and ti:
+        return ci == ti
+    cn, cw = candidate.get("name"), candidate.get("website")
+    return (isinstance(cn, str) and bool(cn) and cn == target.get("name")
+            and isinstance(cw, str) and bool(cw) and cw == target.get("website"))
+
+
+def _is_epoch(t) -> bool:
+    """SPEC §14.4: a time this profile orders and measures periods on — an integer from 0 to MAX_EPOCH (the years 1970-9999)."""
+    return _is_int(t) and 0 <= t <= MAX_EPOCH
+
+
+def _add_period(t: int, freq: str) -> Optional[int]:
+    """SPEC §14.4: the earliest time (Unix seconds, UTC) the next payment may carry after one at `t` (_is_epoch); None for
+    ON_DEMAND. Months are calendar months, the day clamped to the last of a shorter month (31 January + 1 month = 28/29
+    February). A time after the year 9999 is MAX_EPOCH + 1: no later payment can carry it."""
+    import calendar
+    if freq == "ON_DEMAND":
+        return None
+    if freq in _PERIOD_DAYS:
+        return t + 86400 * _PERIOD_DAYS[freq]
+    d = _utc_of(t)
+    m = d.month - 1 + _PERIOD_MONTHS[freq]
+    y, m = d.year + m // 12, m % 12 + 1
+    if y > 9999:
+        return MAX_EPOCH + 1
+    nd = d.replace(year=y, month=m, day=min(d.day, calendar.monthrange(y, m)[1]))
+    return calendar.timegm(nd.timetuple())
+
+
+MAX_LINE_ITEM_NODES = 256   # SPEC §14.5: `items` entries plus distinct checkout item ids of one line-items graph
+
+
+def max_flow_line_items(requirements: List[Dict], line_items: List[Dict]) -> Tuple[int, int, int]:
+    """SPEC §14.5 (checkout_mandate.md "Line Items", at e1ea56d): (max flow, total required quantity, total checkout
+    quantity) of the graph AP2 describes — source → each `items` entry (its quantity) → each checkout item id it accepts
+    (unbounded) → sink (the total quantity of that id). Edmonds-Karp on integers."""
+    cart: Dict[str, int] = {}
+    for li in line_items:
+        cart[li["item"]["id"]] = cart.get(li["item"]["id"], 0) + li["quantity"]
+    ids = sorted(cart)
+    n = 2 + len(requirements) + len(ids)
+    src, snk = 0, n - 1
+    cap = [[0] * n for _ in range(n)]
+    big = sum(r["quantity"] for r in requirements) + sum(cart.values()) + 1
+    for i, r in enumerate(requirements):
+        cap[src][1 + i] = r["quantity"]
+        acc = {a.get("id") for a in r["acceptable_items"] if isinstance(a.get("id"), str)}
+        for j, sid in enumerate(ids):
+            if sid in acc:
+                cap[1 + i][1 + len(requirements) + j] = big
+    for j, sid in enumerate(ids):
+        cap[1 + len(requirements) + j][snk] = cart[sid]
+    flow = 0
+    while True:
+        prev = [-1] * n
+        prev[src] = src
+        q = [src]
+        for u in q:
+            for v in range(n):
+                if prev[v] < 0 and cap[u][v] > 0:
+                    prev[v] = u
+                    q.append(v)
+        if prev[snk] < 0:
+            break
+        b, v = big, snk
+        while v != src:
+            b = min(b, cap[prev[v]][v]); v = prev[v]
+        v = snk
+        while v != src:
+            cap[prev[v]][v] -= b; cap[v][prev[v]] += b; v = prev[v]
+        flow += b
+    return flow, sum(r["quantity"] for r in requirements), sum(cart.values())
+
+
+def _is_amount(v) -> bool:
+    return isinstance(v, dict) and isinstance(v.get("currency"), str) and _is_int(v.get("amount"))
+
+
+MANDATE_CLOCK_SKEW = 300   # SPEC §14.3: the AP2 SDK's default clock_skew_seconds at e1ea56d (sdjwt/chain.py)
+
+
+def _hides(content, hidden: set, sd_arrays: bool) -> bool:
+    """SPEC §14.1: a digest with no disclosure anywhere in this Mandate Content; `sd_arrays`: but for the elements of an
+    `allowed` or `acceptable_items` array, which AP2 evaluates as revealed."""
+    stack = [(content, None)]
+    while stack:
+        node, key = stack.pop()
+        if id(node) in hidden and not (sd_arrays and isinstance(node, list) and key in ("allowed", "acceptable_items")):
+            return True
+        if isinstance(node, dict):
+            stack += [(v, k) for k, v in node.items() if isinstance(v, (dict, list))]
+        elif isinstance(node, list):
+            stack += [(v, None) for v in node if isinstance(v, (dict, list))]
+    return False
+
+
+def _eval_pair(o: Dict, c: Dict, res: List[Dict]) -> None:
+    """SPEC §14.1 and §14.3, before any constraint, on the two artifacts: what either hides, and the closed hop's `iat`
+    against the `exp` and the `iat` of the open mandate (its payload and its Mandate Content, as the SDK's chain.py)."""
+    def r(check, at, state, reason=None):
+        res.append({"check": check, "at": at, "state": state, "reason": reason})
+    for side, x in (("open", o), ("closed", c)):
+        if x["hides"]:
+            r("disclosure", side, "not_evaluated", "undisclosed_digests")
+    for where, p in [("payload", o["resolved"])] + ([] if o["form"] == "payload" else [("content", o["content"])]):
+        for k in ("exp", "iat"):
+            if k not in p:
+                continue
+            at, v = f"{where}.{k}", p[k]
+            if not _is_int(v):
+                r("mandate_time", at, "not_evaluated", "open_time_malformed")
+            elif not _is_int(c["iat"]):
+                r("mandate_time", at, "not_evaluated", "closed_iat_unknown")
+            elif k == "exp" and c["iat"] > v + MANDATE_CLOCK_SKEW:
+                r("mandate_time", at, "contradicted", "open_mandate_expired")
+            elif k == "iat" and v > c["iat"] + MANDATE_CLOCK_SKEW:
+                r("mandate_time", at, "contradicted", "before_open_mandate")
+            else:
+                r("mandate_time", at, "verified")
+
+
+def _eval_payment(o: Dict, c: Dict, arts: List[Dict], res: List[Dict], hidden: set) -> None:
+    """SPEC §14.3: the constraints of the open payment mandate content `o` and its preset properties against the closed
+    content `c`, one result per check into `res` ({"check", "at", "state", "reason"}). Budget and recurrence are counted
+    across payments in `_aggregate`; here only their shape and the rule that recurrence needs a budget."""
+    def r(check, at, state, reason=None):
+        if reason == "closed_missing" and id(c) in hidden:   # it may be under a digest of C with no disclosure
+            state, reason = "not_evaluated", "undisclosed_digests"
+        res.append({"check": check, "at": at, "state": state, "reason": reason})
+
+    def in_allowed(t, at, x, ok):
+        if not ok and id(x["allowed"]) in hidden:   # an element not revealed may be the one
+            r(t, at, "not_evaluated", "allowed_undisclosed")
+        else:
+            r(t, at, *(("verified",) if ok else ("contradicted", "not_allowed")))
+    if _is_amount(c.get("payment_amount")) and c["payment_amount"]["amount"] < 0:
+        r("payment_amount", "closed", "not_evaluated", "amount_negative")
+    for k in sorted(o):
+        if k in _PRESET:
+            if k not in c:
+                r("preset", k, "contradicted", "closed_missing")
+            elif not (merchant_matches(c[k], o[k]) if k == "payee" else _canon(c[k]) == _canon(o[k])):
+                r("preset", k, "contradicted", "preset_changed")
+            else:
+                r("preset", k, "verified")
+        elif k not in _OPEN_CONTENT_KEYS["mandate.payment.open.1"]:
+            r("open_content", k, "not_evaluated", "unknown_name")
+    for k in sorted(c):
+        if k not in _CLOSED_PAY_KEYS:
+            r("closed_content", k, "not_evaluated", "unknown_name")
+    cons = o.get("constraints")
+    if not isinstance(cons, list):
+        r("constraints", "constraints", "contradicted", "constraints_malformed")
+        return
+    types = [x.get("type") for x in cons if isinstance(x, dict)]
+    if "payment.agent_recurrence" in types and "payment.budget" not in types:
+        r("payment.agent_recurrence", "constraints", "contradicted", "recurrence_without_budget")
+    for i, x in enumerate(cons):
+        at = f"constraints[{i}]"
+        if _is_ref(x):   # SPEC §11: this repository's own type, judged by `restriction`, not here
+            r(RESTRICTS_CONSTRAINT, at, "verified", "restriction_record_reported")
+            continue
+        shape, what = _constraint_shape(x)
+        t = x.get("type") if isinstance(x, dict) else None
+        if shape == "unknown_type":   # AP2: "Any unknown Constraints MUST be treated as failing evaluation"
+            r(t, at, "contradicted", "unknown_constraint"); continue
+        if t in _CHECKOUT_TYPES:
+            r(t, at, "contradicted", "constraint_wrong_family"); continue
+        if shape == "malformed":
+            r(t, f"{at}.{what}", "contradicted", "constraint_malformed"); continue
+        if shape == "unknown_name":
+            r(t, f"{at}.{what}", "not_evaluated", "unknown_name"); continue
+        if t in ("payment.budget", "payment.agent_recurrence"):
+            continue   # counted in _aggregate
+        if t == "payment.amount_range":
+            a = c.get("payment_amount")
+            if not _is_amount(a):
+                r(t, at, "contradicted", "closed_malformed" if "payment_amount" in c else "closed_missing")
+            elif a["currency"] != x["currency"]:
+                r(t, at, "contradicted", "currency_mismatch")
+            elif "min" in x and a["amount"] < x["min"]:
+                r(t, at, "contradicted", "below_min")
+            elif a["amount"] > x["max"]:
+                r(t, at, "contradicted", "above_max")
+            else:
+                r(t, at, "verified")
+        elif t == "payment.allowed_payees":
+            if "payee" not in c:
+                r(t, at, "contradicted", "closed_missing")
+            else:
+                in_allowed(t, at, x, any(merchant_matches(m, c["payee"]) for m in x["allowed"]))
+        elif t == "payment.allowed_payment_instruments":
+            pi = c.get("payment_instrument")
+            if not isinstance(pi, dict):
+                r(t, at, "contradicted", "closed_malformed" if "payment_instrument" in c else "closed_missing")
+            else:
+                in_allowed(t, at, x, isinstance(pi.get("id"), str) and any(m.get("id") == pi["id"] for m in x["allowed"]))
+        elif t == "payment.allowed_pisps":
+            p = c.get("pisp")
+            if not isinstance(p, dict):
+                r(t, at, "contradicted", "closed_malformed" if "pisp" in c else "closed_missing")
+            else:   # pisp.json at e1ea56d requires the three strings
+                in_allowed(t, at, x, any(all(isinstance(p.get(f), str) and m.get(f) == p[f]
+                                             for f in ("domain_name", "legal_name", "brand_name")) for m in x["allowed"]))
+        elif t == "payment.execution_date":
+            if "execution_date" not in c:
+                r(t, at, "not_evaluated", "execution_date_absent")
+                continue
+            ed = c["execution_date"]
+            if not isinstance(ed, str):
+                r(t, at, "contradicted", "closed_malformed"); continue
+            fe, verdict = _date_form(ed), "verified"
+            for b in ("not_before", "not_after"):
+                if b not in x:
+                    continue
+                if fe is None or _date_form(x[b]) != fe:
+                    verdict = "date_form"
+                elif (ed < x[b]) if b == "not_before" else (ed > x[b]):
+                    verdict = "before_window" if b == "not_before" else "after_window"
+                    break
+            r(t, at, *(("verified",) if verdict == "verified" else ("not_evaluated", "date_form") if verdict == "date_form"
+                       else ("contradicted", verdict)))
+        elif t == "payment.reference":
+            hits = [(a["name"], d) for a in arts if a.get("vct") == "mandate.checkout.open.1"
+                    for d, h in (("issuer_jwt", a["issuer_jwt_hash"]), ("sd_hash", a["sd_hash_form"])) if h == x["conditional_transaction_id"]]
+            r(t, at, *(("verified", "checkout_in_pack:" + ",".join(f"{n}/{d}" for n, d in hits)) if hits
+                       else ("not_evaluated", "checkout_not_in_pack")))
+
+
+def _eval_checkout(o: Dict, c: Dict, res: List[Dict], hidden: set) -> None:
+    """SPEC §14.5: the open checkout mandate content `o` against the checkout of the closed one (`checkout_jwt`, its
+    payload read without the merchant's signature, which this format does not verify — reported)."""
+    def r(check, at, state, reason=None):
+        res.append({"check": check, "at": at, "state": state, "reason": reason})
+    cj = c.get("checkout_jwt")
+    co = None
+    if "checkout_jwt" not in c and id(c) in hidden:
+        r("checkout_jwt", "checkout_jwt", "not_evaluated", "undisclosed_digests")
+    elif not isinstance(cj, str) or not cj.isascii() or len(cj.split(".")) != 3:
+        r("checkout_jwt", "checkout_jwt", "contradicted", "checkout_jwt_malformed")
+    else:
+        try:
+            co = _loads_segment(_b64url_decode(cj.split(".")[1]), "checkout_jwt payload")
+        except Ap2EvidenceError:
+            co = None
+        if not isinstance(co, dict):
+            r("checkout_jwt", "checkout_jwt", "contradicted", "checkout_jwt_malformed"); co = None
+        else:
+            r("checkout_jwt", "checkout_jwt", "verified", "merchant_signature_not_verified")
+        if "checkout_hash" not in c and id(c) in hidden:
+            r("checkout_hash", "checkout_hash", "not_evaluated", "undisclosed_digests")
+        elif c.get("checkout_hash") != _sha256_b64url(cj.encode("ascii")):
+            r("checkout_hash", "checkout_hash", "contradicted", "checkout_hash_mismatch")
+    cons = o.get("constraints")
+    if not isinstance(cons, list):
+        r("constraints", "constraints", "contradicted", "constraints_malformed"); return
+    for i, x in enumerate(cons):
+        at = f"constraints[{i}]"
+        if _is_ref(x):
+            r(RESTRICTS_CONSTRAINT, at, "verified", "restriction_record_reported"); continue
+        shape, what = _constraint_shape(x)
+        t = x.get("type") if isinstance(x, dict) else None
+        if shape == "unknown_type":
+            r(t, at, "contradicted", "unknown_constraint"); continue
+        if t in _PAYMENT_TYPES:
+            r(t, at, "contradicted", "constraint_wrong_family"); continue
+        if shape == "malformed":
+            r(t, f"{at}.{what}", "contradicted", "constraint_malformed"); continue
+        if shape == "unknown_name":
+            r(t, f"{at}.{what}", "not_evaluated", "unknown_name"); continue
+        if co is None:
+            r(t, at, "not_evaluated", "checkout_unreadable"); continue
+        if t == "checkout.allowed_merchants":
+            if not x["allowed"]:
+                r(t, at, "contradicted", "allowed_empty")
+            elif "merchant" not in co:
+                r(t, at, "contradicted", "closed_missing")
+            else:
+                r(t, at, *(("verified",) if any(merchant_matches(m, co["merchant"]) for m in x["allowed"]) else ("contradicted", "not_allowed")))
+        else:   # checkout.line_items
+            li = co.get("line_items")
+            if not (isinstance(li, list) and all(isinstance(e, dict) and isinstance(e.get("item"), dict) and isinstance(e["item"].get("id"), str)
+                                                 and _is_int(e.get("quantity")) and e["quantity"] >= 1 for e in li)):
+                r(t, at, "contradicted", "closed_malformed"); continue
+            if len(x["items"]) + len({e["item"]["id"] for e in li}) > MAX_LINE_ITEM_NODES:
+                r(t, at, "not_evaluated", "line_items_too_many"); continue
+            flow, need, have = max_flow_line_items(x["items"], li)
+            r(t, at, *(("verified",) if flow == need == have else ("contradicted", "line_items_unmatched")))
+
+
+def _counted(a) -> bool:
+    """SPEC §14.4: an amount the budget sums; a negative one never lowers the sum of the others."""
+    return _is_amount(a) and a["amount"] >= 0
+
+
+def _aggregate(open_names: List[str], open_hash: str, o: Dict, payments: List[Dict]) -> Dict:
+    """SPEC §14.4: budget and recurrence of one open payment mandate over every closed payment of the pack under it,
+    in the order of the closed hops' `iat` (then pack order). Returns the budget entry and, per closed name, its results."""
+    cons = [x for x in (o.get("constraints") if isinstance(o.get("constraints"), list) else []) if isinstance(x, dict)]
+    per: Dict[str, List[Dict]] = {p["name"]: [] for p in payments}
+    iats = [p["iat"] for p in payments]
+    ordered = all(_is_epoch(t) for t in iats)
+    seq = sorted(payments, key=lambda p: (p["iat"], p["index"])) if ordered else list(payments)
+    entry = {"open": open_names, "open_issuer_jwt_hash": open_hash,
+             "payments": [{"closed": p["name"], "amount": p["amount"], "iat": p["iat"], "issuer_jwt_hash": p["issuer_jwt_hash"],
+                           "same_payment": list(p["same_payment"])} for p in seq],
+             "order": "iat" if ordered else "unknown", "budget": [], "recurrence": []}
+    for i, x in enumerate(cons):
+        at = f"constraints[{i}]"
+        t = x.get("type")
+        if t not in ("payment.budget", "payment.agent_recurrence") or _constraint_shape(x)[0] != "ok":
+            continue
+        if t == "payment.budget":
+            exp = MINOR_UNITS.get(x["currency"])
+            big = exp is not None and abs(x["max"]) * 10 ** exp > _SAFE_INT   # one integer range in every verifier (SPEC §3.1)
+            info = {"currency": x["currency"], "max": x["max"], "max_minor": None if exp is None or big else x["max"] * 10 ** exp,
+                    "spent_minor": None, "at": at}
+            entry["budget"].append(info)
+            if info["max_minor"] is None or sum(p["amount"]["amount"] for p in seq if _counted(p["amount"])) > _SAFE_INT:
+                why = "currency_exponent_unknown" if exp is None else "amount_out_of_range"
+                for p in seq:
+                    per[p["name"]].append({"check": t, "at": at, "state": "not_evaluated", "reason": why})
+                continue
+            total = 0
+            for p in seq:
+                a = p["amount"]
+                why = "undisclosed_digests" if a is None and p["hidden"] else "closed_malformed" if not _is_amount(a) \
+                    else "currency_mismatch" if a["currency"] != x["currency"] else "amount_negative" if not _counted(a) else None
+                if why is not None:
+                    per[p["name"]].append({"check": t, "at": at, "reason": why,
+                                           "state": "not_evaluated" if why in ("undisclosed_digests", "amount_negative") else "contradicted"})
+                    continue
+                total += a["amount"]
+                if not ordered:
+                    continue
+                ok = total <= info["max_minor"]
+                per[p["name"]].append({"check": t, "at": at, "state": "verified" if ok else "contradicted",
+                                       "reason": None if ok else "budget_exceeded"})
+            info["spent_minor"] = total
+            if not ordered:
+                for p in seq:
+                    if not any(e["check"] == t and e["at"] == at for e in per[p["name"]]):
+                        ok = total <= info["max_minor"]
+                        per[p["name"]].append({"check": t, "at": at, "state": "verified" if ok else "not_evaluated",
+                                               "reason": None if ok else "order_unknown"})
+        else:
+            entry["recurrence"].append({"frequency": x["frequency"], "max_occurrences": x.get("max_occurrences"), "count": len(seq), "at": at})
+            mo = x.get("max_occurrences")
+            for k, p in enumerate(seq, 1):
+                if not ordered:   # without an order, a count over the bound or a frequency between payments cannot be placed
+                    unknown = (mo is not None and len(seq) > mo) or (x["frequency"] != "ON_DEMAND" and len(seq) > 1)
+                    res = ("not_evaluated", "order_unknown") if unknown else ("verified", None)
+                elif mo is not None and k > mo:
+                    res = ("contradicted", "occurrences_exceeded")
+                else:
+                    nxt = _add_period(seq[k - 2]["iat"], x["frequency"]) if k > 1 else None
+                    res = ("contradicted", "frequency_too_close") if nxt is not None and p["iat"] < nxt else ("verified", None)
+                per[p["name"]].append({"check": t, "at": at, "state": res[0], "reason": res[1]})
+    return {"entry": entry, "per": per}
+
+
+def _state_of(results: List[Dict]) -> str:
+    s = {x["state"] for x in results}
+    return "contradicted" if "contradicted" in s else "not_evaluated" if "not_evaluated" in s else "verified"
+
+
+def _verified_snapshot(path: str, tsa_cert: Optional[str]):
+    """The pack read ONCE, verified (§6, default policy) from a private copy of what was read: (ev or None, receipt,
+    the Ap2WriteError of a check not run or None). Shared by §11.2 and §14.2."""
+    import shutil
+    try:
+        ev = read_evidence_file(path)
+    except Ap2EvidenceError as e:
+        return None, _refusal_receipt(str(e), "malformed"), None
+    try:
+        tmp = _private_tmpdir("ap2-snapshot-")
+    except OSError as e:
+        raise Ap2WriteError(f"cannot write the private copy of the pack: {type(e).__name__}: "
+                            f"{os.strerror(e.errno) if isinstance(e.errno, int) else e}") from e
+    try:
+        copy = os.path.join(tmp, "pack.json")
+        try:
+            with open(copy, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(json.dumps(ev, ensure_ascii=False, separators=(",", ":")))
+        except OSError as e:
+            raise Ap2WriteError(f"cannot write the private copy of the pack: {type(e).__name__}: "
+                                f"{os.strerror(e.errno) if isinstance(e.errno, int) else e}") from e
+        try:
+            return ev, verify_evidence(copy, tsa_cert=tsa_cert, accept_integral_floats=_INTEGRAL_READ.get() is not None), None
+        except Ap2WriteError as e:
+            if e.receipt is None:
+                raise
+            return ev, e.receipt, e
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def evaluate_payments(path: str, tsa_cert: Optional[str] = None, accept_integral_floats: bool = False) -> Dict:
+    """SPEC §14.2: verify the pack (§6, default policy), then judge every closed AP2 mandate of it against each open
+    mandate of the same family it descends from (the chain of `key.chain_from`), and every closed payment against the
+    budget and the recurrence of its open payment mandate, counted over the payments of the pack."""
+    if tsa_cert is not None and not _holds_pem_certificate(tsa_cert):
+        raise ValueError(f"tsa_cert: no PEM certificate in {tsa_cert!r} (SPEC §6.10)")
+    if type(accept_integral_floats) is not bool:
+        raise ValueError(f"accept_integral_floats must be a boolean (got {accept_integral_floats!r})")
+    tok = _INTEGRAL_READ.set([] if accept_integral_floats else None)
+    try:
+        ev, receipt, not_run = _verified_snapshot(path, tsa_cert)
+        out = {"payment_profile": PAYMENT_PROFILE, "admission": receipt.get("admission"),
+               "refusal_class": receipt.get("refusal_class"), "valid": receipt.get("valid"),
+               "time_anchor": (receipt.get("states") or {}).get("time_anchor"), "existed_by": _existed_by(receipt),
+               "evaluations": [], "budgets": [], "met": False}
+        if receipt.get("valid") is True:
+            _evaluate_payments(ev, out)
+    finally:
+        _INTEGRAL_READ.reset(tok)
+    if accept_integral_floats:
+        out["accept_integral_floats"] = True
+    if not_run is not None:
+        raise Ap2WriteError(str(not_run), receipt=out)
+    return out
+
+
+def _evaluate_payments(ev: Dict, out: Dict) -> None:
+    arts, by_name = [], {}
+    for i, a in enumerate(ev["artifacts"]):   # a valid pack: every artifact parses and verified
+        parsed = parse_sd_jwt(a["sd_jwt_compact"])
+        census: Dict = {}
+        resolved = resolve_disclosures(parsed["payload"], parsed["disclosures"], census=census)
+        hidden = {id(h) for h in census["hidden"]}   # the resolved value below keeps them alive
+        form, content = _mandate_form(resolved)
+        c = parsed["compact"]
+        x = {"name": a["name"], "index": i, "resolved": resolved, "content": content, "form": form,
+             "vct": content.get("vct") if isinstance(content, dict) else None,
+             "from": a["key"].get("chain_from"), "issuer_jwt_hash": issuer_jwt_hash(c),
+             "sd_hash_form": _sha256_b64url(c[:c.rindex("~") + 1].encode("ascii")),
+             "iat": resolved.get("iat"), "hidden": hidden, "keep": census["hidden"],
+             "hides": isinstance(content, dict) and _hides(content, hidden, content.get("vct") in ("mandate.payment.open.1", "mandate.checkout.open.1"))}
+        arts.append(x); by_name[x["name"]] = x
+    under: Dict[str, Dict] = {}
+    evals = []   # (entry, group or None, closed issuer JWT hash)
+    for x in arts:
+        if x["vct"] not in ("mandate.payment.1", "mandate.checkout.1"):
+            continue
+        fam = x["vct"].split(".")[1]
+        opens, seen, up = [], set(), x["from"]
+        while up is not None and up in by_name and up not in seen:
+            seen.add(up)
+            if by_name[up]["vct"] == f"mandate.{fam}.open.1":
+                opens.append(by_name[up])
+            up = by_name[up]["from"]
+        if not opens:
+            evals.append(({"closed": x["name"], "open": None, "kind": fam, "state": None,
+                           "results": [{"check": "open_mandate", "at": "closed", "state": "not_evaluated",
+                                        "reason": "open_mandate_not_in_pack"}]}, None, None))
+            continue
+        for o in opens:
+            res: List[Dict] = []
+            grp = None
+            _eval_pair(o, x, res)
+            if fam == "payment":
+                _eval_payment(o["content"], x["content"], arts, res, o["hidden"] | x["hidden"])
+                # one open mandate = one issuer JWT, whatever chain of the pack carries it (each payment is its own chain)
+                grp = under.setdefault(o["issuer_jwt_hash"], {"opens": {}, "pays": {}})
+                grp["opens"][o["name"]] = o
+                pay = grp["pays"].setdefault(x["issuer_jwt_hash"], {"name": x["name"], "index": x["index"], "iat": x["iat"],
+                                                                     "amount": None, "hidden": True,
+                                                                     "issuer_jwt_hash": x["issuer_jwt_hash"], "same_payment": {}})
+                if pay["name"] != x["name"]:   # the same closed mandate twice in the pack: one payment, counted once
+                    pay["same_payment"][x["name"]] = True
+                if pay["hidden"] and "payment_amount" in x["content"]:   # the amount of the first presentation that reveals it
+                    pay["amount"], pay["hidden"] = x["content"]["payment_amount"], False
+                elif id(x["content"]) not in x["hidden"]:   # nothing hidden there: the closed mandate has no payment_amount
+                    pay["hidden"] = False
+            else:
+                _eval_checkout(o["content"], x["content"], res, o["hidden"] | x["hidden"])
+            evals.append(({"closed": x["name"], "open": o["name"], "kind": fam, "state": None, "results": res}, grp, x["issuer_jwt_hash"]))
+    for oh, grp in under.items():
+        pays = list(grp["pays"].values())
+        # its budget and recurrence are read where the open mandate hides least (SPEC §14.4): the first presentation that hides nothing
+        content = next((o["content"] for o in grp["opens"].values() if not o["hides"]), next(iter(grp["opens"].values()))["content"])
+        ag = _aggregate(list(grp["opens"]), oh, content, pays)
+        out["budgets"].append(ag["entry"])
+        grp["per"] = {h: ag["per"][p["name"]] for h, p in grp["pays"].items()}
+    for e, grp, closed_hash in evals:
+        if grp is not None:
+            e["results"] += grp["per"][closed_hash]
+        e["state"] = _state_of(e["results"])
+        out["evaluations"].append(e)
+    out["met"] = bool(out["evaluations"]) and all(e["state"] == "verified" for e in out["evaluations"])
 
 
 # ────────────────────────────────────────────────────────── CLI
@@ -4775,6 +5671,15 @@ def _main(argv: Optional[List[str]] = None) -> int:
     b.add_argument("--tsa", action="append", default=[], help="RFC 3161 TSA URL (optional third-party time anchor); may repeat: the first goes to rfc3161_timestamp, the others to anchors (SPEC §3.3)")
     b.add_argument("--subject", default="agentic-payment mandate evidence")
     b.add_argument("--accept-integral-floats", action="store_true", help="1.7.2 (SPEC §3.1): read a number of a token written with a fraction or an exponent whose value is an integer within +/-(2^53-1) (10.0, as the AP2 SDK writes a budget) as that integer, and say so in the result; without it such a token is refused")
+    b.add_argument("--status-token", action="append", default=[], metavar="name=token.jwt",
+                   help="1.12.0 (SPEC §2.3): the Status List Token (draft-ietf-oauth-status-list-21) of an artifact whose status_list names it, as the caller captured it; sealed, read offline by verify")
+    b.add_argument("--status-fetch", action="append", default=[], metavar="name",
+                   help="1.12.0 (SPEC §2.3): fetch that artifact's Status List Token from its status_list uri now (https only) and seal it with the time")
+    b.add_argument("--status-key", action="append", default=[], metavar="name=jwk.json",
+                   help="1.12.0 (SPEC §2.3): the Status Issuer's JWK for that artifact's token; without it, the artifact's own issuer key")
+    b.add_argument("--mandate-type", action="append", default=[], metavar="name=VCT",
+                   help="1.12.0 (SPEC §2.2): the AP2 mandate type of an artifact (a hop of a chain is N.0, N.1, ...), one of "
+                        + ", ".join(AP2_MANDATE_TYPES) + "; its vct must equal it, and it is sealed in the pack")
     st = sub.add_parser("stamp", allow_abbrev=False, add_help=False)   # 1.5.0 — SPEC §3.3: add an anchor to an existing pack
     st.add_argument("evidence")
     st.add_argument("--tsa", required=True, action="append", help="RFC 3161 TSA URL: append its token to `anchors` (exactly one per run)")
@@ -4797,6 +5702,10 @@ def _main(argv: Optional[List[str]] = None) -> int:
     rs.add_argument("evidence")
     rs.add_argument("--tsa-cert", help="PEM certificate (or chain) of the TSA, as for verify: without it `existed_by` is null")
     rs.add_argument("--accept-integral-floats", action="store_true", help="1.7.2 (SPEC §3.1): read a number of a token written with a fraction or an exponent whose value is an integer within +/-(2^53-1) (10.0, as the AP2 SDK writes a budget) as that integer, and say so in the result; without it such a token is refused")
+    pm = sub.add_parser("payments", allow_abbrev=False, add_help=False)   # SPEC §14 (1.12.0)
+    pm.add_argument("evidence")
+    pm.add_argument("--tsa-cert", help="PEM certificate (or chain) of the TSA, as for verify: without it `existed_by` is null")
+    pm.add_argument("--accept-integral-floats", action="store_true", help="1.7.2 (SPEC §3.1): read a number of a token written with a fraction or an exponent whose value is an integer within +/-(2^53-1) (10.0, as the AP2 SDK writes a budget) as that integer, and say so in the result; without it such a token is refused")
     raw = list(sys.argv[1:] if argv is None else argv)
     # 1.9.0: `ap2-evidence -h` / `--help` ALONE prints the commands and their options (stdout, exit 0); no argument at all
     # is a usage error that names them (exit 2). Up to 1.8.0 both answered "unexpected argument" and no help existed
@@ -4804,7 +5713,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
     # `verify` is shared with the JavaScript verifier (verifiers/differential_oracle.py, cases cli-help and cli-h).
     if raw in (["-h"], ["--help"]):
         out = [p.format_help().rstrip(), "", "commands (each refuses -h; the options below are all there is):"]
-        for name, sp in (("build", b), ("stamp", st), ("verify", v), ("restriction", rs)):
+        for name, sp in (("build", b), ("stamp", st), ("verify", v), ("restriction", rs), ("payments", pm)):
             sp.prog = "ap2-evidence " + name
             out += ["", sp.format_help().rstrip()]
         why = _emit("\n".join(out))   # 1.9.0: through the receipt's writer — print() on /dev/full or a closed stdout exited 0 with no help written
@@ -4813,7 +5722,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
             return EX_IOERR
         return 0
     if not raw:
-        p.error("a command is needed: build, stamp, verify or restriction (ap2-evidence --help lists them)")
+        p.error("a command is needed: build, stamp, verify, restriction or payments (ap2-evidence --help lists them)")
     # 1.1.0: one CLI grammar with the sibling verifiers — "" or a flag as a value, "--", -h/--help, a value on a boolean flag,
     # an abbreviated flag = usage (exit 2, no verdict); the file path itself must not be "" or flag-like
     if "--" in raw or any(x in ("-h", "--help") for x in raw) or any(x.split("=", 1)[0] in ("--require-producer", "--require-pq", "--require-anchor", "--trust-set-complete", "--accept-integral-floats") and "=" in x for x in raw):
@@ -4822,13 +5731,13 @@ def _main(argv: Optional[List[str]] = None) -> int:
     while i < len(raw):
         tok = raw[i]
         if tok in ("--trusted-producer-key", "--key", "--jwks-url", "--tsa", "--subject", "--tsa-cert", "--trust-anchor", "--min-anchors",
-                   "--require-binding"):
+                   "--require-binding", "--mandate-type", "--status-token", "--status-fetch", "--status-key"):
             val = raw[i + 1] if i + 1 < len(raw) else None
             if val is None or val == "" or val.startswith("-"):
                 p.error(f"{tok} needs a value (not empty, not starting with -)")   # 1.11.2: not repeated, a key can start with -
             i += 2; continue
         if tok.split("=", 1)[0] in ("--trusted-producer-key", "--key", "--jwks-url", "--tsa", "--subject", "--tsa-cert", "--trust-anchor", "--min-anchors",
-                                    "--require-binding") and "=" in tok:
+                                    "--require-binding", "--mandate-type", "--status-token", "--status-fetch", "--status-key") and "=" in tok:
             val = tok.split("=", 1)[1]
             if val == "" or val.startswith("-"):
                 p.error(f"{tok.split('=', 1)[0]} needs a value (not empty, not starting with -)")
@@ -4847,11 +5756,13 @@ def _main(argv: Optional[List[str]] = None) -> int:
             shown = repr(path) if flag == "artifact" else "the file given"   # 1.11.2: a key given in place of its file's name is not repeated
             try:
                 with open(path, encoding="utf-8") as f:
-                    text = f.read()
+                    text = f.read(MAX_EVIDENCE_BYTES + 1)   # 1.12.0: bounded (a device read until memory ran out); no pack holds more
             except OSError as e:
                 p.error(f"{flag}: cannot read {shown} ({type(e).__name__})")
             except ValueError as e:
                 p.error(f"{flag}: {shown} is not valid JSON ({e})")
+            if len(text) > MAX_EVIDENCE_BYTES:
+                p.error(f"{flag}: {shown} exceeds {MAX_EVIDENCE_BYTES} characters")
             if not as_json:
                 return text
             # 1.11.0 (SPEC §3.1): the nesting is counted on the text before the parser, bound MAX_JSON_DEPTH: a pack holding
@@ -4863,7 +5774,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
                 raise Ap2EvidenceError(f"the pack would be refused by verify (SPEC §3.1): json_too_deep: nesting exceeds "
                                        f"{MAX_JSON_DEPTH} — not built")
             try:
-                return json.loads(text)
+                return json.loads(text, parse_int=_int_4300)
             except ValueError as e:
                 p.error(f"{flag}: {shown} is not valid JSON ({e})")
 
@@ -4902,10 +5813,37 @@ def _main(argv: Optional[List[str]] = None) -> int:
             for u in urls:
                 if _url_problem(u, https_only=only):
                     p.error(f"{flag}: " + _url_problem(u, https_only=only))
+        mtypes = {}
+        for spec in a.mandate_type:   # 1.12.0 — SPEC §2.2: NAME=VCT; the names are checked by build_evidence (hops exist only once split)
+            name, val = _pair("--mandate-type", spec)
+            if name in mtypes:
+                p.error(f"--mandate-type: {_nameable(name)} given more than once")
+            mtypes[name] = val
+        stoks, skeys, sfetch = {}, {}, []   # 1.12.0 — SPEC §2.3; the names are checked by build_evidence (hops exist only once split)
+        for flag, specs, dest in (("--status-token", a.status_token, stoks), ("--status-key", a.status_key, skeys)):
+            for spec in specs:
+                name, path = _pair(flag, spec)
+                if name in dest:
+                    p.error(f"{flag}: {_nameable(name)} given more than once")
+                if dest is skeys:
+                    try:
+                        dest[name] = _read(flag, path, as_json=True)
+                    except Ap2EvidenceError as e:
+                        return _refused(str(e))
+                    if not isinstance(dest[name], dict) or not dest[name]:
+                        p.error(f"{flag}: {path!r} is not a non-empty JSON object (a JWK)")
+                else:
+                    dest[name] = _read(flag, path)
+        for name in a.status_fetch:
+            if name in sfetch:
+                p.error(f"--status-fetch: {_nameable(name)} given more than once")
+            sfetch.append(name)
         try:
             res = build_evidence(arts, a.out, keys=keys, jwks_urls=jwks,
                                  tsa_url=(a.tsa[0] if a.tsa else None), subject=a.subject,
-                                 extra_tsa_urls=a.tsa[1:], accept_integral_floats=a.accept_integral_floats)
+                                 extra_tsa_urls=a.tsa[1:], accept_integral_floats=a.accept_integral_floats,
+                                 mandate_types=mtypes or None, status_tokens=stoks or None, status_keys=skeys or None,
+                                 status_fetch=sfetch or None)
         except Ap2WriteError as e:
             return _not_written(str(e))
         except Ap2EvidenceError as e:
@@ -4984,7 +5922,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
         if why is not None:   # 1.5.2: never the verdict's 0/1 when the receipt did not reach stdout whole
             return _not_written(why)
         return 0 if r["valid"] else 1
-    if a.cmd == "restriction":   # SPEC §11.2: exit 0 iff every restriction record of a valid pack is verified
+    if a.cmd in ("restriction", "payments"):   # SPEC §11.2 / §14.2: exit 0 iff every record / evaluation of a valid pack is verified
         if a.evidence == "" or a.evidence.startswith("-"):
             p.error(f"evidence path needs a value (got {a.evidence!r})")
         if _pack_unreadable(a.evidence):
@@ -4999,7 +5937,8 @@ def _main(argv: Optional[List[str]] = None) -> int:
             if not _holds_pem_certificate(a.tsa_cert):   # SPEC §6.10, as for verify
                 p.error(f"--tsa-cert: cannot read {a.tsa_cert!r} (no PEM certificate in it)")
         try:
-            r = verify_restrictions(a.evidence, tsa_cert=a.tsa_cert, accept_integral_floats=a.accept_integral_floats)
+            r = (verify_restrictions if a.cmd == "restriction" else evaluate_payments)(
+                a.evidence, tsa_cert=a.tsa_cert, accept_integral_floats=a.accept_integral_floats)
         except Ap2WriteError as e:
             if e.receipt is None:
                 return _not_written(str(e))

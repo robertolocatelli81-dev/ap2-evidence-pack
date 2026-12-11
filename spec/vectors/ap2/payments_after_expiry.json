@@ -1,0 +1,122 @@
+{
+ "artifacts": [
+  {
+   "header": {
+    "alg": "ES256",
+    "typ": "ap2-mandate+sd-jwt"
+   },
+   "kb_jwt": {
+    "present": false
+   },
+   "key": {
+    "jwk": {
+     "crv": "P-256",
+     "kty": "EC",
+     "x": "8m4e__sKTnqZUx8dNKf8o15W_WTlYYTqcCy3hslEc4o",
+     "y": "fuE8rNaUkDHHyYVc6Ct3U3765rwUoMbDpbIrwZbBTXk"
+    },
+    "note": "key material supplied by the caller (caller vouches); the caller's choice is the policy, whatever the header carries",
+    "provenance_class": "supplied"
+   },
+   "name": "p0.0",
+   "resolved_claims": {
+    "delegate_payload": [
+     {
+      "cnf": {
+       "jwk": {
+        "crv": "P-256",
+        "kty": "EC",
+        "x": "9tubOfsIOgD2IyN7qFsEw0dj4r83EvzhQZSqvyTBZiM",
+        "y": "bzlMhn16IT0DpmHeQ_iFHh4JX4flTXJTV3cCiFhgLJo"
+       }
+      },
+      "constraints": [
+       {
+        "currency": "EUR",
+        "max": 5000,
+        "type": "payment.amount_range"
+       }
+      ],
+      "exp": 1767225700,
+      "vct": "mandate.payment.open.1"
+     }
+    ],
+    "iat": 1767225600,
+    "iss": "user"
+   },
+   "sd_jwt_compact": "eyJhbGciOiJFUzI1NiIsInR5cCI6ImFwMi1tYW5kYXRlK3NkLWp3dCJ9.eyJpc3MiOiJ1c2VyIiwiaWF0IjoxNzY3MjI1NjAwLCJkZWxlZ2F0ZV9wYXlsb2FkIjpbeyIuLi4iOiI2d2pvdnM2R2VsTnc5OVFxSWJtTGViZTNLSTR6UkdzcmdsVXRMNGhDeS0wIn1dLCJfc2RfYWxnIjoic2hhLTI1NiJ9.c0t_4a71CrhMEFszOtg2YUJHh254kGQxIvpVfh0608vf9Kyps6Mag2t373NCE1_nWGtBomAZOPHMtwaSIGjT9A~WyJzYyIsIHsidmN0IjogIm1hbmRhdGUucGF5bWVudC5vcGVuLjEiLCAiY29uc3RyYWludHMiOiBbeyIuLi4iOiAidGJydmNJaFI1Ym9VUEk4Y3l2MjRYdWd4dWUtQTd0akZEYktpMEN0akk2byJ9XSwgImV4cCI6IDE3NjcyMjU3MDAsICJjbmYiOiB7Imp3ayI6IHsia3R5IjogIkVDIiwgImNydiI6ICJQLTI1NiIsICJ4IjogIjl0dWJPZnNJT2dEMkl5TjdxRnNFdzBkajRyODNFdnpoUVpTcXZ5VEJaaU0iLCAieSI6ICJiemxNaG4xNklUMERwbUhlUV9pRkhoNEpYNGZsVFhKVFYzY0NpRmhnTEpvIn19fV0~WyJzMCIsIHsidHlwZSI6ICJwYXltZW50LmFtb3VudF9yYW5nZSIsICJjdXJyZW5jeSI6ICJFVVIiLCAibWF4IjogNTAwMH1d~",
+   "verified_at_build": {
+    "disclosures_ok": true,
+    "signature_ok": true
+   }
+  },
+  {
+   "header": {
+    "alg": "ES256",
+    "typ": "kb+sd-jwt"
+   },
+   "kb_jwt": {
+    "present": false
+   },
+   "key": {
+    "chain_from": "p0.0",
+    "jwk": {
+     "crv": "P-256",
+     "kty": "EC",
+     "x": "9tubOfsIOgD2IyN7qFsEw0dj4r83EvzhQZSqvyTBZiM",
+     "y": "bzlMhn16IT0DpmHeQ_iFHh4JX4flTXJTV3cCiFhgLJo"
+    },
+    "note": "the cnf.jwk of the previous hop of this AP2 chain, an artifact of this pack (SPEC §2.1)",
+    "provenance_class": "chain_cnf"
+   },
+   "name": "p0.1",
+   "resolved_claims": {
+    "aud": "merchant",
+    "delegate_payload": [
+     {
+      "payee": {
+       "id": "m1",
+       "name": "Merchant One"
+      },
+      "payment_amount": {
+       "amount": 1,
+       "currency": "EUR"
+      },
+      "payment_instrument": {
+       "id": "pi",
+       "type": "card"
+      },
+      "transaction_id": "t",
+      "vct": "mandate.payment.1"
+     }
+    ],
+    "iat": 1767226001,
+    "iss": "agent",
+    "nonce": "n",
+    "sd_hash": "qC72YKJ7hf8F6f1u2V99O1wLNIaIGxlPiKDFUe4vvMY"
+   },
+   "sd_jwt_compact": "eyJhbGciOiAiRVMyNTYiLCAidHlwIjogImtiK3NkLWp3dCJ9.eyJpc3MiOiAiYWdlbnQiLCAiaWF0IjogMTc2NzIyNjAwMSwgImRlbGVnYXRlX3BheWxvYWQiOiBbeyIuLi4iOiAiTkZwOHBUME51bXZRNy10bDlXTXVKYUZrU3RaZmZISUxqbkdfLTVYdGRFbyJ9XSwgIl9zZF9hbGciOiAic2hhLTI1NiIsICJhdWQiOiAibWVyY2hhbnQiLCAibm9uY2UiOiAibiIsICJzZF9oYXNoIjogInFDNzJZS0o3aGY4RjZmMXUyVjk5TzF3TE5JYUlHeGxQaUtERlVlNHZ2TVkifQ.X7EdWTVwWsDgEyRpiPKdq7bVry_i7bnczGSRYwwbGg8BCLuVaLJUMQJfAuQmZtmNvQRD9vAuta7tk54xz7XJ2Q~WyJhTEdMZTFVZXRKZyIsIHsidmN0IjogIm1hbmRhdGUucGF5bWVudC4xIiwgInRyYW5zYWN0aW9uX2lkIjogInQiLCAicGF5ZWUiOiB7ImlkIjogIm0xIiwgIm5hbWUiOiAiTWVyY2hhbnQgT25lIn0sICJwYXltZW50X2Ftb3VudCI6IHsiY3VycmVuY3kiOiAiRVVSIiwgImFtb3VudCI6IDF9LCAicGF5bWVudF9pbnN0cnVtZW50IjogeyJpZCI6ICJwaSIsICJ0eXBlIjogImNhcmQifX1d~",
+   "verified_at_build": {
+    "disclosures_ok": true,
+    "signature_ok": true
+   }
+  }
+ ],
+ "bindings": [
+  {
+   "claim": "sd_hash",
+   "commits_to": "p0.0",
+   "encoding": "b64url",
+   "in": "p0.1"
+  }
+ ],
+ "created_utc": "2026-11-25T14:21:09Z",
+ "evidence_digest_sha256": "7a1a267917dd89a8ed3208b9f08e6b82e5c660c8d7bf5760d796cce5aab140ea",
+ "evidence_format": "ap2-evidence-pack/1.0",
+ "honest_scope": "Proves: these exact SD-JWT artifacts, with the snapshotted key material (see each key's provenance_class), verified at build time; the RFC 3161 token (if present) binds this digest to a TimeStampResp, and attests the TSA's clock only once the relying party has verified the TSA's signature (--tsa-cert): a self-issued token satisfies the binding alone. Does NOT prove the issuer authorised the key beyond what the provenance class states, does NOT confer eIDAS qualified-archive legal presumption, and does NOT by itself validate x5c chains to a trust anchor — that is an act of the relying party at verification time, with `--trust-anchor`, reported in `chain_verified` and in each artifact's `x5c_leaf` (SPEC §6.7): the x5c bytes are sealed inside the signed header, the validation RESULT never is — and never proves the truth of the recorded transaction itself. When a producer signature is present, it protects the SEALED CONTENT (the file minus the digest, the anchor block and the signatures themselves - so a removed or downgraded time anchor is caught only under a require-anchor policy), and authenticity ONLY for a relying party that has PINNED the producer public key out of band (an embedded key alone proves consistency, not authenticity), across the retention window (hybrid: a classical signature + FIPS-204 ML-DSA-65, surviving the quantum transition per NIST IR 8547); it does NOT retro-protect the underlying ES256 mandate signature - for the existed-before-a-quantum-adversary claim you still need a trusted time anchor (RFC 3161 / RFC 4998 renewal). 'valid' means each artifact verifies and the SEALED CONTENT is intact — NOT that the file as a whole is unaltered (the anchor block lies outside the digest), NOT that the mandates form a bound chain (read `bindings`) nor that self-asserted keys prove issuer identity (read `provenance_classes`/`self_asserted_only`). KB-JWT holder binding is verified when the issuer payload carries cnf.jwk; without cnf.jwk it is recorded as present-but-unverifiable, never painted green. KB-JWT aud/nonce/iat are RECORDED for the auditor, not validated — their expected values are transaction context this tool cannot know offline.",
+ "rfc3161_timestamp": {
+  "anchored": false,
+  "note": "no TSA provided"
+ },
+ "subject": "ap2 conformance vector (1.12.0)"
+}

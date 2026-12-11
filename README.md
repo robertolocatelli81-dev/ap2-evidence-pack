@@ -8,8 +8,9 @@
 Measured against the AP2 specification as published in `google-agentic-commerce/AP2` on 2026-09-22, whose mandates are
 the **Checkout Mandate** and the **Payment Mandate** (the earlier Intent/Cart naming is gone from the spec; this README
 used it until today). One hop of a delegation chain — `delegate_payload` carrying an array disclosure — parses and resolves here unchanged;
-since 1.9.0 a whole chain in AP2's native form `<hop0>~~<hop1>...` is read too (below, "AP2 chains and receipts"). What this package does NOT yet do is validate the `vct` against the mandate type,
-which the reference SDK does.
+since 1.9.0 a whole chain in AP2's native form `<hop0>~~<hop1>...` is read too (below, "AP2 chains and receipts"). Since 1.12.0
+the `vct` of a mandate is checked against the AP2 mandate type the builder declares (`--mandate-type payment.1=mandate.payment.1`,
+sealed in the pack, checked by both verifiers; SPEC §2.2), as the reference SDK checks it against the type its caller chooses.
 
 The [AP2 spec](https://ap2-protocol.org/ap2/specification/) tells implementers *what* to
 keep for dispute resolution — the SD-JWTs with their disclosures, in compact serialization —
@@ -80,6 +81,9 @@ python3 ap2_evidence.py verify evidence.json --trusted-producer-key ed25519=<b64
 python3 ap2_evidence.py verify evidence.json --min-anchors 2 --tsa-cert tsa-bundle.pem   # 1.5.0: two distinct anchors, each TSA-verified
 python3 ap2_evidence.py verify evidence.json --trusted-producer-key ed25519=<b64> --trust-set-complete   # 1.6.0: the pinned set is complete
 python3 ap2_evidence.py restriction evidence.json [--tsa-cert PEM]   # 1.7.0: SPEC §11, each restriction record of the pack judged against its original (reference only)
+python3 ap2_evidence.py payments evidence.json [--tsa-cert PEM]      # 1.12.0: SPEC §14, each payment judged against its mandate; budget and recurrence summed over the pack
+python3 ap2_evidence.py build evidence.json pay=chain.sdjwt --key pay=root.jwk --mandate-type pay.0=mandate.payment.open.1 --mandate-type pay.1=mandate.payment.1   # 1.12.0: SPEC §2.2
+python3 ap2_evidence.py build evidence.json open=open.sdjwt --status-token open=statuslist.jwt   # 1.12.0: SPEC §2.3, the Token Status List state sealed; verify reports it offline (or --status-fetch open)
 python3 ap2_evidence.py build evidence.json open_payment=mandate.sdjwt --accept-integral-floats   # 1.7.2: see below
 python3 ap2_evidence.py verify evidence.json --accept-integral-floats                             # 1.7.2: the same option to verify that pack
 node verifiers/js/ap2-verify.mjs evidence.json   # the independent verifier, same flags and exit codes (limits below)
@@ -88,7 +92,7 @@ node verifiers/js/ap2-verify.mjs evidence.json   # the independent verifier, sam
 **Numbers inside a token (1.7.2, SPEC §3.1).** By default a number written with a fraction or an exponent inside an
 SD-JWT — `10.0`, `1e2` — makes that artifact an error (`float '10.0' in the SD-JWT needs accept_integral_floats`): JSON Schema Core 2020-12 §6.3 says an integer "SHOULD NOT" be encoded with a fractional part, and this profile treats the exponent form the same way. The AP2 SDK at
 `e1ea56d` writes a budget as a JSON float (`Budget(max=10)` signs `"max": 10.0`; from `1e16` up, an exponent). `--accept-integral-floats` (on `build`,
-`verify` and `restriction`, and in the JS verifier) is the relying party's decision to read such a literal as its integer
+`verify`, `restriction` and, since 1.12.0, `payments`, and in the JS verifier) is the relying party's decision to read such a literal as its integer
 when it is one within ±(2^53−1), decided on the digits, not through binary64; the signature is checked over the bytes as
 signed. The receipt then says `accept_integral_floats: true` and lists, per artifact, `integral_literals_read`. A pack built
 under the option verifies only under it. `0.29` is an error with or without the option. Measured 2026-11-03 on six open
@@ -197,6 +201,40 @@ goodmeta/ap2-conformance and on chains emitted by the AP2 SDK (`spec/vectors/ap2
 remains valid among the "reject" vectors are checks of transaction context, time and receipt contents this format does
 not make (`aud`, `nonce`, `exp`, `payment_id`, `error_code`), listed in SPEC §2.1 and §6.9.
 
+## Mandate type, status, payments (1.12.0, SPEC §2.2, §2.3, §14)
+
+From a clone, on the chain and the receipt of the section above:
+
+```bash
+V=spec/vectors/ap2_chains
+printf '%s~' "$(cat $V/sdk_receiptA.jwt)" > receipt.sdjwt
+python3 ap2_evidence.py build pack.json chain=$V/sdk_chainA.txt receipt=receipt.sdjwt \
+        --key chain=$V/sdk_issuer_pub.json --key receipt=$V/sdk_mpp_pub.json \
+        --mandate-type chain.0=mandate.payment.open.1 --mandate-type chain.1=mandate.payment.1
+python3 ap2_evidence.py payments pack.json    # exit 0
+```
+
+Measured on 2026-11-25 (Python 3.13): `build` answers `receipt_references` with `issuer_jwt: ["chain.1"]`, `sd_hash: []` (the
+receipt uses the SDK's definition); with `mandate.checkout.open.1` in place of `mandate.payment.open.1` it is refused,
+`vct_mismatch`; `payments` answers `met: true` — `mandate_time`, `payment.amount_range`, `payment.allowed_payees` `verified` —
+and lists the payment, 2500 USD minor units.
+
+- `--mandate-type` seals the AP2 type an artifact is declared to be; its `vct` must equal it (§2.2).
+- `--status-token` / `--status-fetch` seal the Token Status List token of a mandate whose claims name one
+  (draft-ietf-oauth-status-list-21); `verify` reports, with no network, the state at the token's `iat` — `valid`, `invalid`
+  (revoked), `suspended` — or `not_captured` (§2.3).
+- An AP2 receipt's `reference` has two definitions today; `receipt_references` names what it matches under each (§4.1).
+- An issuer signature in ML-DSA-65 (RFC 9964) verifies as an ES256 one does (§2.4).
+- `payments` judges each closed mandate of a valid pack against the open mandates it descends from: AP2's ten constraint
+  types, the preset properties, the open mandate's `exp` and `iat`, and the budget and recurrence counted over every payment
+  of the pack under the same open mandate (§14). The JS verifier has it as a library function, `evaluatePayments`.
+
+What it does not say: a payment left out of the pack is not counted, and one pack holds fewer than 1000 payments under one
+open mandate (64 MiB, SPEC §14.4); the times are the `iat` the agent signed; the
+merchant's signature on a checkout is not verified; a constraint under a digest with no disclosure is `not_evaluated`, and so
+are currencies other than EUR, USD, GBP, CHF and JPY in a budget and line-item graphs of more than 256 nodes; a status is
+the one of the captured token, not of today; the status key is ES256 and vouched for by the builder.
+
 ## Restriction record (1.7.0, SPEC §11)
 
 AP2 at `e1ea56d` has no way to restrict or revoke a mandate once issued. SPEC §11 defines this repository's own profile
@@ -219,7 +257,7 @@ This file proves *what verified against which key material at capture time* — 
 more. It does **not** prove issuer key authorization beyond what each provenance class
 states, does **not** confer qualified-archive legal presumption (in the EU that is a
 QTSP service under eIDAS art. 45j), and validates x5c chains only when you supply a trust anchor
-(`--trust-anchor`, SPEC §6.7) — nothing about a chain is sealed in the file itself. ES256 only, by design; other algorithms are rejected loudly, never half-verified.
+(`--trust-anchor`, SPEC §6.7) — nothing about a chain is sealed in the file itself. The issuer's signature is ES256, or since 1.12.0 ML-DSA-65 (RFC 9964, SPEC §2.4); KB-JWTs and Status List Tokens are ES256; other algorithms are rejected, never half-verified.
 `valid: true` means every artifact verifies and the file is intact — read `bindings` for
 chain linkage and `provenance_classes` / `self_asserted_only` for capture strength.
 `self_asserted_only` is fail-closed (SPEC §6.7): offline **nothing** clears it — not a label
@@ -321,8 +359,8 @@ python3 spec/vectors/ap2/run_ap2_conformance.py   # exit 0 = conformant
 
 | Implementation | Runtime / deps | Status |
 |---|---|---|
-| `ap2_evidence.py` | Python 3 + `cryptography`; `openssl` for `--tsa-cert` / `--trust-anchor` | reference — conformant 53/53 (1.7.3); ACVP ML-DSA-65 sigVer 9/9 |
-| `verifiers/js/ap2-verify.mjs` | Node with OpenSSL ≥ 3.5 for ML-DSA-65 (measured: Node 22.23.2 / OpenSSL 3.5.7 locally, Node 24 in CI), `node:crypto` only; on an older build ML-DSA-65 is SKIP = incomplete, never a pass, and the ML-DSA vectors are not measured (the JS conformance test skips, it does not pass); no TSA signature check — `tsa_verified` null, `time_anchor` `instrument_failure`; no x5c chain validation — `--trust-anchor` is a usage error (1.6.0) | independent — conformant on 47/53 (1.7.3) on every normative field, the `report` and the `states` block, through `run_ap2_conformance.run(verify_fn=…)` (`test_ap2_conformance.py`); the 6 vectors whose `requires` lists openssl are SKIP (1.6.0: the five under `tsa_cert` / `trust_anchor`, and `anchor_invalid`, which the differential oracle runs in both verifiers) |
+| `ap2_evidence.py` | Python 3 + `cryptography`; `openssl` for `--tsa-cert` / `--trust-anchor` | reference — conformant 90/90 (1.12.0); ACVP ML-DSA-65 sigVer 15/15 |
+| `verifiers/js/ap2-verify.mjs` | Node with OpenSSL ≥ 3.5 for ML-DSA-65 (measured: Node 22.23.2 / OpenSSL 3.5.7 locally, Node 24 in CI), `node:crypto` only; on an older build ML-DSA-65 is SKIP = incomplete, never a pass, and the ML-DSA vectors are not measured (the JS conformance test skips, it does not pass); no TSA signature check — `tsa_verified` null, `time_anchor` `instrument_failure`; no x5c chain validation — `--trust-anchor` is a usage error (1.6.0) | independent — conformant on 83/90 (1.12.0) on every normative field, the `report` and the `states` block, through `run_ap2_conformance.run(verify_fn=…, payments_fn=…)` (`test_ap2_conformance.py`); the 7 vectors whose `requires` lists openssl are SKIP (1.6.0: the five under `tsa_cert` / `trust_anchor`, and `anchor_invalid`, which the differential oracle runs in both verifiers; 1.10.0: `issuer_x5c_key_purpose_not_signing`) |
 
 **Closed schema (1.4.0, SPEC §9; 1.4.1).** Measured on 1.3.0 on 2026-10-10: a key nobody had defined, written inside
 `rfc3161_timestamp`, `producer_signatures` or a `signatures[i]` entry, was `valid: true` in both verifiers with nothing in
@@ -618,6 +656,11 @@ python3 test_ap2_schema_mutants.py     # closed schema (SPEC §9) under generati
 python3 test_ap2_closed_schema_gaps.py # closed schema: the cases the generative bench does not derive (optional keys, present, KB record, report order)
 python3 test_ap2_anchors.py            # 1.5.0: stamp / build --tsa repeated with a real local TSA, anchor identity, the earliest gen_time, --min-anchors in both verifiers
 python3 test_ap2_sd_rules.py           # 1.7.0: RFC 9901 §7.1 steps 4 and 3.c.ii.2 proved generatively — random payloads with digests in every position, planted repeats and reserved names, both verifiers (red on 1.6.0)
+python3 test_ap2_mandate_type.py       # 1.12.0: SPEC §2.2, the declared AP2 mandate type against the vct, both verifiers
+python3 test_ap2_status_list.py        # 1.12.0: SPEC §2.3, the sealed Token Status List token, draft-21 Appendix C, both verifiers
+python3 test_ap2_issuer_mldsa.py       # 1.12.0: SPEC §2.4, RFC 9964 Appendix A.1, both verifiers
+python3 test_ap2_receipt_reference.py  # 1.12.0: SPEC §4.1, the two definitions of a receipt's reference, both verifiers
+python3 test_ap2_payments.py           # 1.12.0: SPEC §14, every receipt of the reference compared with the JS verifier's
 python3 test_ap2_restriction.py        # 1.7.0: SPEC §11, the restriction record profile (the two open mandates of AP2's documentation, decoded verbatim)
 python3 test_ap2_chains.py             # 1.9.0: AP2 chains `~~`, receipts over the issuer JWT, --require-binding — goodmeta vectors, AP2 SDK chains, 400 generated chains, the hop rules in both verifiers, both verifiers (red on 1.8.x)
 python3 test_ap2_tsa_ess_ids.py        # 1.9.0: a TSA token whose ESS attribute lists more than one ESSCertID (RFC 2634 §5.4 / RFC 5035), with a local TSA (red on 1.8.x)
@@ -639,10 +682,14 @@ Other people's work this repository uses or learned from, each under its own lic
   of five currencies (facts; no currency list is shipped); the 23 chain and 12 receipt vectors of goodmeta/ap2-conformance
   (Apache-2.0, minted from the AP2 SDK; copied verbatim with their NOTICE into `spec/vectors/ap2_chains/`) and chains
   emitted with the AP2 SDK (Apache-2.0) in `spec/vectors/ap2_chains/`; the two sample certificates of
-  google-agentic-commerce/AP2 (`code/samples/certs/`, Apache-2.0, copied verbatim) in `spec/vectors/ap2_certs/`.
+  google-agentic-commerce/AP2 (`code/samples/certs/`, Apache-2.0, copied verbatim) in `spec/vectors/ap2_certs/`; the
+  ML-DSA-65 JOSE example of RFC 9964 Appendix A.1 and the Appendix C vectors of draft-ietf-oauth-status-list-21 (IETF,
+  unmodified portions, IETF Trust Legal Provisions) in `spec/vectors/rfc9964/` and `spec/vectors/status_list/`.
 - **Independent verifiers used as oracles**: the AP2 Python SDK of google-agentic-commerce/AP2 (Apache-2.0), run by
   `verifiers/sdk_crosscheck.py` from a checkout the user provides; OpenSSL (Apache-2.0) for `--tsa-cert` and
-  `--trust-anchor`; pyca/cryptography (Apache-2.0 or BSD-3-Clause) for the signatures.
+  `--trust-anchor`; pyca/cryptography (Apache-2.0 or BSD-3-Clause) for the signatures; for the payment evaluation (SPEC §14.6)
+  @ar-agents/ap2 0.3.1 (MIT) and ap2-protocol-js 0.1.0 (Apache-2.0), run by `verifiers/payment_rivals.py` from a
+  node_modules the user provides, not copied.
 - **Formats learned from others**: the NIST beacon serialization, cross-checked with clcert/beacon-verifier (MIT; no
   code copied); the AP2 mandates of google-agentic-commerce/AP2; SD-JWT (RFC 9901), SD-JWT VC, OpenID4VCI, RFC 3161,
   RFC 7515 and the other standards named with their versions in SPEC_AP2_EVIDENCE.md.

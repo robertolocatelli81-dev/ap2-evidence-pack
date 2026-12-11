@@ -230,6 +230,22 @@ def _chain_error(text):
                                                     "chain_cnf_key" if isinstance(text, str) and "provenance_class chain_cnf" in text else "other")
 
 
+def _reason_head(text):
+    """1.12.0: the reason a 1.12.0 artifact error names first (SPEC §2.2, ...), the same in both verifiers; "other" otherwise"""
+    import re
+    m = re.match(r"(?:Ap2EvidenceError: )?([a-z][a-z0-9_]*):", str(text))
+    return m.group(1) if m and m.group(1) in V112_REASONS else ("mandate_type_member" if "mandate_type must be" in str(text) else "other")
+
+
+V112_REASONS = ("vct_form_unsupported", "vct_missing", "vct_mismatch", "mandate_type_chain", "status_reference_mismatch",
+                "status_token_malformed", "status_token_crit", "status_token_header", "status_token_signature_invalid",
+                "status_token_sub_mismatch", "status_token_claims", "status_token_expired_at_capture", "status_list_malformed",
+                "status_list_too_large", "status_index_out_of_bounds", "status_snapshot_without_status_list", "status_capture_time_invalid",
+                "status_key_malformed", "issuer_key_alg_mismatch", "issuer_key_private", "issuer_key_malformed", "issuer_mldsa_key_source",
+                "issuer_mldsa_backend_absent", "issuer_alg_not_es256")
+V112_PREFIXES = ("mt-", "rr-", "chain-", "st-", "ml-")
+
+
 def run(cmd, path, flags):
     out = None
     try:
@@ -257,7 +273,12 @@ def run(cmd, path, flags):
                tuple(_chain_error(a["error"]) if "error" in a else json.dumps(a.get("chain_hop"), sort_keys=True)
                      for a in (r.get("artifacts") or [])),
                json.dumps((r.get("policy") or {}).get("require_binding_missing")),
-               json.dumps(r.get("bindings_not_recorded"), sort_keys=True))   # 1.9.0 — SPEC §4: found over the issuer JWT, not recorded
+               json.dumps(r.get("bindings_not_recorded"), sort_keys=True),   # 1.9.0 — SPEC §4: found over the issuer JWT, not recorded
+               # 1.12.0 — SPEC §2.2: each artifact's checked mandate_type, or the reason of its error
+               tuple(_reason_head(a["error"]) if "error" in a else a.get("mandate_type") for a in (r.get("artifacts") or [])),
+               json.dumps(r.get("receipt_references"), sort_keys=True),   # 1.12.0 — SPEC §4.1: both definitions of `reference`
+               # 1.12.0 — SPEC §2.3: each artifact's status at the snapshot's time (or not captured), or the reason of its error
+               tuple(_reason_head(a["error"]) if "error" in a else json.dumps(a.get("status"), sort_keys=True) for a in (r.get("artifacts") or [])))
         return (r.get("valid"), r.get("digest_ok"), r.get("bindings_ok"), prod.get("present"), prod.get("ok"), prod.get("trusted"),
                 r.get("pq_protected"), ts.get("claimed"), ts.get("verified"), ts.get("granted"), ts.get("imprint_ok"), ts.get("gen_time"),
                 r.get("policy_ok"), r.get("self_asserted_only"), r.get("chain_verified"), tuple(r.get("provenance_classes") or ()),
@@ -562,6 +583,184 @@ def build_cases(d):
         raw = base_text.encode("utf-8"); cases[nm] = (w(nm, raw + b" " * (size - len(raw))), [])
     cases.update(_nb_cases(d, w))   # 1.8.0 — SPEC §12
     cases.update(_chain_cases(d, w))   # 1.9.0 — SPEC §2.1, §4, §6.9
+    cases.update(_v112_cases(d, w))   # 1.12.0
+    return cases
+
+
+def payments_parity(d):
+    """1.12.0 — SPEC §14: the payment evaluation of both verifiers on generated packs (test_ap2_payments.Packs), receipt
+    against receipt: yields (name, python receipt, JS receipt)."""
+    import random
+    import ap2_evidence as ap2
+    from test_ap2_payments import Packs, closed_pay, ts
+    rnd, pk, entries = random.Random(14), Packs(d, 14), []
+    shapes = [{"type": "payment.amount_range", "currency": "EUR", "max": 5000, "min": 10}, {"type": "payment.budget", "currency": "EUR", "max": 60},
+              {"type": "payment.agent_recurrence", "frequency": "MONTHLY", "max_occurrences": 2}, {"type": "payment.allowed_payees", "allowed": [{"id": "m1"}]},
+              {"type": "payment.allowed_payment_instruments", "allowed": [{"id": "pi-1", "type": "card"}]},
+              {"type": "payment.execution_date", "not_before": "2026-01-01"}, {"type": "com.example.x"}, {"type": "checkout.line_items"},
+              {"type": "payment.budget", "currency": "JPY", "max": 9}, {"type": "payment.amount_range", "currency": "EUR", "max": 5000, "z": 1},
+              {"type": "payment.budget", "currency": "EUR", "max": 2 ** 53 - 3}, {"type": "payment.allowed_pisps", "allowed": [{}]}]
+    for i in range(60):
+        o = {"vct": "mandate.payment.open.1", "constraints": rnd.sample(shapes, rnd.randint(0, 4))}
+        if i >= 40:   # the limits: times, negative and null amounts, a member of the wrong type
+            o["exp"] = rnd.choice([ts("2026-02-01T00:00:00Z"), 2 ** 53 - 1, -1, "x"])
+        pays = [(closed_pay(rnd.choice([5, 2000, 4000, 6000, -4000 if i >= 40 else 5]), **dict({"execution_date": "2026-02-01"} if rnd.random() < 0.5 else {},
+                           **(rnd.choice([{"payment_amount": None}, {"pisp": {}}, {"execution_date": None}, {}]) if i >= 40 else {}))),
+                 rnd.choice([0, 253402300799, 253402300800, 2 ** 53 - 1]) if i >= 40 and rnd.random() < 0.4 else
+                 ts("2026-01-31T00:00:00Z") + rnd.choice([0, 28, 29, 60]) * 86400) for _ in range(rnd.randint(1, 3))]
+        entries.append(("pay-%d" % i, pk.build(o, pays, name="pay%d" % i)))
+    vdir = os.path.join(ROOT, "spec", "vectors", "ap2")
+    entries += [(n[:-5], os.path.join(vdir, n)) for n in sorted(os.listdir(vdir)) if n.startswith("payments_") and not n.endswith(".expected.json") and n.endswith(".json")]
+    man = os.path.join(d, "pay_manifest.json")
+    with open(man, "w", encoding="utf-8") as fh:
+        json.dump([{"name": n, "path": p, "flags": []} for n, p in entries], fh)
+    out = subprocess.run(["node", os.path.join(HERE, "js", "payments_many.mjs"), JS[1], man], capture_output=True, text=True, timeout=600, encoding="utf-8")
+    js = json.loads(out.stdout) if out.returncode == 0 else {}
+    for n, p in entries:
+        yield n, ap2.evaluate_payments(p), js.get(n, {"crash": out.stderr[-200:]})
+
+
+def _v112_cases(d, w):
+    """1.12.0: packs built from AP2-shaped chains (test_ap2_mandate_type.Mandates) and their hand mutants, per rule."""
+    import ap2_evidence as ap2
+    from test_ap2_mandate_type import Mandates, OPEN_PAY, CLOSED_PAY, OPEN_CO, CLOSED_CO
+    m, cases = Mandates(1120), {}
+
+    def built(name, contents, mt):
+        root, _, chain = m.chain(contents)
+        p = os.path.join(d, name + ".json")
+        ap2.build_evidence([{"name": "pay", "sd_jwt": chain}], p, keys={"pay": {k: root[k] for k in ("kty", "crv", "x", "y")}})
+        e = _load(p)
+        for a, t in zip(e["artifacts"], mt):
+            if t is not None:
+                a["mandate_type"] = t
+        return e
+
+    # SPEC §2.2: every pair of declared types over every pair of contents (the four types and two near misses)
+    vcts = list(ap2.AP2_MANDATE_TYPES) + ["mandate.payment.2", None]
+    for i, (v0, v1) in enumerate([(a, b) for a in vcts for b in vcts]):
+        c0 = dict(OPEN_PAY, vct=v0) if v0 else {k: x for k, x in OPEN_PAY.items() if k != "vct"}
+        c1 = dict(CLOSED_PAY, vct=v1) if v1 else {k: x for k, x in CLOSED_PAY.items() if k != "vct"}
+        for j, mt in enumerate(((v0, v1), (None, v1), (v0, None), ("mandate.payment.open.1", "mandate.payment.1"))):
+            e = built("mt_%d_%d" % (i, j), [c0, c1], mt)
+            cases["mt-%d-%d" % (i, j)] = (w("mt_%d_%d" % (i, j), json.dumps(rehash(e))), [])
+    for n, val in enumerate((1, True, [], {}, "", "Mandate.Payment.1", ["mandate.payment.1"])):
+        e = built("mtv_%d" % n, [OPEN_PAY, CLOSED_PAY], (None, val))
+        cases["mt-value-%d" % n] = (w("mtv_%d" % n, json.dumps(rehash(e))), [])
+    e = built("mtform", [OPEN_CO, CLOSED_CO], ("mandate.checkout.open.1", "mandate.checkout.1"))
+    e["artifacts"][1]["resolved_claims"]["delegate_payload"].append({})   # resolved claims no longer the recomputation
+    cases["mt-claims-edited"] = (w("mtform", json.dumps(rehash(e))), [])
+    # SPEC §4.1: a receipt's `reference` under both definitions (the issuer JWT, the sd_hash input), and near misses
+    from test_ap2_evidence import _make_signer, _sign_jwt
+    rsk, rjwk = _make_signer()
+    root, hops, chain = m.chain([OPEN_PAY, CLOSED_PAY])
+    closed = hops[-1]
+    for n, ref in enumerate((ap2.issuer_jwt_hash(closed), ap2._sha256_b64url(closed.encode("ascii")), ap2.issuer_jwt_hash(hops[0]),
+                             ap2.issuer_jwt_hash(closed) + "=", "", 5, None)):
+        rec = _sign_jwt(rsk, {"alg": "ES256"}, {"status": "Success", "iss": "mpp", "iat": 1, "reference": ref}) + "~"
+        p = os.path.join(d, "rr_%d.json" % n)
+        ap2.build_evidence([{"name": "pay", "sd_jwt": chain}, {"name": "receipt", "sd_jwt": rec}], p,
+                           keys={"pay": {k: root[k] for k in ("kty", "crv", "x", "y")}, "receipt": rjwk})
+        cases["rr-%d" % n] = (p, [])
+    cases.update(_status_cases(d, w))
+    cases.update(_mldsa_cases(d, w))
+    return cases
+
+
+def _mldsa_cases(d, w):
+    """1.12.0 — SPEC §2.4: ML-DSA-65 issuer signatures (RFC 9964), built and mutated; none without the backend here."""
+    try:
+        from cryptography.hazmat.primitives.asymmetric import mldsa
+    except ImportError:
+        return {}
+    import ap2_evidence as ap2
+    from test_ap2_evidence import _b64u
+    sk = mldsa.MLDSA65PrivateKey.generate()
+    jwk = {"kty": "AKP", "alg": "ML-DSA-65", "pub": _b64u(sk.public_key().public_bytes_raw())}
+
+    def tok(header, payload):
+        si = _b64u(json.dumps(header).encode()) + "." + _b64u(json.dumps(payload).encode())
+        return si + "." + _b64u(sk.sign(si.encode())) + "~"
+    cases = {}
+    p1, p2 = os.path.join(d, "ml_sup.json"), os.path.join(d, "ml_hdr.json")
+    ap2.build_evidence([{"name": "a", "sd_jwt": tok({"alg": "ML-DSA-65"}, {"iss": "u"})}], p1, keys={"a": jwk})
+    ap2.build_evidence([{"name": "a", "sd_jwt": tok({"alg": "ML-DSA-65", "jwk": jwk}, {"iss": "u"})}], p2)
+    cases["ml-supplied"], cases["ml-header"] = (p1, []), (p2, [])
+    for tag, path in (("sup", p1), ("hdr", p2)):
+        base = _load(path)
+        def mut(name, f, base=base):
+            e = copy.deepcopy(base); f(e); cases["ml-%s-%s" % (tag, name)] = (w("ml_%s_%s" % (tag, name), json.dumps(rehash(e))), [])
+        k = lambda e: e["artifacts"][0]["key"]  # noqa: E731
+        other = _b64u(mldsa.MLDSA65PrivateKey.generate().public_key().public_bytes_raw())
+        mut("pub-other", lambda e: k(e)["jwk"].__setitem__("pub", other))
+        mut("pub-short", lambda e: k(e)["jwk"].__setitem__("pub", jwk["pub"][:-8]))
+        mut("pub-padded", lambda e: k(e)["jwk"].__setitem__("pub", jwk["pub"] + "="))
+        mut("priv", lambda e: k(e)["jwk"].__setitem__("priv", "AAAA"))
+        mut("alg-44", lambda e: k(e)["jwk"].__setitem__("alg", "ML-DSA-44"))
+        mut("alg-absent", lambda e: k(e)["jwk"].pop("alg"))
+        mut("kty-ec", lambda e: k(e)["jwk"].__setitem__("kty", "EC"))
+        mut("class-jwks", lambda e: k(e).__setitem__("provenance_class", "jwks_fetched"))
+        mut("class-chain", lambda e: (k(e).__setitem__("provenance_class", "chain_cnf"), k(e).__setitem__("chain_from", "a")))
+        mut("unknown-member", lambda e: k(e)["jwk"].__setitem__("zz", 1))
+        mut("sig-cut", lambda e: e["artifacts"][0].__setitem__("sd_jwt_compact", e["artifacts"][0]["sd_jwt_compact"][:-40] + "~"))
+        mut("header-es256", lambda e: e["artifacts"][0].__setitem__("sd_jwt_compact", tok({"alg": "ES256"}, {"iss": "u"})))
+    return cases
+
+
+def _status_cases(d, w):
+    """1.12.0 — SPEC §2.3: packs with a Status List Token snapshot (test_ap2_status_list.StatusMaker) and their mutants."""
+    from test_ap2_status_list import StatusMaker
+    sm, cases = StatusMaker(d, 21), {}
+    for n, kw in enumerate(({"vals": {3: 1}}, {"vals": {3: 2}, "bits": 2}, {"vals": {}}, {"vals": {3: 3}, "bits": 4},
+                            {"vals": {3: 0x80}, "bits": 8}, {"no_token": True}, {"status": "nope"}, {"status": {"other": {}}},
+                            {"vals": {3: 1}, "key": "supplied"})):
+        cases["st-%d" % n] = (sm.pack("st%d" % n, **kw), [])
+    base = _load(sm.pack("stbase", vals={3: 1}))
+    def mut(name, f):
+        e = copy.deepcopy(base); f(e); cases["st-" + name] = (w("st_" + name, json.dumps(rehash(e))), [])
+    sn = lambda e: e["status_snapshots"][0]  # noqa: E731
+    tok = base["status_snapshots"][0]["token"]
+    resign = lambda **k: sm.token(**k)  # noqa: E731
+    mut("idx-changed", lambda e: sn(e).__setitem__("idx", 4))
+    mut("uri-changed", lambda e: sn(e).__setitem__("uri", "https://x.example"))
+    mut("token-tampered", lambda e: sn(e).__setitem__("token", tok[:-3] + ("AAA" if tok[-3:] != "AAA" else "BBB")))
+    mut("token-two-parts", lambda e: sn(e).__setitem__("token", tok.rsplit(".", 1)[0]))
+    mut("token-not-ascii", lambda e: sn(e).__setitem__("token", tok + "\u00e9"))
+    mut("typ-wrong", lambda e: sn(e).__setitem__("token", resign(typ="jwt")))
+    mut("typ-case", lambda e: sn(e).__setitem__("token", resign(typ="application/StatusList+JWT")))
+    mut("alg-none", lambda e: sn(e).__setitem__("token", resign(alg="none")))
+    mut("crit", lambda e: sn(e).__setitem__("token", resign(crit=True)))
+    mut("sub-other", lambda e: sn(e).__setitem__("token", resign(sub="https://other.example")))
+    mut("no-iat", lambda e: sn(e).__setitem__("token", resign(iat=None)))
+    mut("iat-string", lambda e: sn(e).__setitem__("token", resign(iat="1")))
+    mut("expired", lambda e: sn(e).__setitem__("token", resign(exp=1000)))
+    mut("ttl-zero", lambda e: sn(e).__setitem__("token", resign(ttl=0)))
+    mut("bits-3", lambda e: sn(e).__setitem__("token", resign(bits=3)))
+    mut("bits-true", lambda e: sn(e).__setitem__("token", resign(bits=True)))
+    mut("lst-trailing", lambda e: sn(e).__setitem__("token", resign(trailing=True)))
+    mut("lst-truncated", lambda e: sn(e).__setitem__("token", resign(truncated=True)))
+    mut("lst-not-zlib", lambda e: sn(e).__setitem__("token", resign(lst="AAAA")))
+    mut("idx-out-of-bounds", lambda e: sn(e).__setitem__("token", resign(lst="eJwDAAAAAAE")))   # zlib of b"": an empty list
+    mut("extra-claim", lambda e: sn(e).__setitem__("token", resign(extra=True)))
+    mut("key-other", lambda e: sn(e)["key"].__setitem__("jwk", sm.other_jwk))
+    for m in ("d", "k", "priv"):
+        mut("key-private-" + m, lambda e, m=m: sn(e)["key"]["jwk"].__setitem__(m, "AA"))
+    for k, v in (("kty", "AKP"), ("crv", "P-384"), ("x", "AA"), ("x", 1), ("y", None)):
+        mut("key-%s-%s" % (k, v), lambda e, k=k, v=v: sn(e)["key"]["jwk"].__setitem__(k, v))
+    for t in (0, -1, 253402300799, 253402300800, 2 ** 53 - 1):
+        mut("iat-%d" % t, lambda e, t=t: sn(e).__setitem__("token", resign(iat=t)))
+    mut("captured-fetched-no-time", lambda e: sn(e).__setitem__("captured", "fetched"))
+    mut("fetched-time-supplied", lambda e: sn(e).__setitem__("fetched_utc", "2026-01-01T00:00:00Z"))
+    mut("unknown-key", lambda e: sn(e).__setitem__("zz", 1))
+    mut("unknown-key-in-key", lambda e: sn(e)["key"].__setitem__("zz", 1))
+    mut("source-other", lambda e: sn(e)["key"].__setitem__("source", "jwks"))
+    mut("artifact-absent", lambda e: sn(e).__setitem__("artifact", "nope"))
+    mut("duplicate", lambda e: e["status_snapshots"].append(copy.deepcopy(sn(e))))
+    mut("empty-list", lambda e: e.__setitem__("status_snapshots", []))
+    mut("created-not-a-date", lambda e: e.__setitem__("created_utc", "2026-02-30T00:00:00Z"))
+    mut("created-year-0", lambda e: e.__setitem__("created_utc", "0000-01-01T00:00:00Z"))
+    for k, v in (("idx", -1), ("idx", True), ("idx", "3"), ("uri", 1), ("captured", "Supplied"), ("token", None)):
+        mut("type-%s-%s" % (k, str(v)), lambda e, k=k, v=v: sn(e).__setitem__(k, v))
     return cases
 
 
@@ -982,6 +1181,10 @@ def main():
         only_nb = os.environ.get("AP2_ORACLE_ONLY_NB") == "1"   # the not_before cases alone (fast: the hand mutants of SPEC §12)
         if only_nb:
             cases = {k: v for k, v in cases.items() if k.startswith("nb-")}
+        only_v112 = os.environ.get("AP2_ORACLE_ONLY_V112") == "1"   # 1.12.0: the cases of the 1.12.0 rules alone (fast)
+        if only_v112:
+            cases = {k: v for k, v in cases.items() if k.startswith(V112_PREFIXES)}
+            only_nb = True   # the not_before function cases and the CLI table are not 1.12.0's
         declared = 0
         for name, (path, flags) in cases.items():
             if name in REFUSALS:   # declared reason, checked in each verifier (not only their agreement)
@@ -999,7 +1202,11 @@ def main():
             ok = py == js; diffs += 0 if ok else 1
             print(f"  [{'OK ' if ok else 'DIFF'}] {name:34} py={py} js={js}")
         n_nbf = 0
-        for name, py, js in nb_function_parity(tmp):   # 1.8.0 — SPEC §12: the window rule and the disclosures, called directly
+        n_pay = 0
+        for name, py, js in payments_parity(tmp):   # 1.12.0 — SPEC §14: the payment evaluation, receipt against receipt
+            ok = py == js; diffs += 0 if ok else 1; n += 1; n_pay += 1
+            print(f"  [{'OK ' if ok else 'DIFF'}] {name:34} met py={py.get('met')} js={js.get('met')} states={[e['state'] for e in py.get('evaluations', [])]}")
+        for name, py, js in ([] if only_v112 else nb_function_parity(tmp)):   # 1.8.0 — SPEC §12: the window rule and the disclosures, called directly
             ok = py == js; diffs += 0 if ok else 1; n += 1; n_nbf += 1
             print(f"  [{'OK ' if ok else 'DIFF'}] {name:34} py={json.dumps(py, sort_keys=True)[:160]} js={json.dumps(js, sort_keys=True)[:160]}")
         valid = os.path.join(ROOT, "spec", "vectors", "ap2", "valid_signed.json")
@@ -1021,7 +1228,7 @@ def main():
         print(f"  [WARN] declared divergences observed: {declared}/{len(DECLARED) + len(OPENSSL_VECTORS)} — the declaration no longer matches this machine"); diffs += 1
     n_vec = sum(1 for k in cases if k.startswith("vector-")); n_cli = 0 if only_nb else len(CLI)
     n_pos = sum(1 for k in cases if k in POSITIVE_CONTROLS)
-    print(f"decomposition: {n_vec} vector runs + {len(cases) - n_vec - n_pos} hostile files + {n_pos} positive controls + {n_nbf} not_before function cases + {n_cli} CLI cases = {n}")
+    print(f"decomposition: {n_vec} vector runs + {len(cases) - n_vec - n_pos} hostile files + {n_pos} positive controls + {n_nbf} not_before function cases + {n_pay} payment evaluations + {n_cli} CLI cases = {n}")
     print(f"disagreements: {diffs}/{n} (declared: {declared})"); return 1 if diffs else 0
 
 

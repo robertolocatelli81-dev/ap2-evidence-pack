@@ -1,7 +1,23 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright 2026 Roberto Locatelli -->
 
-# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.11.3 (2026-12-11)
+# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.12.0 (not released)
+
+> Revision 1.12.0 (not released; sources read on 2026-11-25): §2.2 (new), the AP2 mandate type of an artifact — declared at build, sealed
+> in the artifact entry as `mandate_type`, and checked against the `vct` of its Mandate Content by both verifiers
+> (`vct_missing`, `vct_mismatch`, `vct_form_unsupported`, `mandate_type_chain`: that artifact's error); §9.1, the new
+> member. A 1.11.1 verifier refuses a pack that carries `mandate_type` (unknown key in an artifact entry, §9.1); a pack
+> without it is read as by 1.11.1. §4.1 (new): an AP2 receipt's `reference` is defined twice by AP2 today (the
+> specification's text, the SDK and AP2 PR #406); for every receipt of a pack both verifiers report, by name, which
+> artifacts the value names under each definition (`receipt_references`), and choose neither; no verdict changes.
+> §14 (new): the payment evaluation profile — every closed AP2 mandate of a valid pack judged against the open mandates
+> it descends from under AP2's ten constraint rules, the budget and the recurrence counted over the payments of the pack
+> (`payments`, both verifiers); §1–§13 unchanged by it.
+> §2.3 (new): a mandate's Token Status List entry (draft-ietf-oauth-status-list-21) — the Status List Token sealed at build
+> in `status_snapshots`, read offline by both verifiers: the state at the token's `iat`, or `not_captured`; §9.1, the new
+> top-level member.
+> §2.4 (new): the issuer signature in ML-DSA-65 as RFC 9964 writes it for JOSE (`alg` "ML-DSA-65", `kty` "AKP"), beside
+> ES256, under a supplied key or the header `jwk`, in `build` and both verifiers; the RFC's Appendix A.1 example verifies.
 
 > Revision 1.11.3 (2026-12-11): §3.2 and §6 step 7, no certificate of a validated chain may be signed with MD5 or SHA-1, and the order
 > of the certificates the relying party supplies does not decide. The format and every vector are unchanged.
@@ -169,10 +185,11 @@ are those 1.1.0 corrected (r1–r11 in the CHANGELOG), and a verifier that appli
 | `name` | non-empty string, unique within the pack (a non-string, empty or duplicate name is a refusal at verify; duplicate names MUST reject at build) |
 | `sd_jwt_compact` | the EXACT compact serialization `issuer-JWT~disclosure*~[kb-jwt]` |
 | `header` | the decoded protected header: an informative copy that MUST be canonically equal (§3) to the header the verifier decodes from `sd_jwt_compact` — a copy that says something else is that artifact's error (1.4.0) |
-| `key` | `{"jwk": <P-256 JWK>, "provenance_class": <class>, ...}` — the snapshotted verification key |
+| `key` | `{"jwk": <P-256 JWK, or since 1.12.0 an ML-DSA-65 AKP JWK, §2.4>, "provenance_class": <class>, ...}` — the snapshotted verification key |
 | `resolved_claims` | payload with every `_sd` digest resolved to its disclosed claim |
 | `kb_jwt` | KB-JWT verification record (§6, `kb_verified`): closed object (§9.1) whose `present` MUST equal whether `sd_jwt_compact` carries a KB-JWT |
 | `verified_at_build` | build-time attestation: exactly `{"signature_ok": true, "disclosures_ok": true}` (§9.1 — a pack never carries a red light dressed as evidence) |
+| `mandate_type` | 1.12.0, OPTIONAL: the AP2 mandate type the builder declared for this artifact, one of the four strings of §2.2; when present, the `vct` of the Mandate Content MUST equal it (§2.2) |
 
 An artifact entry is a closed object (§9.1): a key outside this table is that artifact's error.
 
@@ -501,6 +518,136 @@ and the sixth for its `alg`, ES384); 145 tokens holding `~~` re-read from 15 pub
 every hop after the root verifies under the previous hop's `cnf.jwk` and these rules, 36 are refused by name; 1.8.0
 read none); three chains emitted by the AP2 SDK (two built and valid, the mixed one refused as the SDK refuses it).
 
+### 2.2 AP2 mandate type and `vct` (NORMATIVE, 1.12.0)
+
+**Source, read on 2026-11-25** (google-agentic-commerce/AP2 at `e1ea56db72a6385bce3e5c1112b3a56ce60acb43`, the head of
+`main` that day, last commit 2026-04-29): `docs/ap2/specification.md`, "Mandate Versioning": "Each AP2 Mandate type
+identifies its schema using the `vct` claim … Implementations MUST match the exact `vct` string, including the version
+suffix"; `docs/ap2/agent_authorization.md`: "*vct*: **REQUIRED**. A String uniquely identifying the Mandate Type";
+`payment_mandate.md` and `checkout_mandate.md`, "Type": "A closed Payment Mandate MUST use the value `mandate.payment.1`
+for the `vct` claim, and an open Payment Mandate MUST use the value `mandate.payment.open.1`" (checkout likewise,
+`mandate.checkout.1`, `mandate.checkout.open.1`); `code/sdk/schemas/ap2/*.json`: `vct` required, `const` that value. The
+SDK (`code/sdk/python/ap2/sdk/`) checks the `vct` against the TYPE ITS CALLER CHOOSES: `SdJwtMandate.from_sd_jwt` and
+`MandateClient.verify(payload_type=…)` validate the Mandate Content (`delegate_payload[0]`, or the payload) with that
+generated model, whose `vct` is a `Literal` of the type's value; `PaymentMandateChain.parse` / `CheckoutMandateChain.parse`
+read a two-hop chain as the open mandate, then the closed one, of the same family. A pack does not know which type a
+relying party expects of an artifact until the builder says it.
+
+**The member.** `build` takes, for any artifact of the build (a hop of a chain by its name `N.i`, §2.1), a mandate type
+(`--mandate-type NAME=VCT`, library `mandate_types={NAME: VCT}`), one of exactly:
+`mandate.checkout.1`, `mandate.checkout.open.1`, `mandate.payment.1`, `mandate.payment.open.1` (closed list: any other
+value, a name that is not an artifact of the build, or a name given twice is refused, no file). It is sealed as
+`mandate_type` in that artifact entry (inside the digest, §3).
+
+**The check** — at `build` (refused, no file) and at verify, once that artifact's signature verified and its resolved
+claims equal the recomputation (§6 step 2), each failure that artifact's error, its reason first:
+
+1. The Mandate Content is the one of §11.1 (the SDK's `from_sd_jwt`): `delegate_payload` holding exactly one object, else
+   the payload itself. A `delegate_payload` of another shape → `vct_form_unsupported`.
+2. No `vct` in it → `vct_missing`. AP2's text makes it REQUIRED; the SDK's models give `vct` a default, so the SDK accepts
+   a Mandate Content without one (declared divergence: this format follows the specification's REQUIRED).
+3. A `vct` that is not exactly the declared string (another value, another version suffix, another case, a non-string)
+   → `vct_mismatch`.
+4. When the artifact is a hop of a chain (`key.chain_from`, §2.1) and the hop it names carries a `mandate_type`, that
+   type MUST be an open one (`.open.1`) of the same family (`checkout` / `payment`) → else `mandate_type_chain`. A closed
+   mandate is a terminal hop (`MandateClient.present`: "closed mandates are terminal hops"), and the SDK's typed chains
+   are open-then-closed of one family.
+
+A `mandate_type` outside the four strings, or not a string, is that artifact's error (§9.1). When the check passes, the
+verifier's artifact entry carries `mandate_type` (both verifiers); without the member nothing is checked and nothing is
+written there — the receipt then says nothing about the type, and a relying party that needs it asks for packs built
+with it. An artifact WITHOUT a declared type whose payload carries a `vct` (any value: `com.emvco.dpc` is one AP2 itself
+shows, `agent_authorization.md`) is read as before: SD-JWT VC types are open-ended, and this format refuses an unknown
+type only where it was asked to check one.
+
+### 2.3 Token Status List snapshot (NORMATIVE, 1.12.0)
+
+**Source, read on 2026-11-25.** draft-ietf-oauth-status-list-21 (2026-11-19; the IETF datatracker says it is in the RFC
+Editor queue; text sha256 `21e4867a…f846`, the copy read). A Referenced Token names its entry with the claim
+`status: {"status_list": {"idx": <integer ≥ 0>, "uri": <string>}}` (§6.2); the Status List Token at `uri` is a JWT with
+`typ` `statuslist+jwt`, `sub` equal to that `uri`, `iat` REQUIRED, `exp` and `ttl` RECOMMENDED, and `status_list`
+`{"bits": 1|2|4|8, "lst": <base64url of a ZLIB-compressed byte array>}` (§4.1, §4.2, §5.1); the value of entry `idx` is
+the `bits` bits of the array at bit `idx × bits`, least significant first (§4.1); 0x00 VALID, 0x01 INVALID ("revoked,
+annulled, taken back, recalled or cancelled"), 0x02 SUSPENDED, 0x03 and 0x0C–0x0F application specific, the others
+reserved (§7.1). §8.4: "the status mechanism … only conveys information about the state of Referenced Tokens at the time
+the Status List Token was issued" — its `iat`. Why here: AP2 at `e1ea56d` has no revocation of a mandate (§11), and AP2
+#386 (open on 2026-11-25) asks for "the SD-JWT VC Status List pattern"; a dispute years later needs the state the
+mandate had THEN, which no endpoint will serve again.
+
+**The claim.** Read at the top level of the resolved claims (§6.2 puts it in the JWT Claims Set). `status` absent: nothing.
+`status` an object without `status_list`: another mechanism (§6.1 allows them), reported `{"state":
+"mechanism_not_supported"}`. `status` not an object, or `status_list` without a non-negative integer `idx` and a
+non-empty string `uri`: reported `{"state": "claim_malformed"}` (§8.3 step 1 fails: "no statement about the status … can
+be made"; the draft says the token SHOULD then be rejected — this format reports it and lets the relying party decide).
+Neither changes the pack's verdict.
+
+**The snapshot** — top-level member `status_snapshots` (inside the digest, §3), a non-empty list of closed objects
+(§9.1), at most one per artifact:
+
+| key | |
+|---|---|
+| `artifact` | the name of an artifact of the pack whose claim names a `status_list` |
+| `uri`, `idx` | that claim's values (equal to them, else `status_reference_mismatch`) |
+| `token` | the Status List Token, compact JWS, ASCII, as captured |
+| `key` | `{"jwk": <the Status Issuer's P-256 JWK: its kty, crv, x, y and a string kid, as §2 seals a supplied key; one given with a private member is refused>, "source": "supplied" \| "artifact_issuer"}` — given by the builder (`--status-key`), or the artifact's own issuer key |
+| `captured` | `"supplied"` (`--status-token NAME=FILE`: the caller fetched it) or `"fetched"` (`--status-fetch NAME`: `build` fetched it from `uri`, https only and a uri with no user information, §2; 1 MiB at most, `Accept: application/statuslist+jwt`) |
+| `fetched_utc` | with `"fetched"`, and only with it: when |
+
+`build` checks every snapshot exactly as verify does and refuses the pack (no file) when one fails; an artifact that names
+a `status_list` and has no token is built and listed in the result as `status_not_captured`.
+
+**The check** (both verifiers, offline: no network at verify), once the artifact's signature and claims verified (§6
+step 2); each failure that artifact's error, its reason first: the token is three base64url parts of JSON objects
+(`status_token_malformed`); no `crit` (`status_token_crit`, RFC 7515 §4.1.11); `alg` `ES256` and `typ` the media type
+`statuslist+jwt` compared as §13 compares it (`status_token_header`); `key.jwk` carries no private member of RFC 7518 §6 or
+RFC 9964 §3 (`issuer_key_private`) and is a P-256 key (`status_key_malformed`); the ES256 signature verifies under it
+(`status_token_signature_invalid`); `sub` equals the claim's `uri` (`status_token_sub_mismatch`, §8.3 step 4.a); `iat` an
+integer, `exp` an integer, `ttl` a positive integer when present, `status_list` with `bits` in {1, 2, 4, 8} and a string
+`lst` (`status_token_claims`); `exp`, when present, after the pack's `created_utc` — the capture time — else
+`status_token_expired_at_capture` (§8.3 step 4.c; `created_utc` must be a calendar time, `status_capture_time_invalid`);
+`lst` decodes and decompresses as ONE whole ZLIB stream, nothing after it (`status_list_malformed`), to at most 16 MiB
+(`status_list_too_large`: a short `lst` can inflate without bound); `idx` within the list (`status_index_out_of_bounds`,
+§8.3 step 6: "the Referenced Token MUST be rejected"). Other claims of the token are ignored ("The JWT MAY contain other
+claims", §5.1). A snapshot for an artifact that names no `status_list` is that artifact's error
+(`status_snapshot_without_status_list`).
+
+**The report** — the verifier's artifact entry carries `status`: `{"state": "valid" | "invalid" | "suspended" |
+"application_specific" | "reserved", "value", "at" (the token's `iat`, UTC; `null` outside the years 1970–9999), "iat", "exp", "uri", "idx", "captured",
+"key_source", "fetched_utc" (when fetched), "draft": "draft-ietf-oauth-status-list-21"}`, or `{"state": "not_captured",
+"uri", "idx"}`. The state is the one AT `at`, as the Status Issuer signed it; it says nothing about later. A status
+`invalid` does not make the pack invalid: the pack is evidence that the mandate was revoked at that time, which is what a
+dispute asks. The key is ES256 only (a Status List Token signed otherwise is `status_token_header`), and its provenance is
+the builder's declaration (`source`), as §2's `supplied`.
+
+### 2.4 Issuer signature in ML-DSA-65 (NORMATIVE, 1.12.0)
+
+**Source, read on 2026-11-25.** RFC 9964 (Proposed Standard, May 2026; rfc-editor.org lists no errata), "ML-DSA for JOSE
+and COSE": §3, the key type AKP — "The alg JSON Web Key (JWK) parameter … is REQUIRED for all AKP keys. The pub parameter
+contains public information and is REQUIRED. The priv parameter contains private information and MUST NOT be present in
+public keys"; §5, `alg` `ML-DSA-65`, `pub` the FIPS 204 public key (1952 bytes), signatures of 3309 bytes, "produced as
+described in Algorithm 2 of US NIST [FIPS-204]", "The ctx parameter MUST be the empty string"; §7.2, HashML-DSA is not
+used. Why here: a pack is read years later (README: dispute windows of 5–7 years), and AP2 #250 asks for post-quantum
+mandate signatures; this format's producer block has carried ML-DSA-65 since 1.0 (§5), the issuer's did not.
+
+**What is accepted.** An artifact whose signed header names `alg` `"ML-DSA-65"` is verified with ML-DSA-65 (pure, empty
+context) over the JWS signing input, under a key that is a supplied JWK (`--key`, class `supplied`) or the header's `jwk`
+(class `jwk_header`), an AKP key: `kty` `"AKP"`, `alg` `"ML-DSA-65"`, `pub` strict base64url of 1952 bytes, no `priv`;
+a supplied one is sealed as its `kty`, `alg`, `pub` and a string `kid`, as §2 seals an EC key.
+`ES256` stays as before; any other `alg` stays that artifact's error `issuer_alg_not_es256` (the 1.10.0 name, kept: the
+vector of §7 carries it). Reasons, each that artifact's error (a refusal at `build`): `issuer_key_alg_mismatch` (an AKP
+key under ES256, another key type under ML-DSA-65, or an AKP key whose `alg` is not `ML-DSA-65`), `issuer_key_private`
+(`priv` present), `issuer_key_malformed` (`pub` not 1952 bytes), `issuer_mldsa_key_source` (any other provenance class:
+a JWKS, an x5c chain, a chain hop's `cnf.jwk` are ES256 only in this revision), `issuer_mldsa_backend_absent` (a verifier
+without ML-DSA — Python `cryptography` before 48 or on an OpenSSL before 3.5 (cryptography's changelog, 48.0.0), Node whose OpenSSL is before 3.5 — gives no verdict on that artifact:
+never a pass). A KB-JWT and the hops of §2.1 stay ES256. A key is named by `kty`, `alg`, `pub` when it is AKP (RFC 9964
+§6, the members of its thumbprint), by `kty`, `crv`, `x`, `y` otherwise — everywhere this format compares two keys
+(§2 (d), §2 `jwk_header`, §11.3 step 4). `pub` and `priv` are registered JWK members (RFC 9964 §8.1.6), so §9.2 does not
+report them as ignored.
+
+**Vector.** RFC 9964 Appendix A.1, the ML-DSA-65 JOSE example (public key and JWS, copied unmodified in
+`spec/vectors/rfc9964/a1_mldsa65.json`): it verifies in both verifiers, a changed bit of the signature or of the signing
+input does not, and the RFC's thumbprint rule over `alg`, `kty`, `pub` gives its `kid`.
+
 ## 3. Canonicalisation and digest (NORMATIVE)
 
 `evidence_digest_sha256 = HEX(SHA-256(canonical_bytes))` where `canonical_bytes`
@@ -807,6 +954,47 @@ chain split by hand and its receipt (`spec/vectors/ap2_chains/pack_built_by_1.8.
 `binding_mismatch` under the first draft of this revision, which asked equality alone; it is `valid: true` with one entry
 in `bindings_not_recorded`, and `require_binding receipt->closed` is met.
 
+### 4.1 AP2 receipt `reference`: two definitions, both reported (NORMATIVE, 1.12.0)
+
+**The disagreement, read on 2026-11-25.** AP2 defines a receipt's `reference` twice, and the two are different values:
+
+- the specification (`docs/ap2/specification.md`, "Dispute", google-agentic-commerce/AP2 at `e1ea56d`, the head of
+  `main` that day): "The Payment Receipt reference MUST match the hash of the closed Payment Mandate. This is calculated
+  in the same manner as the `sd_hash` would be" (the Checkout Receipt likewise) — the hash of the closed mandate's
+  `issuer-JWT~disclosure*~`, the input of `sd_hash` (RFC 9901 §4.3.1);
+- the SDK at the same commit (`code/sdk/python/ap2/sdk/mandate.py`, `get_closed_mandate_jwt`: "Use the SHA-256 of this
+  string as the stable receipt reference"), and every sample that issues a receipt: the hash of the closed mandate's
+  issuer-signed JWT alone.
+
+AP2 issue #405 (opened 2026-11-23) measured the two on SDK output; PR #406 (opened 2026-11-24, open and not merged on
+2026-11-25, docs only, read at its head `3c2c41d6`) changes the specification's text to the SDK's rule, adds that the
+closed mandates' disclosures "MUST be kept with the dispute evidence and verified against the digests in their signed
+payloads", and says of the earlier form: "A verifier MAY recognize that form in evidence produced under the earlier text,
+and if it does, it MUST report which form matched." — what `receipt_references` does. The
+direction measured that day: the SDK, the open PR, ap2-protocol-js 0.1.0 (`computeReceiptReference` =
+SHA-256 of `getClosedMandateJwt`, Apache-2.0, read not run) and the AER-1 column joined on AP2 #402 count the issuer-JWT
+form; no implementation found computes the specification's form; @ar-agents/ap2 0.3.1 compares a reference the caller
+supplies and defines neither. The text of the specification is the one in force until #406 is merged.
+
+**What this format does.** It chooses neither in silence. For every artifact that verified (§6 step 2) whose resolved
+claims carry a top-level string `reference`, both verifiers write an entry of `receipt_references` (receipt member,
+absent when there is none; the reference `build` returns the same list):
+
+`{"in": <that artifact>, "reference": <the value>, "issuer_jwt": [<names>], "sd_hash": [<names>]}`
+
+- `issuer_jwt` lists, in pack order, every OTHER artifact that verified whose BASE64URL(SHA-256(ASCII of its
+  issuer-signed JWT, the first `~`-separated component of `sd_jwt_compact`)) equals the value;
+- `sd_hash` lists those whose BASE64URL(SHA-256(ASCII of `sd_jwt_compact` up to and including its last `~`)) equals it —
+  the SD-JWT without its KB-JWT, the input of `sd_hash`.
+
+Base64url without padding, compared byte for byte (a hex form, padding, the standard alphabet, a space are no match).
+Both lists empty: the value names no artifact of the pack under either definition. A name in both lists cannot occur
+(the two strings hashed always differ by at least one `~`). The member changes no verdict: `valid` and the states of
+§6.9 are as without it. The §4 bindings already record both forms as bindings (`over: issuer_jwt` is the SDK's; a
+binding without `over` is over the whole compact serialization, which is the specification's form exactly when the
+artifact has no KB-JWT), and `require_binding` (§6.9) can require either by naming the artifact. What a reader learns
+here and not there: WHICH definition a receipt used, by name, and that one of the two found nothing.
+
 ## 5. Producer signatures (NORMATIVE when present)
 
 ```json
@@ -899,7 +1087,7 @@ flags: `require_producer`, `require_pq`, `require_anchor`, and `min_anchors` (1.
    protected header (`crit` → RFC 7515 §4.1.11, unknown parameters ignored and reported); 1.7.3, compare every key source
    of the header that is not the source of the snapshotted key (§2 (d)): a `jwk` or `x5c` naming another key, or not a
    key, is that artifact's error, and the names go to `ignored.key_material`; verify the ES256 signature with
-   the snapshotted JWK over the JWS signing input — only when the signed header's `alg` is `"ES256"` (1.10.0, RFC 7515
+   the snapshotted JWK over the JWS signing input — only when the signed header's `alg` is `"ES256"` (or `"ML-DSA-65"`, 1.12.0, verified as §2.4 says; 1.10.0, RFC 7515
    §5.2 step 8: the signature is validated "in the manner defined for the algorithm being used, which MUST be accurately
    represented by the value of the `alg` (algorithm) Header Parameter"); any other value, or none, is that artifact's
    error `issuer_alg_not_es256`, as `build` already refused it. Up to 1.9.0 verify checked ES256 whatever the header
@@ -1227,7 +1415,14 @@ openssl ABSENT is neither: as in 1.5.x the field is `null` (`tsa_verified`, `cha
 Run every `spec/vectors/ap2/<name>.json` under the policy in
 `<name>.expected.json` and reproduce the `normative` block exactly
 (`run_ap2_conformance.py` does this for the reference; exit 0 = conformant).
-The set contains sixty-one vectors (1.11.0: + 2, the downgrade of §5 — `producer_pq_stripped_pinned`, `valid_signed`
+The set contains ninety vectors (1.12.0: + 29, `make_vectors_1120.py`, each expected block written by hand from the
+sections it states — §2.2: `mandate_type_declared`, valid, and `mandate_type_mismatch`, `mandate_type_version_suffix`,
+`mandate_type_chain`, `mandate_type_vct_missing`, each an artifact error; §2.3: `status_snapshots`, valid, the states `valid`,
+`invalid`, `suspended` and `not_captured`, eight artifact errors `status_*` and one refusal, `status_snapshot_unknown_key`;
+§2.4: `issuer_mldsa_valid` and `issuer_mldsa_signature_altered`, which need the ML-DSA-65 backend, and
+`issuer_mldsa_key_private`, `_length`, `_alg`, `_source`, which do not; §4.1: `receipt_references`, valid, a reference under
+each definition and under neither; §14: seven `payments_*`, valid packs whose payment evaluation is stated — among them a
+hidden budget, a payment after the open mandate's `exp`, a budget and a recurrence over three payments; 1.11.0: + 2, the downgrade of §5 — `producer_pq_stripped_pinned`, `valid_signed`
 with its `ml-dsa-65` entry removed and `scheme` set to `classical-only`, under both keys of `valid_signed` pinned and no
 other policy: not `valid`, `policy_ok` false, `producer_signature` `verified`, `policy.unmet` `trusted_producer_keys`;
 `valid: true` and `policy.unmet: []` under 1.10.0 in both verifiers, measured 2026-11-24 — and
@@ -1276,7 +1471,7 @@ whose `requires` tooling is absent is reported SKIP, honestly unverified. 1.5.4:
 cryptographic backends without which a verifier cannot reproduce the vector's `normative` block; this revision defines
 one, `"ml-dsa-65"` (a verifier that can check FIPS 204 ML-DSA-65 — the receipt's `mldsa_backend`, §6 step 6). A verifier
 without that backend reports such a vector SKIP — not a disagreement and never a pass — and does not claim conformance on
-it. Twenty-one vectors carry it (1.5.4: twelve; 1.6.0: also `digest_mismatch` and the three
+it. Twenty-three vectors carry it (1.12.0: + `issuer_mldsa_valid`, `issuer_mldsa_signature_altered`; 1.5.4: twelve; 1.6.0: also `digest_mismatch` and the three
 `producer_*_fails_*` vectors, whose `states` block depends on the backend, and five of the thirteen new vectors); which
 ones is MEASURED, not chosen: the reference verifier is run on every vector with and
 without its ML-DSA-65 backend, and the vectors it reproduces only with the backend are the ones marked
@@ -1296,7 +1491,11 @@ exit 2). When an
 `<name>.expected.json` carries a `report` block, a conformant verifier also reproduces it: today it
 holds `ignored`, the per-artifact list of names ignored under a standard's rule (§9.2), mapped
 onto the reference receipt's `artifacts[i].ignored`; since 1.5.0 it may also hold `refused`, the EXACT
-refusal text (§9.1/§3.3 fix its form), so a verifier that refuses for another reason does not pass.
+refusal text (§9.1/§3.3 fix its form), so a verifier that refuses for another reason does not pass. Since 1.12.0 it may
+also hold, each compared exactly: `errors`, per artifact the reason its error names first (`null` without an error,
+`"other"` when the text names none); `mandate_types` and `statuses`, per artifact the members of §2.2 and §2.3 (`null`
+where absent); `receipt_references` (§4.1); `payments`, the `evaluations`, `budgets` and `met` of §14.2 — a verifier that
+does not implement §14 reports those vectors SKIP and does not claim them.
 Independent implementations: open a PR to be listed in the README conformance table.
 
 
@@ -1337,13 +1536,13 @@ after JSON unescaping — `"subj\u0065ct"` IS `subject`).
 
 | Object | Keys (type) | Unknown / wrong type / missing MUST |
 |---|---|---|
-| top level | `evidence_format` (string, MUST), `subject` (string, MUST), `created_utc` (string, MUST), `artifacts` (list, MUST), `bindings` (list; absent reads as `[]`), `honest_scope` (string, MUST), `evidence_digest_sha256` (string, MUST), `rfc3161_timestamp` (object), `producer_signatures` (object), `anchors` (non-empty list, 1.5.0), `not_before` (object, 1.8.0, closed at every level as §12.2 states) | refusal |
+| top level | `evidence_format` (string, MUST), `subject` (string, MUST), `created_utc` (string, MUST), `artifacts` (list, MUST), `bindings` (list; absent reads as `[]`), `honest_scope` (string, MUST), `evidence_digest_sha256` (string, MUST), `rfc3161_timestamp` (object), `producer_signatures` (object), `anchors` (non-empty list, 1.5.0), `status_snapshots` (non-empty list of the closed objects of §2.3, each with its closed `key`, 1.12.0), `not_before` (object, 1.8.0, closed at every level as §12.2 states) | refusal |
 | `anchors[i]` (1.5.0) | `mechanism` (string, MUST, one of the mechanisms of §3.3: `"rfc3161"`); for `rfc3161`: `tsr_b64` (string, MUST), `tsa_url` (string), `note` (string); an entry that is not an object | refusal (an unknown `mechanism` is named: `anchors[i]: mechanism "x" is not defined by this revision (SPEC §3.3)`) |
 | `rfc3161_timestamp` | `anchored` (boolean, MUST), `tsr_b64` (string; when `anchored` is true and it is ABSENT the §6.4 rule applies: `rfc3161_verified: false`, not a refusal; when `anchored` is false and it is PRESENT: refusal, 1.10.0), `tsa_url` (string), `tsa` (string, 1.0–1.3 spelling), `note` (string) | refusal |
 | `producer_signatures` | `scheme` (`"hybrid"` or `"classical-only"`, MUST), `over` (`"evidence_digest_sha256"`, MUST), `signatures` (list, MUST) | refusal |
 | `producer_signatures.signatures[i]` | `sig_alg` (string, MUST), `public_key_b64` (string, MUST), `signature_b64` (string, MUST), `post_quantum` (boolean, MUST, `true` iff `sig_alg == "ml-dsa-65"`); an entry that is not an object | FAIL entry; an UNKNOWN key: refusal (1.6.0, below) |
 | `bindings[i]` | `in` (string), `claim` (string), `commits_to` (string), `encoding` (`"hex"` or `"b64url"`) — all four MUST; `over` (exactly `"issuer_jwt"`, 1.9.0, §4); an entry that is not an object | refusal |
-| `artifacts[i]` | `name` (non-empty string, MUST), `sd_jwt_compact` (string, MUST), `header` (object, MUST, canonically equal to the decoded protected header), `key` (object, MUST), `resolved_claims` (MUST, canonically equal to the recomputed claims), `kb_jwt` (object, MUST), `verified_at_build` (object, MUST) | artifact error (a `name` that is not a non-empty string stays a refusal, §2); an UNKNOWN key: refusal (1.6.0, below) |
+| `artifacts[i]` | `name` (non-empty string, MUST), `sd_jwt_compact` (string, MUST), `header` (object, MUST, canonically equal to the decoded protected header), `key` (object, MUST), `resolved_claims` (MUST, canonically equal to the recomputed claims), `kb_jwt` (object, MUST), `verified_at_build` (object, MUST), `mandate_type` (one of the four strings of §2.2, 1.12.0) | artifact error (a `name` that is not a non-empty string stays a refusal, §2); an UNKNOWN key: refusal (1.6.0, below) |
 | `artifacts[i].key` | `jwk` (object, MUST), `provenance_class` (string in the §2 enum, MUST), `note` (string), `x5c_chain_sha256` (list of strings), `jwks_url` (string), `jwks_sha256` (string), `fetched_utc` (string), `chain_from` (string, with `chain_cnf` only, 1.9.0, §2.1) | artifact error; an UNKNOWN key: refusal (1.6.0) |
 | `artifacts[i].kb_jwt` | `present` (boolean, MUST, equal to "the compact serialization ends with a KB-JWT"), `verified` (boolean or null), `signature_ok` (boolean), `sd_hash_ok` (boolean), `note` (string or null), `claims_recorded_not_validated` (object); each of `verified`, `signature_ok`, `sd_hash_ok`, `claims_recorded_not_validated` that is present MUST be canonically equal (§3) to the value the verifier recomputes from the KB-JWT (§6) — a recorded value the KB-JWT does not support, or a key the recomputation does not produce, is that artifact's error, like the `header` copy (added on review, 2026-10-11) | artifact error; an UNKNOWN key: refusal (1.6.0) |
 | `artifacts[i].verified_at_build` | `signature_ok` (exactly `true`, MUST), `disclosures_ok` (exactly `true`, MUST) | artifact error; an UNKNOWN key: refusal (1.6.0) |
@@ -2062,3 +2261,154 @@ draft-ietf-oauth-rfc8725bis is at -10, a draft, not in force) recommends explici
   said only that three were needed).
 
 The JavaScript verifier has no counterpart of these functions (they are not part of verifying a pack).
+
+## 14. Payment evaluation (profile `io.github.robertolocatelli81.payment-evaluation/1`, revision 1.12.0, 2026-11-25)
+
+Status: a profile of THIS repository, in its own namespace, not part of AP2 and not reviewed by AP2; both verifiers
+implement it (`ap2_evidence.py payments`, `evaluate_payments`; `verifiers/js/ap2-verify.mjs` `evaluatePayments`) and must
+give the same receipt (`verifiers/differential_oracle.py`, `test_ap2_payments.py`). §1–§13 are unchanged by it: it reads
+a pack that §6 found valid and changes none of its fields.
+
+**Why.** §11 compares two mandates; nothing judged a PAYMENT against the mandate it was made under. AP2 at `e1ea56d`
+writes how each constraint is evaluated (`docs/ap2/payment_mandate.md` and `checkout_mandate.md`, the "Evaluation"
+paragraphs, read on 2026-11-25), and two of them, `payment.budget` and `payment.agent_recurrence`, are about MORE than one
+payment: "the requested amount plus the total sum of amounts from previously closed Payment Mandates MUST be less than or
+equal to `max`"; "the current Payment Mandate is sufficiently separated in time from the previous presentation to meet
+the `frequency` definition, and the `max_occurrences` limit is greater than or equal to the current occurrences". A pack
+holding every payment made under one open mandate is where those sums can be checked after the fact, offline.
+
+### 14.1 What is evaluated
+
+The Mandate Content of every artifact is the one of §11.1. A CLOSED mandate is an artifact whose content's `vct` is
+`mandate.payment.1` or `mandate.checkout.1`; it is evaluated against EACH artifact up its chain (`key.chain_from`, §2.1,
+followed to the root) whose content's `vct` is the open type of the same family (`mandate.payment.open.1`,
+`mandate.checkout.open.1`) — every open mandate a delegation passed through binds the payment. A closed mandate with no
+such artifact up its chain is one entry `not_evaluated` / `open_mandate_not_in_pack`. ONE open mandate is one issuer JWT
+(§11.1's `issuer_jwt_hash`): the same open token at the root of several chains of the pack (each payment its own chain,
+as the SDK presents them) is one mandate, and its payments are counted together; the same closed mandate twice is one
+payment, counted once and named in `same_payment`.
+
+**What is hidden.** The agent chooses which disclosures of an SD-JWT it presents, so a constraint, a property or a member
+of a payment can be a digest with no disclosure. Such a digest inside the Mandate Content of O or of C is a result
+`disclosure` / `not_evaluated` / `undisclosed_digests` of the pair, whatever else is found: nothing is `met` with a
+constraint unseen. The exception is AP2's own: a hidden element of an `allowed` or `acceptable_items` array of O
+(`x-selectively-disclosable-array` in AP2's schemas, but for `payment.allowed_pisps`, read the same way here) — for a payment constraint with no revealed match it is
+`allowed_undisclosed`, for a checkout one AP2 says "revealed elements" and it is judged on those. A hidden sibling in
+`delegate_payload` is another mandate and is not looked at (§11.1).
+
+### 14.2 Receipt
+
+`ap2_evidence.py payments <pack> [--tsa-cert PEM] [--accept-integral-floats]` verifies the pack (§6, default policy, read
+once, from a private copy, as §11.2) and returns:
+
+| field | meaning |
+|---|---|
+| `payment_profile` | `"io.github.robertolocatelli81.payment-evaluation/1"` |
+| `admission`, `refusal_class`, `valid`, `time_anchor`, `existed_by` | as in §11.2 |
+| `evaluations` | one entry per (closed, open) pair, in artifact order: `closed`, `open` (or `null`), `kind` (`payment` / `checkout`), `state`, `results` |
+| `budgets` | one entry per open payment mandate with payments: `open` (the artifact names carrying it), `open_issuer_jwt_hash`, `payments` (each: `closed`, `amount`, `iat`, `issuer_jwt_hash`, `same_payment`), `order` (`iat` / `unknown`), `budget` and `recurrence` (one object per such constraint: `currency`, `max`, `max_minor`, `spent_minor`, `at` / `frequency`, `max_occurrences`, `count`, `at`) |
+| `met` | `true` iff `evaluations` is non-empty and every entry is `verified` |
+
+Each result is `{"check", "at", "state", "reason"}` (`at` a path in the open content; `reason` `null` when verified, or a
+note on a verified check). An entry's `state` is the highest of its results: `contradicted` > `not_evaluated` >
+`verified`. Nothing is evaluated when the pack is not `valid` (`evaluations: []`, `met: false`). Exit: `0` iff `met`, `1`
+otherwise, `2` usage, `74` as §6.10. The payment's own times are the `iat` of the closed hop — what the agent signed, not a
+proven time (§3.2 proves the pack's time, not each payment's).
+
+### 14.3 Payment constraints (open payment mandate O, closed payment C)
+
+Closed by construction: a constraint of a type outside the ten of §11.4 is `contradicted` / `unknown_constraint` (AP2,
+`agent_authorization.md`: "Any unknown Constraints MUST be treated as failing evaluation"); a checkout type in O
+`constraint_wrong_family`; a known type not of the §11.4 shape `constraint_malformed`; a known type with a name outside its
+list `not_evaluated` / `unknown_name`; a name of O outside `open_payment_mandate.json`, or of C outside
+`payment_mandate.json` (plus `iat`, `exp`, `cnf`), `not_evaluated` / `unknown_name`; this repository's restriction
+constraint (§11) is reported (`restriction_record_reported`) and judged by `restriction`. Merchants match as the SDK's
+`merchant_matches` at `e1ea56d`: by `id` when both carry a non-empty one, else by a non-empty `name` AND a non-empty
+`website`, both equal. A member C does not show is `closed_missing` only when C's content hides nothing at its top level
+(else `not_evaluated` / `undisclosed_digests`); one of the wrong JSON type, `null` included, is `closed_malformed`.
+
+| check | rule (`contradicted` reason; `not_evaluated` reason) |
+|---|---|
+| `mandate_time` (any open mandate, payment or checkout) | the closed hop's `iat` against the `exp` and the `iat` of O, in its payload and in its Mandate Content (`at`: `payload.exp`, `content.exp`, …), as the SDK's `sdjwt/chain.py` at `e1ea56d` judges them at the time of verification, with its default skew of 300 s: later than `exp` + 300 is `open_mandate_expired`, an O issued more than 300 s later is `before_open_mandate`; a non-integer `open_time_malformed` (or `closed_iat_unknown`), not evaluated |
+| `payment_amount` | a negative `amount` (AP2's `types/amount.json` sets no minimum and defines no negative payment): `not_evaluated` / `amount_negative` |
+| preset (`payee`, `payment_amount`, `payment_instrument`, `pisp`, `execution_date` present in O) | "The open Payment Mandate MAY optionally include any property from the closed Payment Mandate": C carries it (`closed_missing`) and equal — `payee` by merchant match, the others canonically (§3) (`preset_changed`) |
+| `payment.amount_range` | `payment_amount` an object with a string `currency` and an integer `amount` (`closed_missing`, `closed_malformed`); "The `currency` property … MUST match" — exactly, case included (`currency_mismatch`); `min` ≤ amount ≤ `max`, minor units (`below_min`, `above_max`) |
+| `payment.allowed_payees` | "The `payee` property … MUST be present in the `allowed` array": C's `payee` (`closed_missing`) matches an element (`not_allowed`; an empty array matches nothing) |
+| `payment.allowed_payment_instruments` | C's `payment_instrument` (`closed_missing`) has a string `id` equal to the `id` of an element (`not_allowed`) — the SDK's rule |
+| `payment.allowed_pisps` | "The PISP facilitating the transaction MUST be present in the `allowed` array": C's `pisp` (`closed_missing`) equal to an element on `domain_name`, `legal_name`, `brand_name`, three strings as `types/pisp.json` requires (`not_allowed`) — the SDK's rule |
+| `payment.execution_date` | C's `execution_date` "MUST be later than or equal to `not_before` … and earlier than or equal to `not_after`" (`before_window`, `after_window`); absent: `not_evaluated` / `execution_date_absent` (AP2 does not say); a bound in the other of the two §11.4 forms, or not a date: `not_evaluated` / `date_form` |
+| `payment.reference` | "The Checkout Mandate for the approved order MUST contain an open Checkout Mandate with a matching hash": an artifact of the pack whose content is `mandate.checkout.open.1` and whose hash under either form of §4.1 equals `conditional_transaction_id` (the reason names it and the form, `co/issuer_jwt`); none: `not_evaluated` / `checkout_not_in_pack` (the checkout may be outside the pack). SHA-256 only |
+| `payment.agent_recurrence` without `payment.budget` in O | `recurrence_without_budget` — AP2: budget "Defines the maximum total amount that can be spent when using the `payment.agent_recurrence` constraint"; the SDK and ap2-protocol-js refuse it too |
+
+### 14.4 Budget and recurrence, over the payments of the pack
+
+The payments of one open mandate are ordered by the `iat` of their closed hop (ties: artifact order). When one of them has
+no integer `iat` from 0 to 253402300799 (the years 1970–9999), `order` is `unknown`. The constraints are those of the first
+presentation of the open mandate that hides nothing (§14.1), else of the first; the amount of a payment is the one its
+first presentation to reveal `payment_amount` shows.
+
+- `payment.budget`: `max` is in MAJOR units (the SDK multiplies it by 100, @ar-agents/ap2 by the currency's divisor,
+  ap2-protocol-js by 100; AP2's example writes `1000.00`), converted with the ISO 4217 exponent of `currency` (EUR, USD,
+  GBP, CHF 2; JPY 0; another currency `not_evaluated` / `currency_exponent_unknown` — this package does not guess an
+  exponent). A payment in another currency is `currency_mismatch` and not summed; a negative amount is `amount_negative`
+  (`not_evaluated`) and not summed, so it never lowers the sum of the others; an amount not revealed is
+  `undisclosed_digests` (`not_evaluated`). In order, payment k is `verified` iff the
+  sum of the amounts up to it is ≤ `max` × 10^exponent, else `budget_exceeded`. Order unknown: all `verified` when the
+  total is within, else `not_evaluated` / `order_unknown`. A maximum beyond ±(2^53−1) in minor units (`max_minor` is then
+  `null`) or a total beyond 2^53−1 is `amount_out_of_range` (the integer range of §3.1, the same in both verifiers). `budgets[].budget[].spent_minor` is the total.
+- `payment.agent_recurrence`: payment k is `occurrences_exceeded` when k > `max_occurrences`; it is `frequency_too_close`
+  when its `iat` is earlier than the previous payment's `iat` plus one period: `DAILY` 1 day, `WEEKLY` 7 days, `BIWEEKLY` 14
+  days, `MONTHLY` / `QUARTERLY` / `ANNUALLY` 1 / 3 / 12 calendar months in UTC (the day clamped to the last of a shorter
+  month: 31 January + 1 month = 28 February; a time past the year 9999 is later than any `iat` ordered here), `ON_DEMAND` none. This is this package's reading of "sufficiently separated
+  in time … to meet the `frequency` definition", which AP2 does not define further (declared). Order unknown:
+  `order_unknown` whenever the count exceeds `max_occurrences` or the frequency is not `ON_DEMAND` with more than one
+  payment.
+
+What a `verified` budget proves: the payments IN THE PACK sum within the budget. A payment made under the same mandate and
+left out of the pack is not seen (§1: a pack proves what it contains). For a dispute, the party that holds every closed
+mandate of an open one builds the pack from all of them. Each payment carries its own copy of the open mandate, and every
+hop's `sd_hash` is a §4 binding to each identical copy, so `bindings` grows with the square of the payments under one open
+mandate presented the same way: measured 2026-11-25, a pack of 500 such payments is built and evaluated (12 s on Python
+3.13, this machine), one of 1000 exceeds the 64 MiB of §3.1 and `build` refuses it.
+
+### 14.5 Checkout constraints (open checkout mandate O, closed checkout C)
+
+C's `checkout_jwt` is read as the SDK's `extract_parsed_checkout_object` reads it — the payload decoded, the merchant's
+signature NOT verified (this package holds no merchant key: reported on the check `checkout_jwt` as
+`merchant_signature_not_verified`); a value that is not an ASCII string of three dot-separated parts whose payload is a
+JSON object under §3.1 is `checkout_jwt_malformed`, and `checkout_hash` must be BASE64URL(SHA-256(`checkout_jwt`))
+(`checkout_hash_mismatch`); either of the two under a digest with no disclosure is `undisclosed_digests`, not evaluated
+(AP2 makes `checkout_jwt` selectively disclosable). Unknown types, wrong family, shapes and names as §14.3.
+
+- `checkout.allowed_merchants`: "The Merchant MUST be present in the revealed elements of `allowed`. If … `allowed`
+  contains no revealed elements, the constraint is invalid": empty → `allowed_empty`; the checkout's `merchant`
+  (`closed_missing`) matches an element (`not_allowed`).
+- `checkout.line_items`: the checkout's `line_items` a list of `{"item": {"id": string}, "quantity": integer ≥ 1}`
+  (`closed_malformed`); the maximal flow of the graph AP2 describes ("an edge from the source to each `items` node with a
+  capacity equal to the quantity … from each Checkout item node to the sink with a capacity equal to the total quantity of
+  that item ID … infinite capacity between each `items` node and each Checkout item node that matches the revealed
+  `acceptable_items`") must equal both totals: "The constraint is met if the maximal flow equals the total constraint
+  `items` quantity and the total checkout `items` quantity" (`line_items_unmatched`). More than 256 `items` entries and
+  distinct checkout item ids together is `not_evaluated` / `line_items_too_many` (measured without the bound: 800 against 800 took 62 s in the reference). An empty `acceptable_items` matches
+  nothing ("revealed `acceptable_items`").
+
+### 14.6 Differential comparison with two other implementations (measured 2026-11-25)
+
+`verifiers/payment_rivals.py <node_modules>` runs this evaluation and the payment evaluators of @ar-agents/ap2 0.3.1 (MIT,
+`evaluatePaymentConstraint`, `evaluateBudgetWithRecurrence` with its `InMemoryBudgetTracker`) and ap2-protocol-js 0.1.0
+(Apache-2.0, `checkPaymentConstraints`) on generated cases of ONE constraint or ONE preset each (seed 1203, 600 cases),
+with the previous spend and uses given to each the way it takes them. Their code is run, not copied, and not shipped here.
+Every disagreement measured, with the sentence of AP2 it rests on (counts: this package / the other):
+
+| constraint | ap2-protocol-js | @ar-agents/ap2 |
+|---|---|---|
+| `payment.amount_range` | 70 agree, 0 disagree | 64 / 6: it compares `currency` ignoring case; AP2: "MUST match" |
+| `payment.allowed_payees` | 74 / 0 | 61 / 13: it matches by `id` alone, so a payee or an element with an empty `id` never matches; the SDK and this package fall back to `name` + `website` (AP2 says "MUST be present in the `allowed` array" and defines no matching: the SDK's rule is taken) |
+| `payment.allowed_payment_instruments` | 73 / 0 | 62 / 11: it also accepts an element with no `id` whose `type` equals the instrument's; AP2: the instrument "MUST be present in the `allowed` array" — an element naming a type is not that instrument |
+| `payment.allowed_pisps` | 73 / 0 | 60 / 13: it reads `pisp.id`, which the PISP type does not have (`types/pisp.json`: `legal_name`, `brand_name`, `domain_name`), so every PISP fails |
+| `payment.budget` | 68 / 1: JPY, which it multiplies by 100 (ISO 4217: JPY has no minor unit) | 67 / 2: the currency compared ignoring case |
+| `payment.agent_recurrence` | 72 / 13: 11 it refuses for the absence of `payment.amount_range` (the SDK's rule; AP2 writes no such requirement — reported here only through the budget rule, §14.3); 2 `frequency_too_close` here, it does not evaluate `frequency` | 66 / 19: 15 the budget's currency ignoring case; 4 `frequency_too_close` here, where it measures a month as 30 days |
+| `payment.execution_date` | 47 / 0; 30 `not_evaluated` here (25 absent date, which it passes; 5 two date forms it compares as strings) | 47 / 0; 30 `not_evaluated` here (an absent date it replaces with the current time) |
+| preset | 66 / 13: it does not compare a preset `pisp` (7 missing, 6 changed); AP2's "MAY optionally include any property" gives no exception | 21 / 58: its constraint evaluator compares no preset |
+
+No case made either of them crash. The cases are the generator's, not traffic; the counts depend on its proportions.

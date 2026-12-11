@@ -13,6 +13,7 @@
 // Usage: ap2-verify.mjs <evidence.json> [--trusted-producer-key ALG=B64]... [--require-producer] [--require-pq] [--require-anchor] [--min-anchors N] [--tsa-cert PEM] [--trust-set-complete] [--accept-integral-floats]
 import { statSync, accessSync, readFileSync, openSync, fstatSync, readSync, closeSync, writeSync, constants as FS } from "node:fs";
 import { createHash, createPublicKey, verify as cryptoVerify } from "node:crypto";
+import { inflateSync } from "node:zlib";
 
 const MAX_DEPTH = 512, MAX_BYTES = 64 * 1024 * 1024, SAFE = 2 ** 53 - 1;
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -131,7 +132,7 @@ function resolveDisclosures(payload, disclosures, census = null) {
   for (const d of disclosures) { let arr; try { arr = jsonOf(b64uDecode(d)); } catch (e) { throw new Refused("malformed disclosure: " + e.message); }
     if (!Array.isArray(arr) || ![2, 3].includes(arr.length)) throw new Refused("disclosure must be [salt,name,value] or [salt,value]");
     const dig = b64u(sha256(Buffer.from(d, "ascii"))); if (byDigest.has(dig)) throw new Refused("duplicate disclosure digest"); byDigest.set(dig, arr); }
-  const used = new Set(); const seen = new Set();
+  const used = new Set(); const seen = new Set(); const hidden = new Set();   // hidden: 1.12.0 (SPEC §14.1), the resolved containers holding a digest with no disclosure
   // 1.7.0 — SPEC §6 step 2: a digest value encountered more than once (an `_sd` entry or an array placeholder, in the payload or inside a disclosed
   // value, matched or decoy) is refused at the second encounter, before anything under it is resolved (RFC 9901 §7.1 step 4; up to 1.6.0 a
   // repeated placeholder expanded the mandate twice); a disclosed claim named `_sd` or `...` is refused (§7.1 step 3.c.ii.2; up to 1.6.0 inserted as a claim)
@@ -147,17 +148,36 @@ function resolveDisclosures(payload, disclosures, census = null) {
       if (Object.hasOwn(node, "_sd_alg") && depth > 1) throw new Refused("sd_alg_not_top_level: a key _sd_alg below the top level of the issuer payload (RFC 9901 §4.1.1, rejected fail-closed)");
       for (const k of Object.keys(node)) { if (k === "_sd" || k === "_sd_alg") continue; out[k] = yield [node[k], depth + 1]; }
       const sd = "_sd" in node ? node._sd : []; if (!Array.isArray(sd) || sd.some((x) => typeof x !== "string")) throw new Refused("_sd must be a list of digest strings");
-      for (const dig of sd) { meet(dig); if (byDigest.has(dig)) { const arr = byDigest.get(dig); if (arr.length !== 3) throw new Refused("object disclosure must be [salt,name,value]"); if (typeof arr[1] !== "string") throw new Refused("disclosed claim name must be a string"); if (arr[1] === "_sd" || arr[1] === "...") throw new Refused("disclosed claim name is reserved (RFC 9901 §7.1 step 3.c.ii.2, rejected fail-closed)"); if (arr[1] in out) throw new Refused("disclosed claim collides"); out[arr[1]] = yield [arr[2], depth + 1]; used.add(dig); } }
+      for (const dig of sd) { meet(dig); if (byDigest.has(dig)) { const arr = byDigest.get(dig); if (arr.length !== 3) throw new Refused("object disclosure must be [salt,name,value]"); if (typeof arr[1] !== "string") throw new Refused("disclosed claim name must be a string"); if (arr[1] === "_sd" || arr[1] === "...") throw new Refused("disclosed claim name is reserved (RFC 9901 §7.1 step 3.c.ii.2, rejected fail-closed)"); if (arr[1] in out) throw new Refused("disclosed claim collides"); out[arr[1]] = yield [arr[2], depth + 1]; used.add(dig); } else hidden.add(out); }
       return out; }
-    if (Array.isArray(node)) { const out = []; for (const item of node) { if (item !== null && typeof item === "object" && !Array.isArray(item) && Object.keys(item).length === 1 && "..." in item) { const dig = item["..."]; if (typeof dig !== "string") throw new Refused("array disclosure placeholder must be a digest string"); meet(dig); if (byDigest.has(dig)) { const arr = byDigest.get(dig); if (arr.length !== 2) throw new Refused("array disclosure must be [salt,value]"); out.push(yield [arr[1], depth + 1]); used.add(dig); } } else out.push(yield [item, depth + 1]); } return out; }
+    if (Array.isArray(node)) { const out = []; for (const item of node) { if (item !== null && typeof item === "object" && !Array.isArray(item) && Object.keys(item).length === 1 && "..." in item) { const dig = item["..."]; if (typeof dig !== "string") throw new Refused("array disclosure placeholder must be a digest string"); meet(dig); if (byDigest.has(dig)) { const arr = byDigest.get(dig); if (arr.length !== 2) throw new Refused("array disclosure must be [salt,value]"); out.push(yield [arr[1], depth + 1]); used.add(dig); } else hidden.add(out); } else out.push(yield [item, depth + 1]); } return out; }
     return node;
   }
   function run(root) { const stack = [walk(root, 1)]; let value;
     while (stack.length) { const r = stack[stack.length - 1].next(value); if (r.done) { stack.pop(); value = r.value; } else { stack.push(walk(r.value[0], r.value[1])); } }   // a fresh generator ignores the value of its first next()
     return value; }
   const resolved = run(payload); for (const dig of byDigest.keys()) if (!used.has(dig)) throw new Refused("disclosure(s) match no digest");
-  if (census !== null) census.reserved = reservedDots;
+  if (census !== null) { census.reserved = reservedDots; census.hidden = hidden; }
   return resolved;
+}
+// 1.12.0 — SPEC §2.4: the issuer signature under ES256 or ML-DSA-65 (RFC 9964), the reference's verify_issuer
+const ISSUER_ALGS = ["ES256", "ML-DSA-65"];
+const keyFields = (jwk) => (isObj(jwk) && jwk.kty === "AKP" ? ["kty", "alg", "pub"] : ["kty", "crv", "x", "y"]);
+function akpPublicKey(jwk) {   // RFC 9964 §3/§5: kty AKP, alg ML-DSA-65 (REQUIRED), pub 1952 bytes, no priv
+  if (!isObj(jwk) || jwk.kty !== "AKP") throw new Refused("issuer_key_alg_mismatch: alg ML-DSA-65 needs a JWK with kty AKP (RFC 9964 §3)");
+  if (jwk.alg !== "ML-DSA-65") throw new Refused("issuer_key_alg_mismatch: the AKP key's alg is not ML-DSA-65 (RFC 9964 §3: alg is REQUIRED)");
+  if (Object.hasOwn(jwk, "priv")) throw new Refused("issuer_key_private: the AKP key carries priv, which MUST NOT be in a public key (RFC 9964 §3)");
+  let pub = Buffer.alloc(0); try { if (typeof jwk.pub === "string") pub = b64uDecode(jwk.pub); } catch { pub = Buffer.alloc(0); }
+  if (pub.length !== 1952) throw new Refused("issuer_key_malformed: pub is not the base64url of a 1952-byte ML-DSA-65 key (RFC 9964 §5)");
+  return pub;
+}
+export function verifyIssuer(alg, signingInput, signature, jwk) {
+  if (alg === "ES256") { if (isObj(jwk) && jwk.kty === "AKP") throw new Refused("issuer_key_alg_mismatch: alg ES256 with an AKP key"); return es256Verify(signingInput, signature, jwk); }
+  if (alg !== "ML-DSA-65") throw new Refused("issuer_alg_not_es256: the signed header names " + JSON.stringify(alg).slice(0, 30) + ", neither ES256 nor ML-DSA-65 (SPEC §2.4)");
+  const pub = akpPublicKey(jwk);
+  if (!HAVE_MLDSA) throw new Refused("issuer_mldsa_backend_absent: this verifier cannot check ML-DSA-65 (Node with OpenSSL >= 3.5 needed): no verdict on this artifact");
+  if (signature.length !== 3309) return false;
+  try { return cryptoVerify(null, signingInput, createPublicKey({ key: Buffer.concat([MLDSA65_SPKI_PREFIX, pub]), format: "der", type: "spki" }), signature); } catch { return false; }
 }
 function es256Verify(signingInput, signature, jwk) {
   if (!jwk || typeof jwk !== "object" || Array.isArray(jwk) || jwk.kty !== "EC" || jwk.crv !== "P-256" || typeof jwk.x !== "string" || typeof jwk.y !== "string") throw new Refused("jwk is not EC P-256");
@@ -319,7 +339,7 @@ const PROVENANCE_CLASSES = new Set(["supplied", "x5c_header", "jwk_header", "jwk
 // reported). Measured 2026-10-10 on 1.3.0: a key nobody defined inside rfc3161_timestamp, the producer block or a signature entry
 // was accepted with valid: true and no trace in the receipt. Same lists, same three messages as the reference.
 const JOSE_HEADER_REGISTERED = new Set(["alg", "jku", "jwk", "kid", "x5u", "x5c", "x5t", "x5t#S256", "typ", "cty", "crit"]);   // RFC 7515 §4.1, RFC 7519 §5
-const JWK_REGISTERED = new Set(["kty", "use", "key_ops", "alg", "kid", "x5u", "x5c", "x5t", "x5t#S256", "crv", "x", "y", "d"]);   // RFC 7517 §4, RFC 7518 §6.2
+const JWK_REGISTERED = new Set(["kty", "use", "key_ops", "alg", "kid", "x5u", "x5c", "x5t", "x5t#S256", "crv", "x", "y", "d", "pub", "priv"]);   // pub, priv: RFC 9964 §8.1.6   // RFC 7517 §4, RFC 7518 §6.2
 const CNF_REGISTERED = new Set(["jwk", "jwe", "jku", "kid"]);                                                                     // RFC 7800 §3.1
 const KB_CLAIMS_REGISTERED = new Set(["iss", "sub", "aud", "exp", "nbf", "iat", "jti", "nonce", "sd_hash"]);                      // RFC 7519 §4.1, RFC 9901 §4.3
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -334,14 +354,18 @@ const T = {
 const TOP_KEYS = { evidence_format: [T.str, 1], subject: [T.str, 1], created_utc: [T.str, 1], artifacts: [T.list, 1], bindings: [T.list, 0], honest_scope: [T.str, 1],
                    evidence_digest_sha256: [T.str, 1], rfc3161_timestamp: [T.obj, 0], producer_signatures: [T.obj, 0],
                    anchors: [[(v) => isList(v) && v.length > 0, "a non-empty list"], 0],   // 1.5.0 — SPEC §3.3
-                   not_before: [T.obj, 0] };   // 1.8.0 — SPEC §12
+                   not_before: [T.obj, 0],   // 1.8.0 — SPEC §12
+                   status_snapshots: [[(v) => isList(v) && v.length > 0, "a non-empty list"], 0] };   // 1.12.0 — SPEC §2.3
 const ANCHOR_MECHANISMS = ["rfc3161"];   // SPEC §3.3: the mechanisms this revision defines; any other is a refusal naming it
 const ANCHOR_RFC3161_KEYS = { mechanism: [[(v) => v === "rfc3161", '"rfc3161"'], 1], tsr_b64: [T.str, 1], tsa_url: [T.str, 0], note: [T.str, 0] };
 const DIGEST_EXCLUDED = ["evidence_digest_sha256", "rfc3161_timestamp", "producer_signatures", "anchors"];   // SPEC §3 (1.5.0: + anchors)
 const RFC3161_KEYS = { anchored: [T.bool, 1], tsr_b64: [T.str, 0], tsa_url: [T.str, 0], tsa: [T.str, 0], note: [T.str, 0] };   // tsr_b64 ABSENT under anchored: §6.4, rfc3161_verified false
 const PRODUCER_KEYS = { scheme: [T.scheme, 1], over: [T.over, 1], signatures: [T.list, 1] };
 const BINDING_KEYS = { in: [T.str, 1], claim: [T.str, 1], commits_to: [T.str, 1], encoding: [T.enc, 1], over: [[(v) => v === "issuer_jwt", '"issuer_jwt"'], 0] };   // over: 1.9.0 (SPEC §4)
-const ARTIFACT_KEYS = { name: [T.str, 1], sd_jwt_compact: [T.str, 1], header: [T.obj, 1], key: [T.obj, 1], resolved_claims: [T.any, 1], kb_jwt: [T.obj, 1], verified_at_build: [T.obj, 1] };
+// 1.12.0 — SPEC §2.2: the vct values of AP2 at e1ea56d ("Implementations MUST match the exact vct string"); closed
+const AP2_MANDATE_TYPES = ["mandate.checkout.1", "mandate.checkout.open.1", "mandate.payment.1", "mandate.payment.open.1"];
+const ARTIFACT_KEYS = { name: [T.str, 1], sd_jwt_compact: [T.str, 1], header: [T.obj, 1], key: [T.obj, 1], resolved_claims: [T.any, 1], kb_jwt: [T.obj, 1], verified_at_build: [T.obj, 1],
+  mandate_type: [[(v) => typeof v === "string" && AP2_MANDATE_TYPES.includes(v), "one of " + AP2_MANDATE_TYPES.join(", ")], 0] };
 const KEY_KEYS = { jwk: [T.obj, 1], provenance_class: [T.str, 1], note: [T.str, 0], x5c_chain_sha256: [T.listOfStr, 0], jwks_url: [T.str, 0], jwks_sha256: [T.str, 0], fetched_utc: [T.str, 0], chain_from: [T.str, 0] };   // chain_from: 1.9.0 (SPEC §2.1)
 const KB_COPY_KEYS = { present: [T.bool, 1], verified: [T.boolOrNull, 0], signature_ok: [T.bool, 0], sd_hash_ok: [T.bool, 0], note: [T.strOrNull, 0], claims_recorded_not_validated: [T.obj, 0] };
 const VAB_KEYS = { signature_ok: [T.isTrue, 1], disclosures_ok: [T.isTrue, 1] };
@@ -379,7 +403,7 @@ function checkProvenance(pc, parsed, key) {   // returns: is this key SELF-ASSER
   const jwk = key.jwk ?? {};
   if (pc === "jwk_header") {
     const hj = header.jwk;
-    if (!hj || typeof hj !== "object" || Array.isArray(hj) || ["kty", "crv", "x", "y"].some((f) => hj[f] !== jwk[f])) throw new Refused("provenance_class jwk_header but the signed header carries no matching jwk");
+    if (!hj || typeof hj !== "object" || Array.isArray(hj) || keyFields(jwk).some((f) => hj[f] !== jwk[f])) throw new Refused("provenance_class jwk_header but the signed header carries no matching jwk");
     return { selfAsserted: true, ident: null };
   }
   const x5c = header.x5c;
@@ -409,7 +433,7 @@ function checkProvenance(pc, parsed, key) {   // returns: is this key SELF-ASSER
 // otherwise that artifact's error — this format's choice, the reference does the same
 const HEADER_KEY_SOURCES = ["jku", "jwk", "x5u", "x5c"];
 const SOURCE_OF_CLASS = { jwk_header: "jwk", x5c_header: "x5c" };
-const sameKey = (a, b) => isObj(a) && isObj(b) && ["kty", "crv", "x", "y"].every((f) => a[f] === b[f]);
+const sameKey = (a, b) => isObj(a) && isObj(b) && a.kty === b.kty && keyFields(a).every((f) => a[f] === b[f]);
 function keyMaterialNotUsed(header, pc) { const used = SOURCE_OF_CLASS[pc]; return HEADER_KEY_SOURCES.filter((k) => Object.hasOwn(header, k) && k !== used).sort(cmp); }
 function reconcileUnusedHeaderKeys(header, jwk, pc) {
   const used = SOURCE_OF_CLASS[pc];
@@ -462,6 +486,85 @@ function checkChainHop(parsed, resolved, prevCompact) {   // the reference's che
   if (term && parsed.kbJwt) throw new Refused("chain_kb_jwt_after_terminal_hop: a KB-JWT ends the chain, so its last hop must be a KB-SD-JWT+KB (typ kb-sd-jwt+kb), not a terminal kb+sd-jwt (draft-ietf-oauth-delegate-sd-jwt-00 §6 step 4.2, SPEC §2.1)");
   if (term && !Object.hasOwn(resolved, "iat")) throw new Refused("chain_terminal_without_iat: a terminal hop (kb+sd-jwt) must carry iat (SPEC §2.1)");
   return { binding: has[0], terminal: term };
+}
+function mandateForm(resolved) {   // the reference's _mandate_form (SPEC §11.1): delegate_payload of exactly one object, else the payload
+  if (!isObj(resolved)) return [null, null];
+  if (!Object.hasOwn(resolved, "delegate_payload")) return ["payload", resolved];
+  const dp = resolved.delegate_payload; return Array.isArray(dp) && dp.length === 1 && isObj(dp[0]) ? ["delegate_payload", dp[0]] : [null, null];
+}
+function checkMandateType(declared, resolved, prevDeclared) {   // 1.12.0 — SPEC §2.2, the reference's check_mandate_type
+  const [form, content] = mandateForm(resolved);
+  if (form === null) throw new Refused("vct_form_unsupported: delegate_payload is not a list of exactly one object (SPEC §2.2)");
+  if (!Object.hasOwn(content, "vct")) throw new Refused("vct_missing: the Mandate Content has no vct, declared " + declared + " (SPEC §2.2)");
+  if (content.vct !== declared) throw new Refused("vct_mismatch: declared " + declared + ", the Mandate Content has " + JSON.stringify(content.vct).slice(0, 40) + " (SPEC §2.2)");
+  if (prevDeclared !== null && prevDeclared !== undefined && (!prevDeclared.endsWith(".open.1") || prevDeclared.split(".")[1] !== declared.split(".")[1]))
+    throw new Refused("mandate_type_chain: " + declared + " cannot follow " + prevDeclared + " (SPEC §2.2)");
+}
+function receiptReferences(arts) {   // 1.12.0 — SPEC §4.1, the reference's receipt_references: both definitions, never one chosen
+  const byIssuerJwt = new Map(), bySdHash = new Map(); const add = (m, k, n) => { if (m.has(k)) m.get(k).push(n); else m.set(k, [n]); };
+  for (const a of arts) { add(byIssuerJwt, b64u(sha256(Buffer.from(a.compact.split("~")[0], "ascii"))), a.name); add(bySdHash, b64u(sha256(Buffer.from(a.compact.slice(0, a.compact.lastIndexOf("~") + 1), "ascii"))), a.name); }
+  const out = [];
+  for (const a of arts) { const rc = a.resolved; if (!isObj(rc) || typeof rc.reference !== "string") continue; const v = rc.reference;
+    out.push({ in: a.name, reference: v, issuer_jwt: (byIssuerJwt.get(v) ?? []).filter((n) => n !== a.name), sd_hash: (bySdHash.get(v) ?? []).filter((n) => n !== a.name) }); }
+  return out;
+}
+// ---- Token Status List snapshot (SPEC §2.3, 1.12.0): the reference's status_reference / check_status_snapshot ----
+const JWK_PRIVATE = ["d", "p", "q", "dp", "dq", "qi", "oth", "k", "priv"];   // RFC 7518 §6.2.2, §6.3.2, §6.4; RFC 9964 §3
+const MAX_EPOCH = 253402300799;   // 9999-12-31T23:59:59Z
+const STATUS_NAMES = { 0: "valid", 1: "invalid", 2: "suspended" };
+const MAX_STATUS_LIST_BYTES = 16 * 1024 * 1024;
+const SNAP_KEYS = { artifact: [[(v) => typeof v === "string" && v !== "", "a non-empty string"], 1], uri: [T.str, 1],
+  idx: [[(v) => Number.isSafeInteger(v) && v >= 0, "a non-negative integer"], 1], token: [T.str, 1], key: [T.obj, 1],
+  captured: [[(v) => v === "fetched" || v === "supplied", '"fetched" or "supplied"'], 1], fetched_utc: [T.str, 0] };
+const SNAP_KEY_KEYS = { jwk: [T.obj, 1], source: [[(v) => v === "supplied" || v === "artifact_issuer", '"supplied" or "artifact_issuer"'], 1] };
+function statusReference(resolved) {
+  if (!isObj(resolved) || !Object.hasOwn(resolved, "status")) return null;
+  const st = resolved.status; if (!isObj(st)) return "malformed";
+  if (!Object.hasOwn(st, "status_list")) return "other";
+  const sl = st.status_list;
+  if (!(isObj(sl) && Number.isSafeInteger(sl.idx) && sl.idx >= 0 && typeof sl.uri === "string" && sl.uri)) return "malformed";
+  return [sl.uri, sl.idx];
+}
+const sameMedia = (a, b) => { const x = mediaType(a), y = mediaType(b); return x !== null && y !== null && JSON.stringify(x) === JSON.stringify(y); };
+export function statusListValue(lst, bits, idx) {   // the reference's status_list_value (draft-21 §4.1, §8.3 steps 5-6)
+  let raw; try { raw = b64uDecode(lst); } catch (e) { throw new Refused("status_list_malformed: lst " + String(e.message ?? e)); }
+  let data;
+  try { const r = inflateSync(raw, { info: true, maxOutputLength: MAX_STATUS_LIST_BYTES }); data = r.buffer; if (r.engine.bytesWritten !== raw.length) throw new Error("trailing"); }
+  catch (e) { if (e.code === "ERR_BUFFER_TOO_LARGE") throw new Refused("status_list_too_large: more than " + MAX_STATUS_LIST_BYTES + " bytes once decompressed (SPEC §2.3)");
+    throw new Refused("status_list_malformed: the ZLIB stream is not whole (draft-21 §4.1 step 4)"); }
+  const pos = idx * bits;
+  if (Math.floor(pos / 8) >= data.length) throw new Refused("status_index_out_of_bounds: idx is beyond the list (draft-21 §8.3 step 6: the token MUST be rejected)");
+  const value = (data[Math.floor(pos / 8)] >> (pos % 8)) & ((1 << bits) - 1);
+  return value;
+}
+function checkStatusSnapshot(snap, [uri, idx], capturedAt) {
+  if (snap.uri !== uri || snap.idx !== idx) throw new Refused("status_reference_mismatch: the snapshot's uri/idx are not the artifact's status_list (SPEC §2.3)");
+  const tok = snap.token; const parts = /^[\x00-\x7f]*$/.test(tok) ? tok.split(".") : [];
+  if (parts.length !== 3) throw new Refused("status_token_malformed: not a compact JWS of three parts (draft-21 §5.1)");
+  let header, payload, sig;
+  try { header = jsonOf(b64uDecode(parts[0])); payload = jsonOf(b64uDecode(parts[1])); sig = b64uDecode(parts[2]); }
+  catch (e) { throw new Refused("status_token_malformed: " + String(e.message ?? e)); }
+  if (!isObj(header) || !isObj(payload)) throw new Refused("status_token_malformed: header and payload must be objects (RFC 7519 §7.2)");
+  if (Object.hasOwn(header, "crit")) throw new Refused("status_token_crit: a crit header parameter is not understood (RFC 7515 §4.1.11)");
+  const why = !Object.hasOwn(header, "alg") ? "alg_missing" : typeof header.alg !== "string" ? "alg_not_string" : header.alg !== "ES256" ? "alg_not_allowed"
+    : !Object.hasOwn(header, "typ") ? "typ_missing" : typeof header.typ !== "string" ? "typ_not_string" : !sameMedia(header.typ, "statuslist+jwt") ? "typ_mismatch" : null;
+  if (why) throw new Refused("status_token_header: " + why + " (typ statuslist+jwt, alg ES256; draft-21 §5.1)");
+  for (const m of JWK_PRIVATE) if (Object.hasOwn(snap.key.jwk, m)) throw new Refused("issuer_key_private: the snapshot's key carries " + m + ", a private key member (RFC 7518 §6, RFC 9964 §3); give its public half");
+  let sigOk; try { sigOk = es256Verify(Buffer.from(parts[0] + "." + parts[1], "ascii"), sig.length === 64 ? sig : Buffer.alloc(64), snap.key.jwk); }   // a signature of another length is no signature, as in the reference
+  catch (e) { throw new Refused("status_key_malformed: not a P-256 key: " + String(e.message ?? e) + " (SPEC §2.3)"); }
+  if (!sigOk) throw new Refused("status_token_signature_invalid: the Status List Token does not verify under the snapshot's key (draft-21 §5.1 rule 2)");
+  if (payload.sub !== uri) throw new Refused("status_token_sub_mismatch: sub is not the referenced token's uri (draft-21 §8.3 step 4.a)");
+  if (!Number.isSafeInteger(payload.iat)) throw new Refused("status_token_claims: iat is REQUIRED, an integer (draft-21 §5.1)");
+  for (const k of ["exp", "ttl"]) if (Object.hasOwn(payload, k) && !(Number.isSafeInteger(payload[k]) && (k !== "ttl" || payload[k] > 0))) throw new Refused("status_token_claims: " + k + " must be " + (k === "ttl" ? "a positive" : "an") + " integer (draft-21 §5.1)");
+  if (Object.hasOwn(payload, "exp") && payload.exp <= capturedAt) throw new Refused("status_token_expired_at_capture: exp is not after the pack's created_utc (draft-21 §8.3 step 4.c)");
+  const sl = payload.status_list;
+  if (!(isObj(sl) && [1, 2, 4, 8].includes(sl.bits) && typeof sl.lst === "string")) throw new Refused("status_token_claims: status_list needs bits (1, 2, 4 or 8) and lst (string) (draft-21 §4.2)");
+  const value = statusListValue(sl.lst, sl.bits, idx);
+  const state = Object.hasOwn(STATUS_NAMES, value) ? STATUS_NAMES[value] : (value === 3 || (value >= 0x0c && value <= 0x0f)) ? "application_specific" : "reserved";
+  const out = { state, value, at: payload.iat >= 0 && payload.iat <= MAX_EPOCH ? new Date(payload.iat * 1000).toISOString().replace(/\.\d{3}Z$/, "Z") : null,
+    iat: payload.iat, exp: Object.hasOwn(payload, "exp") ? payload.exp : null, uri, idx, captured: snap.captured, key_source: snap.key.source, draft: "draft-ietf-oauth-status-list-21" };
+  if (Object.hasOwn(snap, "fetched_utc")) out.fetched_utc = snap.fetched_utc;
+  return out;
 }
 // ---- producer signatures ----
 const MLDSA65_SPKI_PREFIX = Buffer.from("308207b2300b0609608648016503040312038207a100", "hex");   // SEQ{ SEQ{OID 2.16.840.1.101.3.4.3.18}, BIT STRING(0x00||1952 bytes) } — the wrapping measured in omega-evidence
@@ -769,6 +872,7 @@ function tstInfoHex(tsrB64) {
 // must not hang the verifier, a symlink to /dev/zero (a device reports size 0) must not be read until memory runs out.
 // null = above the bound; a FIFO / device / directory throws "unreadable evidence file: not a regular file".
 function readEvidenceBytes(path) {
+  if (Buffer.isBuffer(path)) return path.length > MAX_BYTES ? null : path;   // 1.12.0: the bytes evaluatePayments has read (one read, two uses)
   if (!statSync(path).isFile()) throw new Refused("unreadable evidence file: not a regular file");   // refused BEFORE it is opened (opening a device can act on it)
   const fd = openSync(path, FS.O_RDONLY | (FS.O_NONBLOCK ?? 0) | (FS.O_NOCTTY ?? 0));
   try {
@@ -1083,6 +1187,7 @@ function verifyEvidenceInner(path, opts) {
   if ("bindings" in ev && !Array.isArray(ev.bindings)) return refuse("bindings must be a list");
   if ("rfc3161_timestamp" in ev && (ev.rfc3161_timestamp === null || typeof ev.rfc3161_timestamp !== "object" || Array.isArray(ev.rfc3161_timestamp))) return refuse("rfc3161_timestamp must be an object");
   if ("rfc3161_timestamp" in ev && typeof ev.rfc3161_timestamp.anchored !== "boolean") return refuse("rfc3161_timestamp.anchored must be a boolean");   // r2: [] / {} were "anchored, unverified" here and "not anchored" in the reference
+  const snaps = new Map();   // 1.12.0 — SPEC §2.3: the snapshot of each artifact
   if ("producer_signatures" in ev && (ev.producer_signatures === null || typeof ev.producer_signatures !== "object" || Array.isArray(ev.producer_signatures))) return refuse("producer_signatures must be an object");
   try {   // 1.4.0 — SPEC §9.1: the top-level object, the anchor block, the producer block and every binding entry are CLOSED
     checkClosed(ev, "top level", TOP_KEYS);
@@ -1103,10 +1208,17 @@ function verifyEvidenceInner(path, opts) {
       for (const [sub, keys] of [["key", KEY_KEYS], ["kb_jwt", KB_COPY_KEYS], ["verified_at_build", VAB_KEYS]]) checkUnknown(a[sub], "artifacts[" + i + "]." + sub, keys); });
     const sigs = ev.producer_signatures?.signatures; if (Array.isArray(sigs)) sigs.forEach((e, i) => checkUnknown(e, "producer_signatures.signatures[" + i + "]", ENTRY_KEYS));
     if ("not_before" in ev) parseNotBefore(ev.not_before);   // 1.8.0 — SPEC §12.2: closed at every level, before any check runs
+    const nameSet = new Set(names);
+    (ev.status_snapshots ?? []).forEach((sn, i) => {   // 1.12.0 — SPEC §2.3: closed entries, one per artifact of the pack
+      checkClosed(sn, "status_snapshots[" + i + "]", SNAP_KEYS); checkClosed(sn.key, "status_snapshots[" + i + "].key", SNAP_KEY_KEYS);
+      if (!nameSet.has(sn.artifact)) throw new Refused("status_snapshots[" + i + "]: no artifact named " + JSON.stringify(sn.artifact) + " (SPEC §2.3)");
+      if (snaps.has(sn.artifact)) throw new Refused("status_snapshots[" + i + "]: a second snapshot of artifact " + JSON.stringify(sn.artifact) + " (SPEC §2.3)");
+      snaps.set(sn.artifact, sn);
+      if ((sn.captured === "fetched") !== Object.hasOwn(sn, "fetched_utc")) throw new Refused("status_snapshots[" + i + "]: fetched_utc goes with captured fetched, and only with it (SPEC §2.3)"); });
   } catch (e) { return refuse(String(e.message ?? e), e instanceof UnknownMember ? "unknown_member" : e instanceof FormatUnsupported ? "format_unsupported" : "malformed"); }
   const e2 = Object.create(null); for (const k of Object.keys(ev)) if (!DIGEST_EXCLUDED.includes(k)) e2[k] = ev[k];
   const recomputed = sha256(Buffer.from(canon(e2), "utf-8")).toString("hex"); const digestOk = recomputed === ev.evidence_digest_sha256;
-  const artResults = []; let allOk = true; const forBindings = []; const chainSeen = new Map();   // chainSeen: 1.9.0 (SPEC §2.1)
+  const artResults = []; let allOk = true; const forBindings = []; const chainSeen = new Map(); const verifiedArts = [];   // chainSeen: 1.9.0 (SPEC §2.1)
   for (const a of ev.artifacts) {
     const read0 = INTEGRAL_READ === null ? null : INTEGRAL_READ.length;   // 1.7.2: the literals this artifact had read as integers
     try { checkClosed(a, "artifact", ARTIFACT_KEYS); checkClosed(a.key, "artifact key", KEY_KEYS); checkClosed(a.kb_jwt, "artifact kb_jwt", KB_COPY_KEYS); checkClosed(a.verified_at_build, "artifact verified_at_build", VAB_KEYS);   // 1.4.0 — SPEC §9.1
@@ -1124,21 +1236,33 @@ function verifyEvidenceInner(path, opts) {
       // verified in this verifier and failed in the reference. It runs before checkProvenance, which reads the header.
       if (parsed.payload === null || typeof parsed.payload !== "object" || Array.isArray(parsed.payload) || parsed.header === null || typeof parsed.header !== "object" || Array.isArray(parsed.header)) throw new Refused("JWT header and payload must be objects");
       if (canon(a.header) !== canon(parsed.header)) throw new Refused("artifact header copy differs from the decoded protected header (SPEC §2)");   // 1.4.0: the informative copy must say what the signed header says
-      if (parsed.header.alg !== "ES256") throw new Refused("issuer_alg_not_es256: the signed header does not name alg ES256 (RFC 7515 §5.2 step 8, SPEC §6 step 2)");   // 1.10.0: up to 1.9.0 ES256 was checked whatever the header said
+      if (!ISSUER_ALGS.includes(parsed.header.alg)) throw new Refused("issuer_alg_not_es256: the header names no alg verified here (RFC 7515 §5.2 step 8, SPEC §6 step 2)");   // 1.12.0: ES256 or ML-DSA-65 (SPEC §2.4)
+      if (parsed.header.alg === "ML-DSA-65" && pc !== "supplied" && pc !== "jwk_header") throw new Refused("issuer_mldsa_key_source: an ML-DSA-65 key is supplied or jwk_header (SPEC §2.4)");   // 1.12.0   // 1.10.0: up to 1.9.0 ES256 was checked whatever the header said
       if (Boolean(parsed.kbJwt) !== a.kb_jwt.present) throw new Refused("artifact kb_jwt.present contradicts the compact serialization (SPEC §9.1)");
       // SPEC §9.2 — the standards' rule for the unknown: ignored, and REPORTED (crit: RFC 7515 §4.1.11, a rejection)
       const ignored = { header: joseHeaderIgnored(parsed.header, "JWT header"), header_jwk: unknownMembers(parsed.header.jwk, JWK_REGISTERED), key_jwk: unknownMembers(a.key.jwk, JWK_REGISTERED) };
       const prov = checkProvenance(pc, parsed, a.key); const selfAsserted = prov.selfAsserted;   // r5: reconciled with the signed header; r7: decides self_asserted_only
       reconcileUnusedHeaderKeys(parsed.header, a.key.jwk, pc); ignored.key_material = keyMaterialNotUsed(parsed.header, pc);   // 1.7.3 (SPEC §2 (d), §6 step 2, §9.2)
-      const sigOk = es256Verify(parsed.signingInput, parsed.signature, a.key.jwk); const census = {}; const resolved = resolveDisclosures(parsed.payload, parsed.disclosures, census);
+      const sigOk = verifyIssuer(parsed.header.alg, parsed.signingInput, parsed.signature, a.key.jwk); const census = {}; const resolved = resolveDisclosures(parsed.payload, parsed.disclosures, census);
       const claimsOk = canon(resolved) === canon(a.resolved_claims ?? null);
+      let mtChecked = null;   // 1.12.0 — SPEC §2.2: the sealed type against the signed vct
+      if (Object.hasOwn(a, "mandate_type") && sigOk && claimsOk) { checkMandateType(a.mandate_type, resolved, prevHop === null ? null : prevHop.mandateType); mtChecked = a.mandate_type; }
+      let statusRep = null;   // 1.12.0 — SPEC §2.3: the status at the snapshot's time, or "not_captured"; no network here
+      if (sigOk && claimsOk) { const snap = snaps.get(a.name) ?? null; const ref = statusReference(resolved);
+        if (!Array.isArray(ref)) { if (snap !== null) throw new Refused("status_snapshot_without_status_list: the artifact names no status_list (SPEC §2.3)");
+          statusRep = ref === null ? null : { state: ref === "other" ? "mechanism_not_supported" : "claim_malformed" }; }
+        else if (snap === null) statusRep = { state: "not_captured", uri: ref[0], idx: ref[1] };
+        else { const t = Date.parse(ev.created_utc);   // the reference's _epoch_utc: a string that is no calendar time is the snapshot's error
+          if (Number.isNaN(t) || ev.created_utc.startsWith("0000") || new Date(t).toISOString().replace(/\.\d{3}Z$/, "Z") !== ev.created_utc) throw new Refused("status_capture_time_invalid: created_utc is not a calendar time (SPEC §2.3)");
+          statusRep = checkStatusSnapshot(snap, ref, Math.floor(t / 1000)); } }
       const chainHop = (prevHop !== null && sigOk && claimsOk) ? { ...checkChainHop(parsed, resolved, prevHop.compact), from: a.key.chain_from } : null;   // 1.9.0 — SPEC §2.1
       const kb = verifyKbJwt(parsed, resolved, prevHop !== null);
       for (const k of ["verified", "signature_ok", "sd_hash_ok", "claims_recorded_not_validated"]) if (Object.hasOwn(a.kb_jwt, k) && (!Object.hasOwn(kb, k) || canon(a.kb_jwt[k]) !== canon(kb[k]))) throw new Refused("artifact kb_jwt." + k + " contradicts the KB-JWT (SPEC §9.1)");   // SPEC §9.1 (NEMESIS 2026-10-11)
       Object.assign(ignored, kb._ignored ?? {}); delete kb._ignored; const ign = {}; for (const k of Object.keys(ignored).sort(cmp)) if (ignored[k].length) ign[k] = ignored[k];   // SPEC §9.2: only the non-empty slots
-      artResults.push({ name: a.name, signature_ok: sigOk, claims_match: claimsOk, kb_jwt: kb, provenance_class: a.key?.provenance_class, self_asserted: selfAsserted, ignored: ign, ...(prov.ident ? { x5c_leaf: prov.ident } : {}), ...(chainHop ? { chain_hop: chainHop } : {}), ...(census.reserved ? { reserved_names_in_clear: { "...": census.reserved } } : {}) });
+      artResults.push({ name: a.name, signature_ok: sigOk, claims_match: claimsOk, kb_jwt: kb, provenance_class: a.key?.provenance_class, self_asserted: selfAsserted, ignored: ign, ...(prov.ident ? { x5c_leaf: prov.ident } : {}), ...(chainHop ? { chain_hop: chainHop } : {}), ...(mtChecked !== null ? { mandate_type: mtChecked } : {}), ...(statusRep ? { status: statusRep } : {}), ...(census.reserved ? { reserved_names_in_clear: { "...": census.reserved } } : {}) });
       allOk = allOk && sigOk && claimsOk && kb.verified !== false; forBindings.push({ name: a.name, compact: parsed.compact, resolved });
-      if (sigOk && claimsOk && typeof a.name === "string") chainSeen.set(a.name, { compact: parsed.compact, resolved });
+      if (sigOk && claimsOk) verifiedArts.push({ name: a.name, compact: parsed.compact, resolved });   // 1.12.0 — SPEC §4.1
+      if (sigOk && claimsOk && typeof a.name === "string") chainSeen.set(a.name, { compact: parsed.compact, resolved, mandateType: Object.hasOwn(a, "mandate_type") ? a.mandate_type : null });
     } catch (e) { artResults.push({ name: a?.name, error: String(e.message ?? e) }); allOk = false; }
     if (read0 !== null) artResults[artResults.length - 1].integral_literals_read = INTEGRAL_READ.slice(read0);
   }
@@ -1195,14 +1319,286 @@ function verifyEvidenceInner(path, opts) {
   // 1.8.0 — SPEC §12.3: NB1-NB3. The upper bound is a TSA-VERIFIED genTime; this verifier cannot check a TSA signature
   // (no openssl), so it never has one: NB3 is at best not_evaluated:no_verified_time_anchor here (declared, as tsa_verified)
   const nbRep = "not_before" in ev ? checkNotBefore(ev.not_before, ev, artResults, null) : null;
+  const refs = receiptReferences(verifiedArts);   // 1.12.0 — SPEC §4.1: only when an artifact that verified carries `reference`
   return { digest_ok: digestOk, artifacts: artResults, producer_signatures: producer, pq_protected: producer.pq_protected ?? false, bindings_ok: bindingsOk, ...(notRecorded !== null && notRecorded.length ? { bindings_not_recorded: notRecorded } : {}), rfc3161: rfc, anchors: anchorResults, anchors_verified: anchorsVerified, provenance_classes: classes,
     // r10: ANY — one reconciled artifact must not clear the flag for the others; r7: a label alone never clears it,
     // a missing class is a refusal; r8: this verifier cannot validate x5c chains, so chain_verified is always null (declared)
     self_asserted_only: artResults.length === 0 || artResults.some((r) => r.self_asserted !== false), chain_verified: null, policy_ok: policyOk,
     valid: Boolean(artResults.length && digestOk && allOk && bindingsOk && rfc.verified !== false && policyOk && (nbRep === null || nbRep.state !== "failed")), honest_scope: ev.honest_scope ?? null,
     admission: "admitted", refusal_class: null, states_vocabulary: STATES_VOCABULARY, states, policy: { met: unmet.length === 0, unmet: POLICY_UNMET.filter((u) => unmet.includes(u)), ...(bindingMissing ? { require_binding_missing: bindingMissing } : {}) },
-    mldsa_backend: HAVE_MLDSA, ...(nbRep === null ? {} : { not_before: nbRep }),
+    mldsa_backend: HAVE_MLDSA, ...(nbRep === null ? {} : { not_before: nbRep }), ...(refs.length ? { receipt_references: refs } : {}),
     ...(tsaCertBytes ? { tsa_cert_sha256: createHash("sha256").update(tsaCertBytes).digest("hex") } : {}) };   // 1.10.0 — SPEC §6.9: of the bytes the check read
+}
+// ---- payment evaluation (SPEC §14, 1.12.0): the reference's evaluate_payments, rule for rule ----
+const PAYMENT_PROFILE = "io.github.robertolocatelli81.payment-evaluation/1";
+const RESTRICTS_CONSTRAINT = "io.github.robertolocatelli81.restricts";
+const FREQ = ["ON_DEMAND", "DAILY", "WEEKLY", "BIWEEKLY", "MONTHLY", "QUARTERLY", "ANNUALLY"];
+const isInt = (v) => typeof v === "number" && Number.isInteger(v);
+const isListOfObj = (v) => Array.isArray(v) && v.every(isObj);
+const ALLOWED_LIST = [{ allowed: isListOfObj }, {}];
+const CONSTRAINT_SCHEMAS = {
+  "payment.amount_range": [{ currency: isStr, max: isInt }, { min: isInt }],
+  "payment.budget": [{ currency: isStr, max: isInt }, {}],
+  "payment.agent_recurrence": [{ frequency: (v) => typeof v === "string" && FREQ.includes(v) }, { max_occurrences: isInt }],
+  "payment.allowed_payees": ALLOWED_LIST, "payment.allowed_payment_instruments": ALLOWED_LIST, "payment.allowed_pisps": ALLOWED_LIST,
+  "checkout.allowed_merchants": ALLOWED_LIST,
+  "payment.execution_date": [{}, { not_before: isStr, not_after: isStr }],
+  "payment.reference": [{ conditional_transaction_id: isStr }, {}],
+  "checkout.line_items": [{ items: (v) => Array.isArray(v) && v.length > 0 && v.every(isObj) }, {}],
+};
+const CHECKOUT_TYPES = ["checkout.allowed_merchants", "checkout.line_items"];
+const PAYMENT_TYPES = Object.keys(CONSTRAINT_SCHEMAS).filter((t) => t.startsWith("payment."));
+const PRESET = ["payee", "payment_amount", "payment_instrument", "pisp", "execution_date"];
+const OPEN_PAY_KEYS = ["vct", "constraints", "cnf", "payee", "payment_amount", "payment_instrument", "pisp", "execution_date", "risk_data", "iat", "exp"];
+const CLOSED_PAY_KEYS = ["vct", "transaction_id", "payee", "pisp", "payment_amount", "payment_instrument", "execution_date", "risk_data", "iat", "exp", "cnf"];
+const MINOR = { EUR: 2, USD: 2, GBP: 2, CHF: 2, JPY: 0 };
+const isRef = (c) => isObj(c) && c.type === RESTRICTS_CONSTRAINT;
+function constraintShape(c) {   // the reference's _constraint_shape
+  if (!isObj(c) || typeof c.type !== "string") return ["malformed", "type"];
+  if (!Object.hasOwn(CONSTRAINT_SCHEMAS, c.type)) return ["unknown_type", c.type];
+  const [req, opt] = CONSTRAINT_SCHEMAS[c.type];
+  for (const [k, p] of Object.entries(req)) if (!Object.hasOwn(c, k) || !p(c[k])) return ["malformed", k];
+  for (const [k, p] of Object.entries(opt)) if (Object.hasOwn(c, k) && !p(c[k])) return ["malformed", k];
+  if (c.type === "checkout.line_items") for (let i = 0; i < c.items.length; i++) { const it = c.items[i];
+    if (!(isStr(it.id) && isListOfObj(it.acceptable_items) && isInt(it.quantity) && it.quantity > 0)) return ["malformed", "items[" + i + "]"]; }
+  const unknown = Object.keys(c).filter((k) => k !== "type" && !Object.hasOwn(req, k) && !Object.hasOwn(opt, k)).sort(byCodePoint);
+  if (unknown.length) return ["unknown_name", unknown[0]];
+  if (c.type === "checkout.line_items") for (let i = 0; i < c.items.length; i++) { const extra = Object.keys(c.items[i]).filter((k) => !["acceptable_items", "id", "quantity"].includes(k)).sort(byCodePoint);
+    if (extra.length) return ["unknown_name", "items[" + i + "]." + extra[0]]; }
+  return ["ok", null];
+}
+function dateForm(s) {   // the reference's _date_form: ASCII digits, a real calendar date (and time)
+  let m = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/.exec(s), form = "date";
+  if (!m) { m = /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})Z$/.exec(s); form = "datetime"; }
+  if (!m) return null;
+  const [Y, M, D, h = 0, mi = 0, se = 0] = m.slice(1).map(Number);
+  if (Y < 1 || M < 1 || M > 12 || D < 1 || h > 23 || mi > 59 || se > 59) return null;
+  const dim = [31, (Y % 4 === 0 && (Y % 100 !== 0 || Y % 400 === 0)) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][M - 1];
+  return D <= dim ? form : null;
+}
+export function merchantMatches(candidate, target) {   // the reference's merchant_matches (the AP2 SDK's at e1ea56d)
+  if (!isObj(candidate) || !isObj(target)) return false;
+  const ci = candidate.id, ti = target.id;
+  if (isStr(ci) && ci && isStr(ti) && ti) return ci === ti;
+  const cn = candidate.name, cw = candidate.website;
+  return isStr(cn) && cn !== "" && cn === target.name && isStr(cw) && cw !== "" && cw === target.website;
+}
+const isEpoch = (t) => isInt(t) && t >= 0 && t <= MAX_EPOCH;
+function addPeriod(t, freq) {   // the reference's _add_period: calendar months clamped, fixed days, null for ON_DEMAND
+  if (freq === "ON_DEMAND") return null;
+  const days = { DAILY: 1, WEEKLY: 7, BIWEEKLY: 14 }[freq];
+  if (days) return t + 86400 * days;
+  const d = new Date(t * 1000); const months = { MONTHLY: 1, QUARTERLY: 3, ANNUALLY: 12 }[freq];
+  let m = d.getUTCMonth() + months; const y = d.getUTCFullYear() + Math.floor(m / 12); m %= 12;
+  if (y > 9999) return MAX_EPOCH + 1;
+  const dim = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return Math.floor(Date.UTC(y, m, Math.min(d.getUTCDate(), dim), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()) / 1000);
+}
+export function maxFlowLineItems(reqs, lineItems) {   // the reference's max_flow_line_items (Edmonds-Karp)
+  const cart = new Map(); for (const li of lineItems) cart.set(li.item.id, (cart.get(li.item.id) ?? 0) + li.quantity);
+  const ids = [...cart.keys()].sort(byCodePoint); const R = reqs.length, n = 2 + R + ids.length, src = 0, snk = n - 1;
+  const cap = Array.from({ length: n }, () => new Array(n).fill(0));
+  const need = reqs.reduce((s, r) => s + r.quantity, 0), have = [...cart.values()].reduce((s, q) => s + q, 0), big = need + have + 1;
+  reqs.forEach((r, i) => { cap[src][1 + i] = r.quantity; const acc = new Set(r.acceptable_items.map((a) => a.id).filter(isStr));
+    ids.forEach((sid, j) => { if (acc.has(sid)) cap[1 + i][1 + R + j] = big; }); });
+  ids.forEach((sid, j) => { cap[1 + R + j][snk] = cart.get(sid); });
+  let flow = 0;
+  for (;;) { const prev = new Array(n).fill(-1); prev[src] = src; const q = [src];
+    for (let qi = 0; qi < q.length; qi++) { const u = q[qi]; for (let v = 0; v < n; v++) if (prev[v] < 0 && cap[u][v] > 0) { prev[v] = u; q.push(v); } }
+    if (prev[snk] < 0) break;
+    let b = big; for (let v = snk; v !== src; v = prev[v]) b = Math.min(b, cap[prev[v]][v]);
+    for (let v = snk; v !== src; v = prev[v]) { cap[prev[v]][v] -= b; cap[v][prev[v]] += b; }
+    flow += b; }
+  return [flow, need, have];
+}
+const isAmount = (v) => isObj(v) && isStr(v.currency) && isInt(v.amount);
+const counted = (a) => isAmount(a) && a.amount >= 0;   // the reference's _counted
+const MAX_LINE_ITEM_NODES = 256, MANDATE_CLOCK_SKEW = 300;
+function hidesDigest(content, hidden, sdArrays) {   // the reference's _hides
+  const stack = [[content, null]];
+  while (stack.length) { const [node, key] = stack.pop();
+    if (hidden.has(node) && !(sdArrays && Array.isArray(node) && (key === "allowed" || key === "acceptable_items"))) return true;
+    if (Array.isArray(node)) { for (const v of node) if (v !== null && typeof v === "object") stack.push([v, null]); }
+    else for (const k of Object.keys(node)) if (node[k] !== null && typeof node[k] === "object") stack.push([node[k], k]); }
+  return false;
+}
+function evalPair(o, c, res) {   // the reference's _eval_pair
+  const r = (check, at, state, reason = null) => res.push({ check, at, state, reason });
+  for (const [side, x] of [["open", o], ["closed", c]]) if (x.hides) r("disclosure", side, "not_evaluated", "undisclosed_digests");
+  for (const [where, p] of [["payload", o.resolved], ...(o.form === "payload" ? [] : [["content", o.content]])]) for (const k of ["exp", "iat"]) { if (!Object.hasOwn(p, k)) continue;
+    const at = where + "." + k, v = p[k];
+    if (!isInt(v)) r("mandate_time", at, "not_evaluated", "open_time_malformed");
+    else if (!isInt(c.iat)) r("mandate_time", at, "not_evaluated", "closed_iat_unknown");
+    else if (k === "exp" && c.iat > v + MANDATE_CLOCK_SKEW) r("mandate_time", at, "contradicted", "open_mandate_expired");
+    else if (k === "iat" && v > c.iat + MANDATE_CLOCK_SKEW) r("mandate_time", at, "contradicted", "before_open_mandate");
+    else r("mandate_time", at, "verified"); }
+}
+function evalPayment(o, c, arts, res, hidden) {   // the reference's _eval_payment
+  const r = (check, at, state, reason = null) => { if (reason === "closed_missing" && hidden.has(c)) { state = "not_evaluated"; reason = "undisclosed_digests"; } res.push({ check, at, state, reason }); };
+  const inAllowed = (t, at, x, ok) => { if (!ok && hidden.has(x.allowed)) r(t, at, "not_evaluated", "allowed_undisclosed"); else if (ok) r(t, at, "verified"); else r(t, at, "contradicted", "not_allowed"); };
+  if (isAmount(c.payment_amount) && c.payment_amount.amount < 0) r("payment_amount", "closed", "not_evaluated", "amount_negative");
+  for (const k of Object.keys(o).sort(byCodePoint)) {
+    if (PRESET.includes(k)) { if (!Object.hasOwn(c, k)) r("preset", k, "contradicted", "closed_missing");
+      else if (!(k === "payee" ? merchantMatches(c[k], o[k]) : canon(c[k]) === canon(o[k]))) r("preset", k, "contradicted", "preset_changed");
+      else r("preset", k, "verified"); }
+    else if (!OPEN_PAY_KEYS.includes(k)) r("open_content", k, "not_evaluated", "unknown_name"); }
+  for (const k of Object.keys(c).sort(byCodePoint)) if (!CLOSED_PAY_KEYS.includes(k)) r("closed_content", k, "not_evaluated", "unknown_name");
+  const cons = o.constraints;
+  if (!Array.isArray(cons)) { r("constraints", "constraints", "contradicted", "constraints_malformed"); return; }
+  const types = cons.filter(isObj).map((x) => x.type);
+  if (types.includes("payment.agent_recurrence") && !types.includes("payment.budget")) r("payment.agent_recurrence", "constraints", "contradicted", "recurrence_without_budget");
+  cons.forEach((x, i) => {
+    const at = "constraints[" + i + "]";
+    if (isRef(x)) { r(RESTRICTS_CONSTRAINT, at, "verified", "restriction_record_reported"); return; }
+    const [shape, what] = constraintShape(x); const t = isObj(x) ? (x.type ?? null) : null;
+    if (shape === "unknown_type") { r(t, at, "contradicted", "unknown_constraint"); return; }
+    if (CHECKOUT_TYPES.includes(t)) { r(t, at, "contradicted", "constraint_wrong_family"); return; }
+    if (shape === "malformed") { r(t, at + "." + what, "contradicted", "constraint_malformed"); return; }
+    if (shape === "unknown_name") { r(t, at + "." + what, "not_evaluated", "unknown_name"); return; }
+    if (t === "payment.budget" || t === "payment.agent_recurrence") return;
+    if (t === "payment.amount_range") { const a = c.payment_amount;
+      if (!isAmount(a)) r(t, at, "contradicted", Object.hasOwn(c, "payment_amount") ? "closed_malformed" : "closed_missing");
+      else if (a.currency !== x.currency) r(t, at, "contradicted", "currency_mismatch");
+      else if (Object.hasOwn(x, "min") && a.amount < x.min) r(t, at, "contradicted", "below_min");
+      else if (a.amount > x.max) r(t, at, "contradicted", "above_max");
+      else r(t, at, "verified"); }
+    else if (t === "payment.allowed_payees") { if (!Object.hasOwn(c, "payee")) r(t, at, "contradicted", "closed_missing");
+      else inAllowed(t, at, x, x.allowed.some((m) => merchantMatches(m, c.payee))); }
+    else if (t === "payment.allowed_payment_instruments") { const pi = c.payment_instrument;
+      if (!isObj(pi)) r(t, at, "contradicted", Object.hasOwn(c, "payment_instrument") ? "closed_malformed" : "closed_missing");
+      else inAllowed(t, at, x, isStr(pi.id) && x.allowed.some((m) => m.id === pi.id)); }
+    else if (t === "payment.allowed_pisps") { const p = c.pisp;
+      if (!isObj(p)) r(t, at, "contradicted", Object.hasOwn(c, "pisp") ? "closed_malformed" : "closed_missing");
+      else inAllowed(t, at, x, x.allowed.some((m) => ["domain_name", "legal_name", "brand_name"].every((f) => isStr(p[f]) && m[f] === p[f]))); }
+    else if (t === "payment.execution_date") { const ed = c.execution_date;
+      if (!Object.hasOwn(c, "execution_date")) { r(t, at, "not_evaluated", "execution_date_absent"); return; }
+      if (!isStr(ed)) { r(t, at, "contradicted", "closed_malformed"); return; }
+      const fe = dateForm(ed); let verdict = "verified";
+      for (const b of ["not_before", "not_after"]) { if (!Object.hasOwn(x, b)) continue;
+        if (fe === null || dateForm(x[b]) !== fe) verdict = "date_form";
+        else if (b === "not_before" ? cmp(ed, x[b]) < 0 : cmp(ed, x[b]) > 0) { verdict = b === "not_before" ? "before_window" : "after_window"; break; } }
+      if (verdict === "verified") r(t, at, "verified"); else if (verdict === "date_form") r(t, at, "not_evaluated", "date_form"); else r(t, at, "contradicted", verdict); }
+    else if (t === "payment.reference") { const hits = [];
+      for (const a of arts) if (a.vct === "mandate.checkout.open.1") for (const [d, h] of [["issuer_jwt", a.issuerJwtHash], ["sd_hash", a.sdHashForm]]) if (h === x.conditional_transaction_id) hits.push(a.name + "/" + d);
+      if (hits.length) r(t, at, "verified", "checkout_in_pack:" + hits.join(",")); else r(t, at, "not_evaluated", "checkout_not_in_pack"); }
+  });
+}
+function evalCheckout(o, c, res, hidden) {   // the reference's _eval_checkout
+  const r = (check, at, state, reason = null) => res.push({ check, at, state, reason });
+  const cj = c.checkout_jwt; let co = null;
+  if (!Object.hasOwn(c, "checkout_jwt") && hidden.has(c)) r("checkout_jwt", "checkout_jwt", "not_evaluated", "undisclosed_digests");
+  else if (!isStr(cj) || !/^[\x00-\x7f]*$/.test(cj) || cj.split(".").length !== 3) r("checkout_jwt", "checkout_jwt", "contradicted", "checkout_jwt_malformed");
+  else {
+    try { co = jsonOf(b64uDecode(cj.split(".")[1])); } catch { co = null; }
+    if (!isObj(co)) { r("checkout_jwt", "checkout_jwt", "contradicted", "checkout_jwt_malformed"); co = null; }
+    else r("checkout_jwt", "checkout_jwt", "verified", "merchant_signature_not_verified");
+    if (!Object.hasOwn(c, "checkout_hash") && hidden.has(c)) r("checkout_hash", "checkout_hash", "not_evaluated", "undisclosed_digests");
+    else if (c.checkout_hash !== b64u(sha256(Buffer.from(cj, "ascii")))) r("checkout_hash", "checkout_hash", "contradicted", "checkout_hash_mismatch");
+  }
+  const cons = o.constraints;
+  if (!Array.isArray(cons)) { r("constraints", "constraints", "contradicted", "constraints_malformed"); return; }
+  cons.forEach((x, i) => {
+    const at = "constraints[" + i + "]";
+    if (isRef(x)) { r(RESTRICTS_CONSTRAINT, at, "verified", "restriction_record_reported"); return; }
+    const [shape, what] = constraintShape(x); const t = isObj(x) ? (x.type ?? null) : null;
+    if (shape === "unknown_type") { r(t, at, "contradicted", "unknown_constraint"); return; }
+    if (PAYMENT_TYPES.includes(t)) { r(t, at, "contradicted", "constraint_wrong_family"); return; }
+    if (shape === "malformed") { r(t, at + "." + what, "contradicted", "constraint_malformed"); return; }
+    if (shape === "unknown_name") { r(t, at + "." + what, "not_evaluated", "unknown_name"); return; }
+    if (co === null) { r(t, at, "not_evaluated", "checkout_unreadable"); return; }
+    if (t === "checkout.allowed_merchants") {
+      if (!x.allowed.length) r(t, at, "contradicted", "allowed_empty");
+      else if (!Object.hasOwn(co, "merchant")) r(t, at, "contradicted", "closed_missing");
+      else if (x.allowed.some((m) => merchantMatches(m, co.merchant))) r(t, at, "verified"); else r(t, at, "contradicted", "not_allowed");
+    } else { const li = co.line_items;
+      if (!(Array.isArray(li) && li.every((e) => isObj(e) && isObj(e.item) && isStr(e.item.id) && isInt(e.quantity) && e.quantity >= 1))) { r(t, at, "contradicted", "closed_malformed"); return; }
+      if (x.items.length + new Set(li.map((e) => e.item.id)).size > MAX_LINE_ITEM_NODES) { r(t, at, "not_evaluated", "line_items_too_many"); return; }
+      const [flow, need, have] = maxFlowLineItems(x.items, li);
+      if (flow === need && need === have) r(t, at, "verified"); else r(t, at, "contradicted", "line_items_unmatched"); }
+  });
+}
+function aggregate(openNames, openHash, o, payments) {   // the reference's _aggregate
+  const cons = (Array.isArray(o.constraints) ? o.constraints : []).filter(isObj);
+  const per = new Map(payments.map((p) => [p.name, []]));
+  const ordered = payments.every((p) => isEpoch(p.iat));
+  const seq = ordered ? [...payments].sort((a, b) => (a.iat - b.iat) || (a.index - b.index)) : [...payments];
+  const entry = { open: openNames, open_issuer_jwt_hash: openHash,
+    payments: seq.map((p) => ({ closed: p.name, amount: p.amount, iat: p.iat, issuer_jwt_hash: p.issuerJwtHash, same_payment: [...p.samePayment] })),
+    order: ordered ? "iat" : "unknown", budget: [], recurrence: [] };
+  const push = (name, check, at, state, reason = null) => per.get(name).push({ check, at, state, reason });
+  cons.forEach((x, i) => {
+    const at = "constraints[" + i + "]"; const t = x.type;
+    if (!(t === "payment.budget" || t === "payment.agent_recurrence") || constraintShape(x)[0] !== "ok") return;
+    if (t === "payment.budget") {
+      const exp = Object.hasOwn(MINOR, x.currency) ? MINOR[x.currency] : null;
+      const info = { currency: x.currency, max: x.max, max_minor: exp === null || Math.abs(x.max) * 10 ** exp > SAFE ? null : x.max * 10 ** exp, spent_minor: null, at };
+      entry.budget.push(info);
+      if (info.max_minor === null || seq.reduce((acc, p) => acc + (counted(p.amount) ? BigInt(p.amount.amount) : 0n), 0n) > BigInt(SAFE)) {
+        const why = exp === null ? "currency_exponent_unknown" : "amount_out_of_range"; for (const p of seq) push(p.name, t, at, "not_evaluated", why); return; }
+      let total = 0;
+      for (const p of seq) { const a = p.amount;
+        const why = a === null && p.hidden ? "undisclosed_digests" : !isAmount(a) ? "closed_malformed" : a.currency !== x.currency ? "currency_mismatch" : !counted(a) ? "amount_negative" : null;
+        if (why !== null) { push(p.name, t, at, why === "undisclosed_digests" || why === "amount_negative" ? "not_evaluated" : "contradicted", why); continue; }
+        total += a.amount; if (!ordered) continue;
+        const ok = total <= info.max_minor; push(p.name, t, at, ok ? "verified" : "contradicted", ok ? null : "budget_exceeded"); }
+      info.spent_minor = total;
+      if (!ordered) for (const p of seq) if (!per.get(p.name).some((e) => e.check === t && e.at === at)) { const ok = total <= info.max_minor; push(p.name, t, at, ok ? "verified" : "not_evaluated", ok ? null : "order_unknown"); }
+    } else {
+      entry.recurrence.push({ frequency: x.frequency, max_occurrences: Object.hasOwn(x, "max_occurrences") ? x.max_occurrences : null, count: seq.length, at });
+      const mo = Object.hasOwn(x, "max_occurrences") ? x.max_occurrences : null;
+      seq.forEach((p, idx) => { const k = idx + 1; let res;
+        if (!ordered) { const unknown = (mo !== null && seq.length > mo) || (x.frequency !== "ON_DEMAND" && seq.length > 1); res = unknown ? ["not_evaluated", "order_unknown"] : ["verified", null]; }
+        else if (mo !== null && k > mo) res = ["contradicted", "occurrences_exceeded"];
+        else { const nxt = k > 1 ? addPeriod(seq[k - 2].iat, x.frequency) : null; res = nxt !== null && p.iat < nxt ? ["contradicted", "frequency_too_close"] : ["verified", null]; }
+        push(p.name, t, at, res[0], res[1]); });
+    }
+  });
+  return { entry, per };
+}
+const stateOf = (results) => { const s = new Set(results.map((x) => x.state)); return s.has("contradicted") ? "contradicted" : s.has("not_evaluated") ? "not_evaluated" : "verified"; };
+// SPEC §14.2 — the reference's evaluate_payments: the pack read once, the bytes read verified and evaluated
+export function evaluatePayments(path, opts = {}) {
+  if (opts.acceptIntegralFloats !== undefined && typeof opts.acceptIntegralFloats !== "boolean") throw new TypeError("acceptIntegralFloats must be a boolean");
+  let raw = null, ev = null; try { raw = readEvidenceBytes(path); } catch { raw = null; }   // unreadable or too big: verifyEvidence's own refusal
+  const receipt = verifyEvidence(raw ?? path, { acceptIntegralFloats: opts.acceptIntegralFloats });
+  if (receipt.valid === true && raw !== null) { const saved = INTEGRAL_READ; INTEGRAL_READ = opts.acceptIntegralFloats ? [] : null; try { ev = parseStrict(UTF8.decode(raw)); } finally { INTEGRAL_READ = saved; } }
+  const out = { payment_profile: PAYMENT_PROFILE, admission: receipt.admission ?? null, refusal_class: receipt.refusal_class ?? null, valid: receipt.valid ?? null,
+    time_anchor: receipt.states ? receipt.states.time_anchor : null, existed_by: null, evaluations: [], budgets: [], met: false };
+  if (ev !== null) { const saved = INTEGRAL_READ; INTEGRAL_READ = opts.acceptIntegralFloats ? [] : null; try { evaluateInto(ev, out); } finally { INTEGRAL_READ = saved; } }
+  if (opts.acceptIntegralFloats) out.accept_integral_floats = true;
+  return out;
+}
+function evaluateInto(ev, out) {
+  const arts = [], byName = new Map();
+  ev.artifacts.forEach((a, i) => { const parsed = parseSdJwt(a.sd_jwt_compact); const census = {}; const resolved = resolveDisclosures(parsed.payload, parsed.disclosures, census);
+    const [form, content] = mandateForm(resolved); const c = parsed.compact; const vct = isObj(content) && Object.hasOwn(content, "vct") ? content.vct : null;
+    const x = { name: a.name, index: i, resolved, content, form, vct, from: Object.hasOwn(a.key, "chain_from") ? a.key.chain_from : null,
+      issuerJwtHash: b64u(sha256(Buffer.from(c.split("~")[0], "ascii"))), sdHashForm: b64u(sha256(Buffer.from(c.slice(0, c.lastIndexOf("~") + 1), "ascii"))),
+      iat: Object.hasOwn(resolved, "iat") ? resolved.iat : null, hidden: census.hidden,
+      hides: isObj(content) && hidesDigest(content, census.hidden, vct === "mandate.payment.open.1" || vct === "mandate.checkout.open.1") };
+    arts.push(x); byName.set(x.name, x); });
+  const under = new Map(), evals = [];
+  for (const x of arts) {
+    if (x.vct !== "mandate.payment.1" && x.vct !== "mandate.checkout.1") continue;
+    const fam = x.vct.split(".")[1]; const opens = [], seen = new Set(); let up = x.from;
+    while (up !== null && byName.has(up) && !seen.has(up)) { seen.add(up); if (byName.get(up).vct === "mandate." + fam + ".open.1") opens.push(byName.get(up)); up = byName.get(up).from; }
+    if (!opens.length) { evals.push([{ closed: x.name, open: null, kind: fam, state: null, results: [{ check: "open_mandate", at: "closed", state: "not_evaluated", reason: "open_mandate_not_in_pack" }] }, null, null]); continue; }
+    for (const o of opens) { const res = []; let grp = null; const hidden = new Set([...o.hidden, ...x.hidden]);
+      evalPair(o, x, res);
+      if (fam === "payment") { evalPayment(o.content, x.content, arts, res, hidden);
+        if (!under.has(o.issuerJwtHash)) under.set(o.issuerJwtHash, { opens: new Map(), pays: new Map() });
+        grp = under.get(o.issuerJwtHash); grp.opens.set(o.name, o);
+        if (!grp.pays.has(x.issuerJwtHash)) grp.pays.set(x.issuerJwtHash, { name: x.name, index: x.index, iat: x.iat, amount: null, hidden: true, issuerJwtHash: x.issuerJwtHash, samePayment: new Set() });
+        const pay = grp.pays.get(x.issuerJwtHash); if (pay.name !== x.name) pay.samePayment.add(x.name);
+        if (pay.hidden && Object.hasOwn(x.content, "payment_amount")) { pay.amount = x.content.payment_amount; pay.hidden = false; }
+        else if (!x.hidden.has(x.content)) pay.hidden = false; }
+      else evalCheckout(o.content, x.content, res, hidden);
+      evals.push([{ closed: x.name, open: o.name, kind: fam, state: null, results: res }, grp, x.issuerJwtHash]); }
+  }
+  for (const [oh, grp] of under) { const all = [...grp.opens.values()]; const content = (all.find((o) => !o.hides) ?? all[0]).content;
+    const ag = aggregate([...grp.opens.keys()], oh, content, [...grp.pays.values()]); out.budgets.push(ag.entry); grp.per = ag.per; }
+  for (const [e, grp, h] of evals) { if (grp !== null) e.results.push(...grp.per.get(grp.pays.get(h).name)); e.state = stateOf(e.results); out.evaluations.push(e); }
+  out.met = out.evaluations.length > 0 && out.evaluations.every((e) => e.state === "verified");
 }
 function main(argv) {
   // 1.5.2 review: a usage line that stderr does not take (/dev/full) is 74, as in the Python CLI (console.error dropped the error and exited 2)

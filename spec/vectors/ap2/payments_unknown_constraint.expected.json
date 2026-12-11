@@ -1,0 +1,106 @@
+{
+ "description": "SPEC §14.3: a constraint type AP2 does not define fails evaluation.",
+ "normative": {
+  "anchors_verified": 0,
+  "bindings_ok": true,
+  "digest_ok": true,
+  "policy_ok": true,
+  "pq_protected": false,
+  "producer_ok": null,
+  "producer_present": false,
+  "producer_trusted": null,
+  "rfc3161_claimed": false,
+  "rfc3161_verified": null,
+  "self_asserted_only": true,
+  "valid": true
+ },
+ "policy": {},
+ "report": {
+  "payments": {
+   "budgets": [
+    {
+     "budget": [],
+     "open": [
+      "p0.0"
+     ],
+     "open_issuer_jwt_hash": "5WGhvqf1FF9IPN-28VJeQhvymnUgH-My8jQIASLdwRc",
+     "order": "iat",
+     "payments": [
+      {
+       "amount": {
+        "amount": 1,
+        "currency": "EUR"
+       },
+       "closed": "p0.1",
+       "iat": 1767225610,
+       "issuer_jwt_hash": "qd9bQyIrFVhs_tlLS6y3wXj1ErQuG0I_cDDbNW-2Jjw",
+       "same_payment": []
+      }
+     ],
+     "recurrence": []
+    }
+   ],
+   "evaluations": [
+    {
+     "closed": "p0.1",
+     "kind": "payment",
+     "open": "p0.0",
+     "results": [
+      {
+       "at": "payload.iat",
+       "check": "mandate_time",
+       "reason": null,
+       "state": "verified"
+      },
+      {
+       "at": "constraints[0]",
+       "check": "com.example.x",
+       "reason": "unknown_constraint",
+       "state": "contradicted"
+      }
+     ],
+     "state": "contradicted"
+    }
+   ],
+   "met": false
+  }
+ },
+ "states": {
+  "admission": "admitted",
+  "policy": {
+   "met": true,
+   "unmet": []
+  },
+  "refusal_class": null,
+  "subjects": {
+   "holder_binding": {
+    "reasons": [],
+    "state": "verified"
+   },
+   "issuer_identity": {
+    "reasons": [
+     "self_asserted",
+     "self_asserted"
+    ],
+    "state": "not_evaluated"
+   },
+   "producer_signature": {
+    "reasons": [
+     "not_present"
+    ],
+    "state": "not_evaluated"
+   },
+   "sealed_content": {
+    "reasons": [],
+    "state": "verified"
+   },
+   "time_anchor": {
+    "reasons": [
+     "not_present"
+    ],
+    "state": "not_evaluated"
+   }
+  }
+ },
+ "vector": "payments_unknown_constraint"
+}

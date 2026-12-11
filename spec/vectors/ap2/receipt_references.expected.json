@@ -1,0 +1,86 @@
+{
+ "description": "SPEC §4.1: three receipts of one mandate — the SDK's reference, the specification's, and a hash that is neither — reported by name under each definition; no verdict depends on it.",
+ "normative": {
+  "anchors_verified": 0,
+  "bindings_ok": true,
+  "digest_ok": true,
+  "policy_ok": true,
+  "pq_protected": false,
+  "producer_ok": null,
+  "producer_present": false,
+  "producer_trusted": null,
+  "rfc3161_claimed": false,
+  "rfc3161_verified": null,
+  "self_asserted_only": true,
+  "valid": true
+ },
+ "policy": {},
+ "report": {
+  "receipt_references": [
+   {
+    "in": "r_sdk",
+    "issuer_jwt": [
+     "mandate"
+    ],
+    "reference": "ua8Dsm75hypqcH2BI-GB1DNoUTyUTjxwVH2ZscnPsq0",
+    "sd_hash": []
+   },
+   {
+    "in": "r_spec",
+    "issuer_jwt": [],
+    "reference": "rst39Zkh-KyLW_8L2AS6uPYiLBA-OIyxsc-z1JqZe14",
+    "sd_hash": [
+     "mandate"
+    ]
+   },
+   {
+    "in": "r_none",
+    "issuer_jwt": [],
+    "reference": "QXw584WIf6P3SxaPQqqlkpGNLb2Rb9FOAy7QDmQyb3k",
+    "sd_hash": []
+   }
+  ]
+ },
+ "states": {
+  "admission": "admitted",
+  "policy": {
+   "met": true,
+   "unmet": []
+  },
+  "refusal_class": null,
+  "subjects": {
+   "holder_binding": {
+    "reasons": [
+     "not_present"
+    ],
+    "state": "not_evaluated"
+   },
+   "issuer_identity": {
+    "reasons": [
+     "self_asserted",
+     "self_asserted",
+     "self_asserted",
+     "self_asserted"
+    ],
+    "state": "not_evaluated"
+   },
+   "producer_signature": {
+    "reasons": [
+     "not_present"
+    ],
+    "state": "not_evaluated"
+   },
+   "sealed_content": {
+    "reasons": [],
+    "state": "verified"
+   },
+   "time_anchor": {
+    "reasons": [
+     "not_present"
+    ],
+    "state": "not_evaluated"
+   }
+  }
+ },
+ "vector": "receipt_references"
+}

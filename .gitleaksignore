@@ -30,3 +30,21 @@ spec/vectors/ap2_chains/goodmeta_receipts.json:jwt:141
 spec/vectors/ap2_chains/goodmeta_receipts.json:jwt:158
 spec/vectors/ap2_chains/goodmeta_receipts.json:jwt:175
 spec/vectors/ap2_chains/goodmeta_receipts.json:jwt:192
+# 1.12.0: Status List Tokens and closed mandates of the vectors, plain JWTs signed by keys generated for the vector and
+# discarded (make_vectors_1120.py). Each is the test object; no header or payload carries a private member.
+spec/vectors/ap2/payments_line_items_met.json:jwt:107
+spec/vectors/ap2/payments_line_items_met.json:jwt:98
+spec/vectors/ap2/payments_line_items_unmatched.json:jwt:107
+spec/vectors/ap2/payments_line_items_unmatched.json:jwt:98
+spec/vectors/ap2/status_expired_at_capture.json:jwt:68
+spec/vectors/ap2/status_index_out_of_bounds.json:jwt:68
+spec/vectors/ap2/status_key_private.json:jwt:69
+spec/vectors/ap2/status_list_too_large.json:jwt:68
+spec/vectors/ap2/status_list_trailing_byte.json:jwt:68
+spec/vectors/ap2/status_reference_mismatch.json:jwt:68
+spec/vectors/ap2/status_signature_other_key.json:jwt:68
+spec/vectors/ap2/status_snapshot_unknown_key.json:jwt:69
+spec/vectors/ap2/status_snapshots.json:jwt:191
+spec/vectors/ap2/status_snapshots.json:jwt:207
+spec/vectors/ap2/status_snapshots.json:jwt:223
+spec/vectors/ap2/status_sub_mismatch.json:jwt:68

@@ -45,10 +45,10 @@ GOODMETA_CHAIN = {
     "binding_sd_hash_mismatch": "chain_binding_mismatch", "aud_mismatch": None, "nonce_mismatch": None,
     "wrong_root_key": "signature INVALID", "wrong_typ": "chain_hop_typ", "both_binding_claims": "chain_binding_mismatch",
     "neither_binding_claim": "chain_binding_mismatch", "terminal_with_cnf": "chain_terminal_with_cnf",
-    "intermediate_without_cnf": "chain_intermediate_without_cnf", "expired": None, "alg_swap_none_root": "unsupported: ES256 only",
+    "intermediate_without_cnf": "chain_intermediate_without_cnf", "expired": None, "alg_swap_none_root": "unsupported: ES256 or ML-DSA-65 only",
     "alg_swap_hs256_hop": "unsupported: ES256 only", "valid_x5c": "strict-base64", "x5c_untrusted_root": "strict-base64",
     "x5c_fail_open": "strict-base64", "x5c_expired": "strict-base64", "x5c_non_ca_intermediate": "strict-base64",
-    "x5c_wrong_curve_leaf": "unsupported: ES256 only"}
+    "x5c_wrong_curve_leaf": "unsupported: ES256 or ML-DSA-65 only"}
 # receipts.json: (built?, valid with no policy, valid under require_binding receipt -> the closed hop). The three "reject"
 # vectors that stay valid are receipt contents this format does not read (payment_id, error_code).
 GOODMETA_RECEIPTS = {

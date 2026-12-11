@@ -1,6 +1,86 @@
 # Changelog
 
+## 1.12.0 — not released
+
+A minor version: it adds members and checks a pack may carry; a pack without them is read as by 1.11.2, and every
+1.11.2 vector (the same files as 1.11.1) keeps its expected file. The refusal of a supplied key with a private member, new
+in 1.11.2, holds for the keys this version adds too (below).
+
+- SPEC §2.2 (new), §9.1, both verifiers, `build`: the AP2 mandate type of an artifact. `build --mandate-type NAME=VCT`
+  (library `mandate_types={NAME: VCT}`; a hop of a chain by its name `N.i`) declares it, one of `mandate.checkout.1`,
+  `mandate.checkout.open.1`, `mandate.payment.1`, `mandate.payment.open.1`; it is sealed as `mandate_type` in the
+  artifact entry, and the `vct` of the Mandate Content must equal it exactly — AP2 at `e1ea56d`: "Implementations MUST
+  match the exact vct string, including the version suffix". Reasons, each that artifact's error (a refusal at `build`):
+  `vct_missing` (AP2 makes `vct` REQUIRED; the SDK's models default it, so the SDK accepts its absence — declared),
+  `vct_mismatch`, `vct_form_unsupported`, and `mandate_type_chain` (a declared hop after a closed mandate, or after an
+  open one of the other family: the SDK's typed chains are open-then-closed of one family). A type outside the four is
+  refused. The verifier's artifact entry carries `mandate_type` when the check passed. Up to 1.11.0 the `vct` was not
+  checked at all (README, "What this package does NOT yet do"). A 1.11.1 verifier refuses a pack with the member
+  (unknown key, §9.1). `test_ap2_mandate_type.py` (12 tests, among them 160 generated packs checked against the rule
+  written out in the test, in both verifiers; all 12 fail on 1.11.1, most because `build_evidence` has no
+  `mandate_types`).
+- SPEC §4.1 (new), both verifiers, `build`: an AP2 receipt's `reference` has two definitions today — the specification's
+  text at `e1ea56d` ("calculated in the same manner as the `sd_hash` would be": the closed mandate's
+  `issuer-JWT~disclosure*~`) and the SDK's (`get_closed_mandate_jwt`: the issuer-signed JWT alone), which AP2 PR #406
+  (open on 2026-11-25, after issue #405) proposes to make the text's, with a MUST to report which form matched. This package chooses neither in silence: for every
+  artifact that verified and carries a top-level string `reference`, the receipt member `receipt_references` lists, by
+  name, the artifacts the value names under `issuer_jwt` and under `sd_hash` (base64url, compared byte for byte); `build`
+  returns the same list. No verdict changes. `test_ap2_receipt_reference.py` (5 tests, a receipt the AP2 SDK issued among
+  them; 4 fail on 1.11.1, the fifth is the control without `reference`).
+- SPEC §14 (new), both verifiers, command `payments` (library `evaluate_payments`, JS `evaluatePayments`): every closed
+  AP2 mandate of a valid pack judged against each open mandate of its family up its chain, under the evaluation rules of
+  AP2 at `e1ea56d` for the ten constraint types — amount range, payees, instruments, PISPs, execution date, reference,
+  budget, recurrence, merchants, line items (AP2's maximal flow) — the preset properties, and the `exp` and `iat` of the
+  open mandate against the payment's `iat`. A constraint, or a member of the payment, under a digest with no disclosure is
+  `not_evaluated`, never met; a negative amount never lowers a sum; an `iat` outside the years 1970–9999 is no order. The budget and the recurrence
+  of an open payment mandate are counted over every payment of the pack made under it (one open mandate = one issuer
+  JWT, one payment = one closed issuer JWT), in the order of the closed hops' `iat`, each payment listed with its amount,
+  `iat` and `issuer_jwt_hash`. Closed by construction: an unknown constraint type fails (AP2's rule), an unknown name is
+  `not_evaluated`, nothing outside the lists is `verified`. Up to 1.11.1 no payment was judged against its mandate (§11
+  compares two mandates only). `test_ap2_payments.py` (31 tests, all fail on 1.11.1; every pack also evaluated by the JS
+  verifier, receipt equal; the maximal flow against every assignment on 300 small graphs). `verifiers/payment_rivals.py`: 600 generated cases against
+  @ar-agents/ap2 0.3.1 and ap2-protocol-js 0.1.0, run not copied; every disagreement explained in SPEC §14.6 by the AP2
+  sentence it rests on (no crash of either). `_verify_restrictions` now reads the pack through the same single-read
+  snapshot as `payments`.
+- SPEC §2.3 (new), §9.1, both verifiers, `build --status-token / --status-fetch / --status-key`: a mandate whose claims
+  name a Token Status List entry (`status.status_list`, draft-ietf-oauth-status-list-21, in the RFC Editor queue on
+  2026-11-25) gets its Status List Token sealed in the pack (`status_snapshots`: the token, the key, supplied or fetched,
+  and when), checked at build as at verify; both verifiers report, offline, `valid`, `invalid` (revoked), `suspended`,
+  `application_specific` or `reserved` AT the token's `iat`, or `not_captured`; no network at verify. Every step of the
+  draft's §8.3 that fails is that artifact's error, named; a ZLIB stream with bytes after it, or inflating past 16 MiB,
+  is refused. Up to 1.11.1 a `status` claim was an ordinary claim. `test_ap2_status_list.py` (14 tests, all fail on 1.11.1;
+  the draft's Appendix C vectors at 1, 2, 4 and 8 bits, 2^20 entries each, in both verifiers, `spec/vectors/status_list/`).
+- SPEC §2.4 (new), both verifiers, `build`: the issuer signature in ML-DSA-65 as RFC 9964 (May 2026) writes it for JOSE —
+  header `alg` `"ML-DSA-65"`, key `kty` `"AKP"` with `alg` and a 1952-byte `pub`, FIPS 204 pure ML-DSA with the empty
+  context — beside ES256, under a supplied key or the header `jwk`. A key with `priv`, an `alg`/`kty` mismatch, a `pub`
+  of another length, or another key source is that artifact's error, named; a verifier without ML-DSA gives no verdict
+  on the artifact (`issuer_mldsa_backend_absent`), never a pass. Two AKP keys are compared on `kty`, `alg`, `pub` (up to
+  1.11.1 every key comparison read `kty`, `crv`, `x`, `y`, which two AKP keys share as absent). Up to 1.11.1 such an
+  artifact was `issuer_alg_not_es256`; that name stays for every other `alg`. `test_ap2_issuer_mldsa.py` (7 tests, all fail on 1.11.1: RFC
+  9964 Appendix A.1's ML-DSA-65 example verifies in both verifiers, `spec/vectors/rfc9964/`; 120 generated signatures and
+  keys, the same answer in both).
+- SPEC §2, §2.3, §2.4: the rules of 1.11.2 for what is sealed hold for the inputs of this version too — a `--status-key`
+  is sealed as `kty`, `crv`, `x`, `y`, `kid` (`status_key_members_not_sealed` names the rest) and refused with a private
+  member; an ML-DSA-65 key as `kty`, `alg`, `pub`, `kid`; `--status-fetch` refuses a `status_list` uri with user
+  information before the network; the usage errors of `--status-token`, `--status-key`, `--mandate-type` and
+  `--status-fetch` do not repeat a key or a long name. `test_ap2_secrets.py`: 3 more tests.
+- SPEC §7: 29 vectors (90 in all), `make_vectors_1120.py`, and the `report` keys `errors`, `mandate_types`, `statuses`,
+  `receipt_references`, `payments`.
+- The files `build` reads (`--key`, `--status-token`, `--status-key`, the artifacts) are read to 64 Mi characters, not to the
+  end of a device; a pack is read with a buffer of its size (it reserved 64 MiB).
+- SPEC §3.1, the reference: an integer or an exponent written with more digits than its range can hold is judged on its
+  length. Up to 1.11.1 the reason depended on the Python (`not JSON` past 4300 digits, the range otherwise), without
+  that limit (3.13 with it turned off) three million digits took 5 s, and under `accept_integral_floats` an exponent with 5000 leading
+  zeros was refused by the reference and read by the JS verifier. `test_ap2_numbers.py` (one test).
+- `verifiers/states_controls.py`: the control of `holder_binding` knows the chain hop of 1.9.0 (no vector had one).
+- 69 tests in five new files (68 fail on 1.11.1 and on 1.11.2, on Python 3.9, 3.13 and 3.14; the other is a control) and one each in `test_ap2_conformance.py` and
+  `test_ap2_numbers.py`; `verifiers/differential_oracle.py`: 919 comparisons, 0
+  disagreements (13 declared). Generated packs outside the suite: 10 400 through `verify` and 3 000 through
+  `payments`, the same answer of the two verifiers on each.
+
 ## 1.11.3 — 2026-12-11 — security: a chain signed with MD5 or SHA-1; the order of the anchors of one name
+
+The tag v1.11.3 was not released on its own: 1.12.0 is the first release with these changes.
 
 - Security, `verify --trust-anchor` and `--tsa-cert` (SPEC §3.2, §6 step 7): a certificate of the chain signed with MD5 was
   accepted, in the `x5c` chain (`chain_verified: true`, which clears `self_asserted_only`) and in both forms of the TSA

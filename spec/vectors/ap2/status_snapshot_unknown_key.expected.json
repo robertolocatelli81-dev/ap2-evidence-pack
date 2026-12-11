@@ -1,0 +1,28 @@
+{
+ "description": "SPEC §2.3, §9.1: an unknown key in a status_snapshots entry — a refusal.",
+ "normative": {
+  "anchors_verified": 0,
+  "bindings_ok": false,
+  "digest_ok": false,
+  "policy_ok": false,
+  "pq_protected": false,
+  "producer_ok": null,
+  "producer_present": false,
+  "producer_trusted": null,
+  "rfc3161_claimed": false,
+  "rfc3161_verified": null,
+  "self_asserted_only": true,
+  "valid": false
+ },
+ "policy": {},
+ "report": {
+  "refused": "status_snapshots[0]: unknown key \"note\" (SPEC §9.1)"
+ },
+ "states": {
+  "admission": "refused",
+  "policy": null,
+  "refusal_class": "unknown_member",
+  "subjects": null
+ },
+ "vector": "status_snapshot_unknown_key"
+}

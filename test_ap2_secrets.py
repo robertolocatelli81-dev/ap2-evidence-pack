@@ -414,5 +414,76 @@ class TheTsaNoteCarriesNoText(unittest.TestCase):
                 self.assertEqual((r["anchored"], r["note"]), (False, want))
                 self.assertNotIn(canary, json.dumps(r))
 
+
+class Inputs112(Base):
+    """1.12.0: the status key, the status fetch, an ML-DSA-65 key, the flags of 1.12.0."""
+
+    def status(self):
+        import test_ap2_status_list as S
+        sm = S.StatusMaker(self.d, 3)
+        root = sm.m.token(sm.sk, "ap2-mandate+sd-jwt", {"vct": "mandate.payment.open.1", "constraints": []},
+                          top={"iss": "u", "iat": 1, "status": {"status_list": {"idx": S.IDX, "uri": S.URI}}})
+        sm.signer = sm.ssk
+        return sm, root, {k: sm.jwk[k] for k in ("kty", "crv", "x", "y")}, {k: sm.sjwk[k] for k in ("kty", "crv", "x", "y")}
+
+    def test_the_status_key(self):
+        sm, root, pub, spub = self.status()
+        for extra, refused in ((PRIVATE[0], True), ("priv", True), ("ext", False), ("D", False), ("kid", False)):
+            sk = dict(spub, **{extra: {"d": self.d64} if extra in ("ext", "kid") else self.d64})
+            r, text = self.call(ap2.build_evidence, [{"name": "o", "sd_jwt": root}], self.pack, keys={"o": pub}, status_tokens={"o": sm.token()}, status_keys={"o": sk})
+            self.none(extra, *text)
+            if refused:
+                self.assertIsInstance(r, ap2.Ap2EvidenceError); self.assertEqual(os.listdir(self.out), [])
+            else:
+                self.assertEqual(r["status_key_members_not_sealed"], {"o": [extra]}, extra)
+                with open(self.pack, encoding="utf-8") as f:
+                    self.assertEqual(json.load(f)["status_snapshots"][0]["key"]["jwk"], spub)
+                self.clean()
+        for kw in ({"status_keys": {self.d64: spub}}, {"status_keys": {"o": spub}}, {"mandate_types": {"o": self.d64}}, {"mandate_types": {self.d64: "mandate.payment.1"}}):
+            r, text = self.call(ap2.build_evidence, [{"name": "o", "sd_jwt": root}], self.pack, keys={"o": pub}, **kw)
+            self.assertIsInstance(r, ap2.Ap2EvidenceError, kw); self.none(list(kw), *text)
+        tok, k, sk = self.file("t.sdjwt", root), self.file("k.json", json.dumps(pub)), self.file("s.json", json.dumps(dict(spub, d=self.d64)))
+        st = self.file("st.jwt", sm.token())
+        for args, rc in ((["--status-key", "o=" + sk, "--status-token", "o=" + st], 1), (["--status-key", "o=" + json.dumps(dict(spub, d=self.d64)), "--status-token", "o=" + st], 2),
+                         (["--status-key", self.d64, "--status-token", "o=" + st], 2), (["--status-token", "o=" + self.d64], 2), (["--mandate-type", self.d64 + "=x"], 1),
+                         (["--mandate-type", self.d64 + "=x", "--mandate-type", self.d64 + "=x"], 2), (["--status-fetch", self.d64], 1),
+                         (["--status-key", self.d64 + "=" + sk, "--status-key", self.d64 + "=" + sk], 2), (["--status-fetch", self.d64, "--status-fetch", self.d64], 2),
+                         (["--mandate-type", "o=" + self.d64], 1)):
+            p = self.cli("build", self.pack, "o=" + tok, "--key", "o=" + k, *args)
+            self.assertEqual(p.returncode, rc, (args[0], p.stderr)); self.none(args[0], p.stdout, p.stderr); self.assertEqual(os.listdir(self.out), [])
+
+    def test_the_status_fetch(self):
+        import test_ap2_status_list as S
+        sm, _, pub, _ = self.status()
+        for uri in ("https://u:%s@status.example/1" % self.password, "https://status.example/ %s" % self.password):
+            root = sm.m.token(sm.sk, "ap2-mandate+sd-jwt", {"vct": "mandate.payment.open.1"}, top={"iss": "u", "iat": 1, "status": {"status_list": {"idx": S.IDX, "uri": uri}}})
+            asked = []
+            with mock.patch.object(ap2.urllib.request, "urlopen", lambda *a, **k: asked.append(a) or (_ for _ in ()).throw(OSError("no"))):
+                r, text = self.call(ap2.build_evidence, [{"name": "o", "sd_jwt": root}], self.pack, keys={"o": pub}, status_fetch=["o"])
+            self.assertIsInstance(r, ap2.Ap2EvidenceError); self.assertIn("status fetch", str(r)); self.assertEqual(asked, [])
+            self.none(uri, str(r))
+
+    def test_an_mldsa_key(self):
+        try:
+            from cryptography.hazmat.primitives.asymmetric import mldsa
+        except ImportError:
+            self.skipTest("no ML-DSA here")
+        msk = mldsa.MLDSA65PrivateKey.generate()
+        jwk = {"kty": "AKP", "alg": "ML-DSA-65", "pub": T._b64u(msk.public_key().public_bytes_raw())}
+        si = T._b64u(b'{"alg":"ML-DSA-65"}') + "." + T._b64u(b'{"iss":"u"}')
+        tok = si + "." + T._b64u(msk.sign(si.encode())) + "~"
+        for extra, refused in (("priv", True), ("d", True), ("seed", False), ("ext", False)):
+            r, text = self.call(ap2.build_evidence, [{"name": "a", "sd_jwt": tok}], self.pack, keys={"a": dict(jwk, **{extra: self.d64})})
+            self.none(extra, *text)
+            if refused:
+                self.assertIsInstance(r, ap2.Ap2EvidenceError)
+            else:
+                self.assertEqual(r["key_members_not_sealed"], {"a": [extra]})
+                with open(self.pack, encoding="utf-8") as f:
+                    self.assertEqual(json.load(f)["artifacts"][0]["key"]["jwk"], jwk)
+                self.assertTrue(ap2.verify_evidence(self.pack)["valid"])
+                self.clean()
+
+
 if __name__ == "__main__":
     unittest.main()
