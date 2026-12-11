@@ -28,6 +28,9 @@
   with MD5 is refused there too (measured on 2026-12-11).
 - `test_ap2_chain_digests.py` (3 tests; the first two fail on 1.11.2), with OpenSSL 3.0.22 and 4.1.0. The JS verifier does not
   validate chains (`null`, declared). The format and the 61 vectors are unchanged.
+- A `cryptography` that has the `mldsa` module and not the algorithm (measured with the Linux wheel of 47.0.0, older than
+  the 48 this package requires): the backend was taken as present and the check of an `ml-dsa-65` signature raised an
+  exception. It is now a missing backend, as without the module.
 - CI: also Linux and Windows on ARM64, macOS 15 and macOS on Intel; `ruff` for unused imports and names and syntax errors.
 
 ## 1.11.2 — 2026-11-26 — security: `build` sealed secrets given with a key or a URL

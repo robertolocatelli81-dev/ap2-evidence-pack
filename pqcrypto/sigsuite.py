@@ -35,8 +35,9 @@ from cryptography.hazmat.primitives import hashes
 
 try:
     from cryptography.hazmat.primitives.asymmetric import mldsa
+    mldsa.MLDSA65PrivateKey.from_seed_bytes(bytes(32))      # 47.0.0 has the module and not the algorithm
     MLDSA_AVAILABLE = True
-except Exception:  # pragma: no cover - old cryptography
+except Exception:  # pragma: no cover - old cryptography, or one without the algorithm
     MLDSA_AVAILABLE = False
 
 CLASSICAL = ("ed25519", "ecdsa-p256")

@@ -56,6 +56,7 @@ VEC = os.path.join(HERE, "elara_vectors.json")
 try:
     from cryptography.hazmat.primitives.asymmetric import mldsa
     from cryptography.exceptions import InvalidSignature
+    mldsa.MLDSA65PrivateKey.from_seed_bytes(bytes(32))      # 47.0.0 has the module and not the algorithm
     MLDSA = True
 except Exception:  # pragma: no cover
     MLDSA = False

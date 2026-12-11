@@ -48,6 +48,25 @@ class TestSigSuite(unittest.TestCase):
         self.assertEqual(len(base64.b64decode(pk)), 1952)          # FIPS 204 ML-DSA-65 pubkey
         self.assertEqual(len(base64.b64decode(S.sign("ml-dsa-65", sk, b"x"))), 3309)  # sig
 
+    def test_the_module_without_the_algorithm_is_no_backend(self):
+        """a `cryptography` that has the module and not the algorithm (the Linux wheel of 47.0.0): on 1.11.2
+        `verify` raised UnsupportedAlgorithm, it is None (not checked) as without the package"""
+        from unittest import mock
+        from cryptography.exceptions import UnsupportedAlgorithm
+        from cryptography.hazmat.primitives.asymmetric import mldsa
+        sk, pk = S.generate("ml-dsa-65")
+        sig = S.sign("ml-dsa-65", sk, b"m")
+        spec = importlib.util.spec_from_file_location("sigsuite_no_mldsa", S.__file__)
+        m = importlib.util.module_from_spec(spec)
+        no = UnsupportedAlgorithm("ML-DSA-65 is not supported by this backend.")
+        with mock.patch.object(mldsa, "MLDSA65PrivateKey") as s, mock.patch.object(mldsa, "MLDSA65PublicKey") as p:
+            s.from_seed_bytes.side_effect = s.generate.side_effect = p.from_public_bytes.side_effect = no
+            spec.loader.exec_module(m)
+            self.assertIs(m.MLDSA_AVAILABLE, False)
+            self.assertIsNone(m.verify("ml-dsa-65", pk, sig, b"m"))
+            with self.assertRaises(m.SigError):
+                m.generate("ml-dsa-65")
+
     def test_unknown_alg_is_none_not_green(self):
         self.assertIsNone(S.verify("rsa-1024", "AAAA", "AAAA", b"x"))
 
