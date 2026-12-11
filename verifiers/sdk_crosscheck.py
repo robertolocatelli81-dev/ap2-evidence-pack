@@ -30,6 +30,7 @@ import base64
 import glob
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -70,6 +71,16 @@ def _sdk():
 # KB copy, the build attestation) is NOT a bucket here. Those checks run BEFORE the token's own, so the reason they give
 # can stand in front of an RFC 9901 refusal the third stack disagrees with; `token_layer_view` looks underneath first.
 CLOSED_MARK = "(SPEC §9.1)"
+# 1.12.0: the `mandate_type` an entry declares (SPEC §2.2) and the status snapshot of the pack (§2.3) are two more layers of
+# this format around a token; the third stack is handed neither. Looked underneath like a closed object, never bucketed.
+OWN_LAYER = re.compile(r"(?:Ap2EvidenceError: )?(?:artifact: mandate_type must be|mandate_type_chain:|vct_mismatch:|vct_missing:|status_[a-z_]+:"
+                       r"|issuer_key_private: the snapshot's key)")
+
+
+def own_layer(err):
+    return CLOSED_MARK in str(err) or OWN_LAYER.match(str(err)) is not None
+
+
 OURS_ONLY = ("provenance_class", "only EC/P-256",   # the pack's key block, no SD-JWT equivalent.
              "(SPEC §2 (d)",
              "chain_from")   # 1.9.0 (SPEC §2.1): which earlier artifact of the PACK a chain_cnf key comes from, and that it
@@ -246,7 +257,8 @@ def artifact_layer_view(ev, ours):
 def token_layer_view(ev, idx):
     """Our verdict on artifact `idx` with its closed objects (SPEC §9.1) rebuilt as `build` writes them: the `header`
     copy decoded from the token, `kb_jwt` reduced to `present` as the token says, `verified_at_build` the two `true`s,
-    keys the key block does not define dropped. Returns (our_art, art). A §9.1 refusal is a layer the third stack has
+    keys the key block does not define dropped; 1.12.0: no declared `mandate_type` (§2.2) and no status snapshot (§2.3).
+    Returns (our_art, art). Such a refusal is a layer the third stack has
     no notion of ONLY if what is left underneath still gets the third stack's verdict: without this, a recorded KB copy
     contradicting a KB-JWT whose signature or sd_hash fails hid any third stack that does not check them (measured).
     """
@@ -265,6 +277,10 @@ def token_layer_view(ev, idx):
         a["key"] = {k: v for k, v in a["key"].items() if k in ap2._KEY_KEYS}
     for k in [k for k in a if k not in ap2._ARTIFACT_KEYS]:
         del a[k]
+    ev2.pop("status_snapshots", None)
+    for other in ev2["artifacts"]:
+        if isinstance(other, dict):
+            other.pop("mandate_type", None)
     for other in ev2["artifacts"]:   # 1.6.0: another entry's unknown key refuses the whole pack, not this token
         if isinstance(other, dict) and other is not a:
             _strip_unknown_keys(other)
@@ -309,7 +325,7 @@ def closed_layer_control(sdk_sdjwt, JWK, base_pack):
         top = (artifact_layer_view(ev, _verify_obj(ev)).get("artifacts") or [{}])[0]
         under, src = token_layer_view(ev, 0)
         got = closed_layer_decision(under, src, their)
-        good = CLOSED_MARK in str(top.get("error", "")) and got == want
+        good = own_layer(top.get("error", "")) and got == want
         ok_all &= good
         out.append(f"  [{'PASS' if good else 'FAIL'}] {label}: {got} (want {want}); ours "
                    f"{top.get('error', 'no error')!r}; underneath {under.get('error', 'no error')!r}")
@@ -353,6 +369,21 @@ def closed_layer_control(sdk_sdjwt, JWK, base_pack):
     ev7 = copy.deepcopy(base)
     ev7["artifacts"][0]["x_unknown"] = True
     case("control 7 we accept underneath, third stack refusing", ev7, False, "we_accept")
+
+    # 10, 11 (1.12.0): a declared mandate type that is not the token's, around the good token and around the one of control 4.
+    for n10, tok, want in (("10", compact, "ours_only"), ("11", art["sd_jwt_compact"], "underneath")):
+        ev10 = copy.deepcopy(base)
+        ev10["artifacts"][0]["sd_jwt_compact"] = tok
+        ev10["artifacts"][0]["mandate_type"] = "mandate.payment.9"
+        case(f"control {n10} a wrong mandate_type, third stack accepting", ev10, True, want)
+    for name12, want in (("status_sub_mismatch.json", "ours_only"), ("mandate_type_mismatch.json", "ours_only")):
+        with open(os.path.join(ROOT, "spec", "vectors", "ap2", name12), encoding="utf-8") as fh:
+            ev12 = json.load(fh)
+        i12 = next(i for i, a in enumerate(ap2.verify_evidence(fh.name)["artifacts"]) if a.get("error"))
+        under, src = token_layer_view(ev12, i12)
+        good = closed_layer_decision(under, src, True) == want
+        ok_all &= good
+        out.append(f"  [{'PASS' if good else 'FAIL'}] control 12 {name12}: the token underneath is accepted")
 
     # 8: a declared wrong-way divergence holds only with every condition; each variant below must stay a [DIFF].
     hk = os.path.join(ROOT, "spec", "vectors", "ap2", "holder_key_unknown.json")
@@ -748,7 +779,7 @@ def main(argv):
                     findings.append((name, "we accept, third refuses", note))
                     print(f"  [DIFF] {name:46} ours=ACCEPT third=refuse — {note}")
                     continue
-                if CLOSED_MARK in str(our_art.get("error", "")):
+                if own_layer(our_art.get("error", "")):
                     # A closed object of this format refused the artifact before its token was looked at. That is a
                     # layer the third stack has no notion of only if the token underneath gets the third stack's verdict.
                     under, under_src = token_layer_view(ev, idx)

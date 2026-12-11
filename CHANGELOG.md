@@ -78,6 +78,9 @@ in 1.11.2, holds for the keys this version adds too (below).
   `test_ap2_numbers.py`; `verifiers/differential_oracle.py`: 919 comparisons, 0
   disagreements (13 declared). Generated packs outside the suite: 10 400 through `verify` and 3 000 through
   `payments`, the same answer of the two verifiers on each.
+- `verifiers/sdk_crosscheck.py`: a refusal for the declared `mandate_type` (§2.2) or for a status snapshot (§2.3) is of a
+  layer the AP2 SDK does not have; the bench now compares the token underneath. Measured on 2026-12-11 (AP2 SDK
+  `e1ea56db72a6`, `sd-jwt` 0.10.4), vectors and hostile corpus: 855 artifacts, 0 undeclared disagreements.
 - An openssl that checked nothing gives no verdict (SPEC §6.10): a library it cannot load (exit 127), a configuration it
   cannot read, the usage text of LibreSSL, and an exit 0 without the words of acceptance, as LibreSSL 4.4.1 gives for every
   command when `OPENSSL_CONF` names a configuration of OpenSSL 3, are now a check not run (`null`, exit 74). Up to 1.11.3 they
