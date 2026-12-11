@@ -22,7 +22,8 @@ import test_ap2_tsa_key_id as K  # noqa: E402
 
 NO_KEY_ID = ("[ x_ca ]\nbasicConstraints = critical,CA:TRUE\nkeyUsage = critical,keyCertSign\nsubjectKeyIdentifier = none\n"
              "authorityKeyIdentifier = none\n[ x_leaf ]\nbasicConstraints = CA:FALSE\nkeyUsage = critical,digitalSignature\n"
-             "subjectKeyIdentifier = none\nauthorityKeyIdentifier = none\n[ x_tsa ]\nextendedKeyUsage = critical,timeStamping\n"
+             "subjectKeyIdentifier = none\nauthorityKeyIdentifier = none\n[ x_ca0 ]\nbasicConstraints = critical,CA:TRUE,pathlen:0\n"
+             "keyUsage = critical,keyCertSign\nsubjectKeyIdentifier = none\nauthorityKeyIdentifier = none\n[ x_tsa ]\nextendedKeyUsage = critical,timeStamping\n"
              "basicConstraints = CA:FALSE\nsubjectKeyIdentifier = hash\nauthorityKeyIdentifier = none\n")
 
 
@@ -112,6 +113,21 @@ class ChainDigestsAndOrder(unittest.TestCase):
             for order in itertools.permutations(["sub", twin, "root"]):
                 self.assertIs(self.x5c(["leaf"], order), True, order)
         self.assertIs(self.x5c(["leaf"], ["weak", "root"]), False)
+
+    def test_a_limit_of_one_of_two_certificates_of_one_ca(self):
+        """1.12.0. The pathlen of one certificate of `sub` refuses a path that the other allows: no order decides"""
+        for n, cn, by in (("root", "r", None), ("sub", "s", "root"), ("low", "w", "sub")):
+            self.cert(n, cn, "x_ca", by)
+        self.cert("leaf", "l", "x_leaf", "low")
+        K._run("openssl", "x509", "-req", "-in", self.p("sub.csr"), "-CA", self.p("root.crt"), "-CAkey", self.p("root.key"),
+               "-set_serial", "8", "-sha256", "-days", "2", "-extfile", self.p("ext.cnf"), "-extensions", "x_ca0", "-out",
+               self.p("short.crt"))
+        for order in itertools.permutations(["root", "sub", "short", "low"]):
+            self.assertIs(self.x5c(["leaf"], order), True, order)
+        self.assertIs(self.x5c(["leaf"], ["root", "short", "low"]), False)
+        ca = self.bundle(["root", "short", "sub", "low"])
+        with mock.patch.object(A, "ANCHOR_PATHS", 2):            # the bound: no path, the first answer stands
+            self.assertIsNone(A._anchors_above("openssl", self.p("leaf.crt"), ca, [], [], self.d))
 
     def test_an_openssl_that_checks_nothing_gives_no_verdict(self):
         """1.12.0 (SPEC §6.10): exit 0 without a word, as LibreSSL 4.4.1 on a configuration of OpenSSL 3, its usage text, or

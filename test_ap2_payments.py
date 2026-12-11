@@ -661,6 +661,53 @@ class Payments(unittest.TestCase):
             r = self.ev(self.open_(), [(closed_pay(1), 1700000000)], extra=[("odd", tok, {k: ujwk[k] for k in ("kty", "crv", "x", "y")})])
             self.assertEqual([e["closed"] for e in r["evaluations"]], ["p0.1"], dp)
 
+    def test_another_valid_signature_is_not_another_mandate(self):
+        """From an ES256 signature (r, s) anyone makes (r, n - s), valid too: the agent cannot get a second budget with it,
+        nor a payment be counted twice."""
+        import base64
+        n = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+
+        def other(tok):
+            jwt, rest = tok.split("~", 1)
+            h, p, s = jwt.split(".")
+            raw = base64.urlsafe_b64decode(s + "==")
+            raw = raw[:32] + (n - int.from_bytes(raw[32:], "big")).to_bytes(32, "big")
+            return ".".join((h, p, base64.urlsafe_b64encode(raw).decode().rstrip("="))) + "~" + rest
+        usk, ujwk = _make_signer()
+        ask, ajwk = _make_signer()
+        o = self.open_({"type": "payment.budget", "currency": "EUR", "max": 100}, cnf={"jwk": ajwk})
+        root = self.p.m.token(usk, "ap2-mandate+sd-jwt", o)
+        key = {k: ujwk[k] for k in ("kty", "crv", "x", "y")}
+
+        def pay(r, tx):
+            return self.p.m.token(ask, "kb+sd-jwt", closed_pay(9000, transaction_id=tx), r, "sd_hash", {"iss": "agent", "iat": 1700000000})
+        one = pay(root, "1")
+        for label, arts, spent, met in (("open", [(root, one), (other(root), pay(other(root), "2"))], 18000, False),
+                                        ("closed", [(root, one), (root, other(one))], 9000, True)):
+            out = os.path.join(self.d, label + ".json")
+            ap2.build_evidence([{"name": f"p{i}", "sd_jwt": r[:-1] + "~~" + h} for i, (r, h) in enumerate(arts)], out,
+                               keys={"p0": key, "p1": key})
+            self.paths.append((label, out))
+            r = ap2.evaluate_payments(out)
+            self.assertTrue(r["valid"], r)
+            self.assertEqual((len(r["budgets"]), r["budgets"][0]["budget"][0]["spent_minor"], r["met"]), (1, spent, met), label)
+
+    def test_a_payment_of_an_unknown_type_is_never_passed_over(self):
+        budget = {"type": "payment.budget", "currency": "EUR", "max": 100}
+        for v in ("mandate.payment.2", "Mandate.payment.1", "mandate.payment.1 ", None, 1, ["mandate.payment.1"]):
+            odd = closed_pay(9000000, vct=v)
+            if v is None:
+                del odd["vct"]
+            r = self.ev(self.open_(budget), [(closed_pay(6000), 1700000000), (odd, 1700000010)])
+            self.assertEqual([(e["closed"], e["open"], e["kind"], e["state"]) for e in r["evaluations"]],
+                             [("p0.1", "p0.0", "payment", "verified"), ("p1.1", "p1.0", None, "not_evaluated")], v)
+            self.assertEqual((reasons(r, "p1.1"), r["met"]), ([("mandate_type", "not_evaluated", "vct_unknown")], False), v)
+        usk, ujwk = _make_signer()     # with no chain: named when its type says it is a mandate, else another credential
+        for v, named in (("mandate.payment.open.2", True), ("com.emvco.dpc", False)):
+            tok = _sign_jwt(usk, {"alg": "ES256"}, {"iss": "x", "vct": v}) + "~"
+            r = self.ev(self.open_(budget), [(closed_pay(1), 1700000000)], extra=[("odd", tok, {k: ujwk[k] for k in ("kty", "crv", "x", "y")})])
+            self.assertEqual((r["met"], [e["open"] for e in r["evaluations"] if e["closed"] == "odd"]), (not named, [None] if named else []), v)
+
     def test_a_check_that_was_not_run_is_not_a_verdict(self):
         """SPEC §6.10, §14.2: verify could not run a check (a TSA check without openssl, …): the evaluation travels with
         the error, and the command exits 74 with it on stdout — never 0."""
@@ -732,7 +779,7 @@ class Payments(unittest.TestCase):
             p = subprocess.run(cli + [path], capture_output=True, text=True, encoding="utf-8", timeout=120)
             self.assertEqual(p.returncode, code, p.stderr)
             self.assertEqual(json.loads(p.stdout)["payment_profile"], ap2.PAYMENT_PROFILE)
-        for argv in ([], [""], ["--tsa-cert"], [ok, "--accept-integral-floats=1"], [os.path.join(self.d, "nope.json")]):
+        for argv in ([], [""], ["--tsa-cert"], [ok, "--accept-integral-floats=1"], [ok, "--accept-integral"], [os.path.join(self.d, "nope.json")]):
             p = subprocess.run(cli + argv, capture_output=True, text=True, encoding="utf-8", timeout=120)
             self.assertEqual((p.returncode, p.stdout), (2, ""), argv)
 

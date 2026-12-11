@@ -1574,29 +1574,36 @@ function evaluateInto(ev, out) {
     const [form, content] = mandateForm(resolved); const c = parsed.compact; const vct = isObj(content) && Object.hasOwn(content, "vct") ? content.vct : null;
     const x = { name: a.name, index: i, resolved, content, form, vct, from: Object.hasOwn(a.key, "chain_from") ? a.key.chain_from : null,
       issuerJwtHash: b64u(sha256(Buffer.from(c.split("~")[0], "ascii"))), sdHashForm: b64u(sha256(Buffer.from(c.slice(0, c.lastIndexOf("~") + 1), "ascii"))),
+      signed: c.split("~")[0].split(".").slice(0, 2).join("."),   // what identifies a mandate: header.payload, not the signature (SPEC §14.1)
       iat: Object.hasOwn(resolved, "iat") ? resolved.iat : null, hidden: census.hidden,
       hides: isObj(content) && hidesDigest(content, census.hidden, vct === "mandate.payment.open.1" || vct === "mandate.checkout.open.1") };
     arts.push(x); byName.set(x.name, x); });
   const under = new Map(), evals = [];
   for (const x of arts) {
+    const line = [], seen = new Set(); let up = x.from;   // the artifacts above x, the nearest first
+    while (up !== null && byName.has(up) && !seen.has(up)) { seen.add(up); line.push(byName.get(up)); up = byName.get(up).from; }
+    if (!AP2_MANDATE_TYPES.includes(x.vct)) {   // SPEC §14.1: a mandate of a type not known here is named, never passed over
+      const above = line.find((o) => o.vct === "mandate.payment.open.1" || o.vct === "mandate.checkout.open.1");
+      if (above || (typeof x.vct === "string" && x.vct.startsWith("mandate."))) evals.push([{ closed: x.name, open: above ? above.name : null, kind: null, state: null, results: [{ check: "mandate_type", at: "vct", state: "not_evaluated", reason: "vct_unknown" }] }, null, null]);
+      continue;
+    }
     if (x.vct !== "mandate.payment.1" && x.vct !== "mandate.checkout.1") continue;
-    const fam = x.vct.split(".")[1]; const opens = [], seen = new Set(); let up = x.from;
-    while (up !== null && byName.has(up) && !seen.has(up)) { seen.add(up); if (byName.get(up).vct === "mandate." + fam + ".open.1") opens.push(byName.get(up)); up = byName.get(up).from; }
+    const fam = x.vct.split(".")[1]; const opens = line.filter((o) => o.vct === "mandate." + fam + ".open.1");
     if (!opens.length) { evals.push([{ closed: x.name, open: null, kind: fam, state: null, results: [{ check: "open_mandate", at: "closed", state: "not_evaluated", reason: "open_mandate_not_in_pack" }] }, null, null]); continue; }
     for (const o of opens) { const res = []; let grp = null; const hidden = new Set([...o.hidden, ...x.hidden]);
       evalPair(o, x, res);
       if (fam === "payment") { evalPayment(o.content, x.content, arts, res, hidden);
-        if (!under.has(o.issuerJwtHash)) under.set(o.issuerJwtHash, { opens: new Map(), pays: new Map() });
-        grp = under.get(o.issuerJwtHash); grp.opens.set(o.name, o);
-        if (!grp.pays.has(x.issuerJwtHash)) grp.pays.set(x.issuerJwtHash, { name: x.name, index: x.index, iat: x.iat, amount: null, hidden: true, issuerJwtHash: x.issuerJwtHash, samePayment: new Set() });
-        const pay = grp.pays.get(x.issuerJwtHash); if (pay.name !== x.name) pay.samePayment.add(x.name);
+        if (!under.has(o.signed)) under.set(o.signed, { opens: new Map(), pays: new Map(), hash: o.issuerJwtHash });
+        grp = under.get(o.signed); grp.opens.set(o.name, o);
+        if (!grp.pays.has(x.signed)) grp.pays.set(x.signed, { name: x.name, index: x.index, iat: x.iat, amount: null, hidden: true, issuerJwtHash: x.issuerJwtHash, samePayment: new Set() });
+        const pay = grp.pays.get(x.signed); if (pay.name !== x.name) pay.samePayment.add(x.name);
         if (pay.hidden && Object.hasOwn(x.content, "payment_amount")) { pay.amount = x.content.payment_amount; pay.hidden = false; }
         else if (!x.hidden.has(x.content)) pay.hidden = false; }
       else evalCheckout(o.content, x.content, res, hidden);
-      evals.push([{ closed: x.name, open: o.name, kind: fam, state: null, results: res }, grp, x.issuerJwtHash]); }
+      evals.push([{ closed: x.name, open: o.name, kind: fam, state: null, results: res }, grp, x.signed]); }
   }
-  for (const [oh, grp] of under) { const all = [...grp.opens.values()]; const content = (all.find((o) => !o.hides) ?? all[0]).content;
-    const ag = aggregate([...grp.opens.keys()], oh, content, [...grp.pays.values()]); out.budgets.push(ag.entry); grp.per = ag.per; }
+  for (const grp of under.values()) { const all = [...grp.opens.values()]; const content = (all.find((o) => !o.hides) ?? all[0]).content;
+    const ag = aggregate([...grp.opens.keys()], grp.hash, content, [...grp.pays.values()]); out.budgets.push(ag.entry); grp.per = ag.per; }
   for (const [e, grp, h] of evals) { if (grp !== null) e.results.push(...grp.per.get(grp.pays.get(h).name)); e.state = stateOf(e.results); out.evaluations.push(e); }
   out.met = out.evaluations.length > 0 && out.evaluations.every((e) => e.state === "verified");
 }

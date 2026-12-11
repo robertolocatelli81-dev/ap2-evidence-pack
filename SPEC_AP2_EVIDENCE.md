@@ -562,7 +562,7 @@ type only where it was asked to check one.
 
 ### 2.3 Token Status List snapshot (NORMATIVE, 1.12.0)
 
-**Source, read on 2026-11-25.** draft-ietf-oauth-status-list-21 (2026-11-19; the IETF datatracker says it is in the RFC
+**Source, read on 2026-11-25.** draft-ietf-oauth-status-list-21 (2026-06-21; the IETF datatracker says it is in the RFC
 Editor queue; text sha256 `21e4867a…f846`, the copy read). A Referenced Token names its entry with the claim
 `status: {"status_list": {"idx": <integer ≥ 0>, "uri": <string>}}` (§6.2); the Status List Token at `uri` is a JWT with
 `typ` `statuslist+jwt`, `sub` equal to that `uri`, `iat` REQUIRED, `exp` and `ttl` RECOMMENDED, and `status_list`
@@ -614,7 +614,8 @@ claims", §5.1). A snapshot for an artifact that names no `status_list` is that 
 **The report** — the verifier's artifact entry carries `status`: `{"state": "valid" | "invalid" | "suspended" |
 "application_specific" | "reserved", "value", "at" (the token's `iat`, UTC; `null` outside the years 1970–9999), "iat", "exp", "uri", "idx", "captured",
 "key_source", "fetched_utc" (when fetched), "draft": "draft-ietf-oauth-status-list-21"}`, or `{"state": "not_captured",
-"uri", "idx"}`. The state is the one AT `at`, as the Status Issuer signed it; it says nothing about later. A status
+"uri", "idx"}`. The state is the one AT `at`, as the Status Issuer signed it; it says nothing about later. `iat` is
+not compared with `created_utc` (both are declared times), and an `nbf` is not read: an `at` after the capture is shown, not refused. A status
 `invalid` does not make the pack invalid: the pack is evidence that the mandate was revoked at that time, which is what a
 dispute asks. The key is ES256 only (a Status List Token signed otherwise is `status_token_header`), and its provenance is
 the builder's declaration (`source`), as §2's `supplied`.
@@ -798,7 +799,8 @@ needs OpenSSL 3.0 or later: 1.1.1 accepts SHA-1 at that level (measured on 2026-
 `ts -verify` an option 1.1.1 does not know (`-propquery ""`), so that there the check is not run (`null`, §6.10).
 A system policy that allows SHA-1 (Red Hat's `update-crypto-policies`) prevails for SHA-1, not for MD5. When a
 chain is refused and the file holds more than one certificate, the same check is made again with one path
-of them, the shortest from the certificate to a root (found by `openssl verify -partial_chain` with one at a time; 1.12.0, before:
+of them, the shortest from the certificate to a root (found by `openssl verify -partial_chain` with one at a time; every path
+is tried, 256 at most, because a `pathlen` or a name constraint can refuse one and allow another; 1.12.0, before:
 all those that signed the certificate or one another): openssl builds the chain on one certificate of the issuer's name,
 and the order of the file must not decide. A file that holds a `TRUSTED CERTIFICATE`
 block (openssl's trust settings) is checked once, as openssl reads it, so that a certificate it rejects stays rejected;
@@ -2287,10 +2289,20 @@ The Mandate Content of every artifact is the one of §11.1. A CLOSED mandate is 
 `mandate.payment.1` or `mandate.checkout.1`; it is evaluated against EACH artifact up its chain (`key.chain_from`, §2.1,
 followed to the root) whose content's `vct` is the open type of the same family (`mandate.payment.open.1`,
 `mandate.checkout.open.1`) — every open mandate a delegation passed through binds the payment. A closed mandate with no
-such artifact up its chain is one entry `not_evaluated` / `open_mandate_not_in_pack`. ONE open mandate is one issuer JWT
-(§11.1's `issuer_jwt_hash`): the same open token at the root of several chains of the pack (each payment its own chain,
+such artifact up its chain is one entry `not_evaluated` / `open_mandate_not_in_pack`. ONE mandate, open or closed, is one
+signed header and payload (the JWS signing input of its issuer JWT), whatever the signature beside them: an ES256 signature
+(r, s) has a second valid form (r, n − s) that anyone can compute, so two issuer JWTs, with two `issuer_jwt_hash`, can be one
+mandate, and a budget counted per issuer JWT would be given twice (`budgets` names the hash of the first in the pack). The same open token at the root of several chains of the pack (each payment its own chain,
 as the SDK presents them) is one mandate, and its payments are counted together; the same closed mandate twice is one
 payment, counted once and named in `same_payment`.
+
+An artifact whose content's `vct` is not one of the four types of §2.2 (absent, or not a string, included) is not judged
+and not passed over: when an open mandate is up its chain, or when its `vct` begins with `mandate.`, it is one entry with
+`kind` `null`, `open` the nearest open mandate above it (or `null`) and the result `mandate_type` / `not_evaluated` /
+`vct_unknown`, so a pack with a payment of a type this profile does not know is never `met`.
+
+`met` says nothing of a mandate's status: a pack whose `status_snapshots` (§2.3) show the open mandate `invalid` can be
+`met`. The state and its time are in the `verify` receipt, and the relying party reads them there.
 
 **What is hidden.** The agent chooses which disclosures of an SD-JWT it presents, so a constraint, a property or a member
 of a payment can be a digest with no disclosure. Such a digest inside the Mandate Content of O or of C is a result
@@ -2309,7 +2321,7 @@ once, from a private copy, as §11.2) and returns:
 |---|---|
 | `payment_profile` | `"io.github.robertolocatelli81.payment-evaluation/1"` |
 | `admission`, `refusal_class`, `valid`, `time_anchor`, `existed_by` | as in §11.2 |
-| `evaluations` | one entry per (closed, open) pair, in artifact order: `closed`, `open` (or `null`), `kind` (`payment` / `checkout`), `state`, `results` |
+| `evaluations` | one entry per (closed, open) pair, in artifact order: `closed`, `open` (or `null`), `kind` (`payment` / `checkout`, `null` for a type not known, §14.1), `state`, `results` |
 | `budgets` | one entry per open payment mandate with payments: `open` (the artifact names carrying it), `open_issuer_jwt_hash`, `payments` (each: `closed`, `amount`, `iat`, `issuer_jwt_hash`, `same_payment`), `order` (`iat` / `unknown`), `budget` and `recurrence` (one object per such constraint: `currency`, `max`, `max_minor`, `spent_minor`, `at` / `frequency`, `max_occurrences`, `count`, `at`) |
 | `met` | `true` iff `evaluations` is non-empty and every entry is `verified` |
 

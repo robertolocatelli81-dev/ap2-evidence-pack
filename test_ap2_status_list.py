@@ -438,6 +438,8 @@ class StatusList(unittest.TestCase):
         put("dup", lambda e: e["status_snapshots"].append(copy.deepcopy(sn(e))))
         put("no-artifact", lambda e: sn(e).__setitem__("artifact", "x"))
         put("removed", lambda e: e.pop("status_snapshots"))
+        for k in ("artifact", "uri", "idx", "token", "key", "captured"):
+            put("without-" + k, lambda e, k=k: sn(e).pop(k))
         res = self._both(entries)
         for n, (py, js) in res.items():
             with self.subTest(n=n):

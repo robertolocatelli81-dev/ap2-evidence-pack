@@ -33,11 +33,12 @@ in 1.11.2, holds for the keys this version adds too (below).
   budget, recurrence, merchants, line items (AP2's maximal flow) — the preset properties, and the `exp` and `iat` of the
   open mandate against the payment's `iat`. A constraint, or a member of the payment, under a digest with no disclosure is
   `not_evaluated`, never met; a negative amount never lowers a sum; an `iat` outside the years 1970–9999 is no order. The budget and the recurrence
-  of an open payment mandate are counted over every payment of the pack made under it (one open mandate = one issuer
-  JWT, one payment = one closed issuer JWT), in the order of the closed hops' `iat`, each payment listed with its amount,
+  of an open payment mandate are counted over every payment of the pack made under it (one mandate = one signed
+  header and payload, whatever the ES256 signature beside it: anyone can compute a second valid one), in the order of the closed hops' `iat`, each payment listed with its amount,
   `iat` and `issuer_jwt_hash`. Closed by construction: an unknown constraint type fails (AP2's rule), an unknown name is
-  `not_evaluated`, nothing outside the lists is `verified`. Up to 1.11.1 no payment was judged against its mandate (§11
-  compares two mandates only). `test_ap2_payments.py` (31 tests, all fail on 1.11.1; every pack also evaluated by the JS
+  `not_evaluated`, a mandate whose `vct` is none of AP2's four is an entry `not_evaluated` / `vct_unknown` and the pack is not
+  `met`, nothing outside the lists is `verified`. Up to 1.11.1 no payment was judged against its mandate (§11
+  compares two mandates only). `test_ap2_payments.py` (33 tests, all fail on 1.11.1; every pack also evaluated by the JS
   verifier, receipt equal; the maximal flow against every assignment on 300 small graphs). `verifiers/payment_rivals.py`: 600 generated cases against
   @ar-agents/ap2 0.3.1 and ap2-protocol-js 0.1.0, run not copied; every disagreement explained in SPEC §14.6 by the AP2
   sentence it rests on (no crash of either). `_verify_restrictions` now reads the pack through the same single-read
@@ -73,7 +74,7 @@ in 1.11.2, holds for the keys this version adds too (below).
   that limit (3.13 with it turned off) three million digits took 5 s, and under `accept_integral_floats` an exponent with 5000 leading
   zeros was refused by the reference and read by the JS verifier. `test_ap2_numbers.py` (one test).
 - `verifiers/states_controls.py`: the control of `holder_binding` knows the chain hop of 1.9.0 (no vector had one).
-- 69 tests in five new files (68 fail on 1.11.1 and on 1.11.2, on Python 3.9, 3.13 and 3.14; the other is a control) and one each in `test_ap2_conformance.py` and
+- 71 tests in five new files (70 fail on 1.11.1 and on 1.11.2, on Python 3.9, 3.13 and 3.14; the other is a control) and one each in `test_ap2_conformance.py` and
   `test_ap2_numbers.py`; `verifiers/differential_oracle.py`: 919 comparisons, 0
   disagreements (13 declared). Generated packs outside the suite: 10 400 through `verify` and 3 000 through
   `payments`, the same answer of the two verifiers on each.
@@ -81,9 +82,9 @@ in 1.11.2, holds for the keys this version adds too (below).
   cannot read, the usage text of LibreSSL, and an exit 0 without the words of acceptance, as LibreSSL 4.4.1 gives for every
   command when `OPENSSL_CONF` names a configuration of OpenSSL 3, are now a check not run (`null`, exit 74). Up to 1.11.3 they
   were a refusal of the chain or of the token; none was an acceptance.
-- Two certificates of one CA in the file of `--trust-anchor` or `--tsa-cert` (one leads to no root of the file, or is signed
-  with SHA-1): a valid chain was still refused in some orders of the file. The chain is now looked for along one path of
-  certificates, up to a root. Two certificates of one name inside the token, or in `x5c`, can still decide.
+- Two certificates of one CA in the file of `--trust-anchor` or `--tsa-cert` (one leads to no root of the file, is signed
+  with SHA-1, or has a limit, as pathlen, that the other has not): a valid chain was still refused in some orders of the
+  file. The chain is now looked for along each path of certificates up to a root, the shortest first, 256 paths at most. Two certificates of one name inside the token, or in `x5c`, can still decide.
 
 ## 1.11.3 — 2026-12-11 — security: a chain signed with MD5 or SHA-1; the order of the anchors of one name
 

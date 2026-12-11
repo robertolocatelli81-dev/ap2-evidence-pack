@@ -1487,6 +1487,9 @@ def _no_verdict(args: List[str], rc: int, out, err) -> Optional[str]:
     return None if answered else f"`{args[0]}` ended (exit {rc}) without saying so"
 
 
+ANCHOR_PATHS = 256   # the paths _anchors_above tries, at most: cross-signed CAs multiply them
+
+
 def _anchors_above(exe: str, cert: str, ca_file: str, untrusted: List[str], at: List[str], d: str) -> Optional[str]:
     """1.11.3 (SPEC §3.2, §6 step 7): the file of one path of certificates of `ca_file` from `cert` (a PEM path) to a root,
     the shortest, through the `untrusted` ones; None when there is none to try. openssl builds a chain on one certificate
@@ -1510,22 +1513,26 @@ def _anchors_above(exe: str, cert: str, ca_file: str, untrusted: List[str], at: 
     if verify(ca_file, cert, partial + opts) not in (0, 2):
         return None   # exit 1: openssl cannot load the file (a damaged block in it); 0 and 2 are its answers
     one, child, path = (os.path.join(d, n) for n in ("one_anchor.pem", "below.pem", "anchors.pem"))
-    found: List[bytes] = []
-    todo: List[List[bytes]] = [[]]   # the paths up from `cert`, the shortest first
-    while todo:
-        below = todo.pop(0)
-        if below:
-            _tmp_write(child, below[-1] + b"\n")
-        for c in pems:
-            if c in found:
+    signers: Dict[Optional[bytes], List[bytes]] = {}   # of `cert` (None), and of each anchor reached
+    todo: List[List[bytes]] = [[]]   # the paths up from `cert`, the shortest first; `todo` grows while it is read
+    for below in todo:
+        top = below[-1] if below else None
+        if top not in signers:
+            if top:
+                _tmp_write(child, top + b"\n")
+            signers[top] = []
+            for c in dict.fromkeys(pems):
+                _tmp_write(one, c + b"\n")
+                if verify(one, child if top else cert, partial + (above if top else opts)) == 0:
+                    signers[top].append(c)
+        # every path, not the first to each anchor: a pathlen or a name constraint below can refuse one and not the other
+        for c in signers[top]:
+            if c in below or len(todo) > ANCHOR_PATHS:
                 continue
-            _tmp_write(one, c + b"\n")
-            if verify(one, child if below else cert, partial + (above if below else opts)) == 0:
-                found.append(c)
-                todo.append(below + [c])
-                _tmp_write(path, b"\n".join(below + [c]) + b"\n")
-                if verify(path, cert, opts) == 0:   # the path ends at a root
-                    return path if len(below) + 1 < len(pems) else None
+            todo.append(below + [c])
+            _tmp_write(path, b"\n".join(below + [c]) + b"\n")
+            if verify(path, cert, opts) == 0:   # the path ends at a root
+                return path if len(below) + 1 < len(pems) else None
     return None
 
 
@@ -4213,7 +4220,7 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
 
 
 # ────────────────────────────────────────────────────────── Token Status List snapshot (SPEC §2.3, 1.12.0)
-# draft-ietf-oauth-status-list-21 (2026-11-19, in the RFC Editor queue on 2026-11-25): a Referenced Token names its entry
+# draft-ietf-oauth-status-list-21 (2026-06-21, in the RFC Editor queue on 2026-11-25): a Referenced Token names its entry
 # in a Status List Token (`status.status_list` {idx, uri}); the pack records the Status List Token as captured at build,
 # and the verifier reads it OFFLINE — the state at the token's `iat`, never "now", never fetched at verify.
 STATUS_LIST_DRAFT = "draft-ietf-oauth-status-list-21"
@@ -5348,22 +5355,30 @@ def _evaluate_payments(ev: Dict, out: Dict) -> None:
         x = {"name": a["name"], "index": i, "resolved": resolved, "content": content, "form": form,
              "vct": content.get("vct") if isinstance(content, dict) else None,
              "from": a["key"].get("chain_from"), "issuer_jwt_hash": issuer_jwt_hash(c),
+             "signed": c.split("~", 1)[0].rsplit(".", 1)[0],   # what identifies a mandate: header.payload, not the signature (SPEC §14.1)
              "sd_hash_form": _sha256_b64url(c[:c.rindex("~") + 1].encode("ascii")),
              "iat": resolved.get("iat"), "hidden": hidden, "keep": census["hidden"],
              "hides": isinstance(content, dict) and _hides(content, hidden, content.get("vct") in ("mandate.payment.open.1", "mandate.checkout.open.1"))}
         arts.append(x); by_name[x["name"]] = x
     under: Dict[str, Dict] = {}
-    evals = []   # (entry, group or None, closed issuer JWT hash)
+    evals = []   # (entry, group or None, the closed mandate's header.payload)
     for x in arts:
+        line, seen, up = [], set(), x["from"]   # the artifacts above x, the nearest first
+        while up is not None and up in by_name and up not in seen:
+            seen.add(up)
+            line.append(by_name[up])
+            up = by_name[up]["from"]
+        if x["vct"] not in AP2_MANDATE_TYPES:   # SPEC §14.1: a mandate of a type not known here is named, never passed over
+            above = next((o["name"] for o in line if o["vct"] in ("mandate.payment.open.1", "mandate.checkout.open.1")), None)
+            if above is not None or (isinstance(x["vct"], str) and x["vct"].startswith("mandate.")):
+                evals.append(({"closed": x["name"], "open": above, "kind": None, "state": None,
+                               "results": [{"check": "mandate_type", "at": "vct", "state": "not_evaluated",
+                                            "reason": "vct_unknown"}]}, None, None))
+            continue
         if x["vct"] not in ("mandate.payment.1", "mandate.checkout.1"):
             continue
         fam = x["vct"].split(".")[1]
-        opens, seen, up = [], set(), x["from"]
-        while up is not None and up in by_name and up not in seen:
-            seen.add(up)
-            if by_name[up]["vct"] == f"mandate.{fam}.open.1":
-                opens.append(by_name[up])
-            up = by_name[up]["from"]
+        opens = [o for o in line if o["vct"] == f"mandate.{fam}.open.1"]
         if not opens:
             evals.append(({"closed": x["name"], "open": None, "kind": fam, "state": None,
                            "results": [{"check": "open_mandate", "at": "closed", "state": "not_evaluated",
@@ -5375,10 +5390,11 @@ def _evaluate_payments(ev: Dict, out: Dict) -> None:
             _eval_pair(o, x, res)
             if fam == "payment":
                 _eval_payment(o["content"], x["content"], arts, res, o["hidden"] | x["hidden"])
-                # one open mandate = one issuer JWT, whatever chain of the pack carries it (each payment is its own chain)
-                grp = under.setdefault(o["issuer_jwt_hash"], {"opens": {}, "pays": {}})
+                # one open mandate = one signed header.payload, whatever chain of the pack carries it (each payment is its own
+                # chain) and whatever its signature: from an ES256 (r, s) anyone makes the equally valid (r, n - s)
+                grp = under.setdefault(o["signed"], {"opens": {}, "pays": {}, "hash": o["issuer_jwt_hash"]})
                 grp["opens"][o["name"]] = o
-                pay = grp["pays"].setdefault(x["issuer_jwt_hash"], {"name": x["name"], "index": x["index"], "iat": x["iat"],
+                pay = grp["pays"].setdefault(x["signed"], {"name": x["name"], "index": x["index"], "iat": x["iat"],
                                                                      "amount": None, "hidden": True,
                                                                      "issuer_jwt_hash": x["issuer_jwt_hash"], "same_payment": {}})
                 if pay["name"] != x["name"]:   # the same closed mandate twice in the pack: one payment, counted once
@@ -5389,17 +5405,17 @@ def _evaluate_payments(ev: Dict, out: Dict) -> None:
                     pay["hidden"] = False
             else:
                 _eval_checkout(o["content"], x["content"], res, o["hidden"] | x["hidden"])
-            evals.append(({"closed": x["name"], "open": o["name"], "kind": fam, "state": None, "results": res}, grp, x["issuer_jwt_hash"]))
-    for oh, grp in under.items():
+            evals.append(({"closed": x["name"], "open": o["name"], "kind": fam, "state": None, "results": res}, grp, x["signed"]))
+    for grp in under.values():
         pays = list(grp["pays"].values())
         # its budget and recurrence are read where the open mandate hides least (SPEC §14.4): the first presentation that hides nothing
         content = next((o["content"] for o in grp["opens"].values() if not o["hides"]), next(iter(grp["opens"].values()))["content"])
-        ag = _aggregate(list(grp["opens"]), oh, content, pays)
+        ag = _aggregate(list(grp["opens"]), grp["hash"], content, pays)
         out["budgets"].append(ag["entry"])
-        grp["per"] = {h: ag["per"][p["name"]] for h, p in grp["pays"].items()}
-    for e, grp, closed_hash in evals:
+        grp["per"] = {k: ag["per"][p["name"]] for k, p in grp["pays"].items()}
+    for e, grp, closed in evals:
         if grp is not None:
-            e["results"] += grp["per"][closed_hash]
+            e["results"] += grp["per"][closed]
         e["state"] = _state_of(e["results"])
         out["evaluations"].append(e)
     out["met"] = bool(out["evaluations"]) and all(e["state"] == "verified" for e in out["evaluations"])

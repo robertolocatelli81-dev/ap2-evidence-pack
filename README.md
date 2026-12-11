@@ -46,13 +46,13 @@ Mandate token of AP2's documentation (google-agentic-commerce/AP2 at `e1ea56d`, 
 `test_ap2_restriction.py`):
 
 ```bash
-pip install ap2-evidence-pack==1.11.3
+pip install ap2-evidence-pack==1.12.0
 git clone --depth 1 https://github.com/robertolocatelli81-dev/ap2-evidence-pack && cd ap2-evidence-pack/spec/vectors/beacon
 python3 -c "import json, ap2_nist_beacon as B; L=lambda f: json.load(open(f))['pulse']; c=open('cert_chain2.pem').read(); [print(B.verify_pair(L(a), L(b), c, B.PINNED)['reason'] or 'verified', a) for a, b in (('chain2_2030310.json', 'chain2_2030309.json'), ('chain2_2030309.json', 'chain2_2030310.json'))]"
 cd ../../.. && python3 -c "import base64, json, ap2_evidence as A, test_ap2_restriction as T; h = json.loads(base64.urlsafe_b64decode(T.AP2_PAY_OPEN.split('.')[0] + '==')); print(h); print(A.check_jose_header(h, 'example+sd-jwt', ['ES256'])); print(A.check_jose_profile(h, 'sd-jwt-vc', ['ES256']))"
 ```
 
-Output (measured on 2026-12-11 on the 1.11.3 tree, Python 3.11, network off; the same five lines as 1.10.0 gave on 2026-11-22):
+Output (measured on 2026-12-11 on the 1.12.0 tree, Python 3.11, network off; the same five lines as 1.10.0 gave on 2026-11-22):
 
 ```
 verified chain2_2030310.json
@@ -232,7 +232,8 @@ and lists the payment, 2500 USD minor units.
 What it does not say: a payment left out of the pack is not counted, and one pack holds fewer than 1000 payments under one
 open mandate (64 MiB, SPEC §14.4); the times are the `iat` the agent signed; the
 merchant's signature on a checkout is not verified; a constraint under a digest with no disclosure is `not_evaluated`, and so
-are currencies other than EUR, USD, GBP, CHF and JPY in a budget and line-item graphs of more than 256 nodes; a status is
+are currencies other than EUR, USD, GBP, CHF and JPY in a budget, line-item graphs of more than 256 nodes and a mandate
+whose `vct` is not one of AP2's four; `met` does not look at the status of a mandate; a status is
 the one of the captured token, not of today; the status key is ES256 and vouched for by the builder.
 
 ## Restriction record (1.7.0, SPEC §11)
