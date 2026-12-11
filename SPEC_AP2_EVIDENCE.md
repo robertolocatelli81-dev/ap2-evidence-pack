@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright 2026 Roberto Locatelli -->
 
-# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.11.3 (not released)
+# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.11.3 (2026-12-11)
 
-> Revision 1.11.3: §3.2 and §6 step 7, no certificate of a validated chain may be signed with MD5 or SHA-1, and the order
+> Revision 1.11.3 (2026-12-11): §3.2 and §6 step 7, no certificate of a validated chain may be signed with MD5 or SHA-1, and the order
 > of the certificates the relying party supplies does not decide. The format and every vector are unchanged.
 > Revision 1.11.2 (2026-11-26): §2, `build` seals the public members of a supplied key only (a closed list), refuses a
 > private member in it or in a token's header `jwk` or `cnf.jwk`, and refuses a URL with user information; verify is

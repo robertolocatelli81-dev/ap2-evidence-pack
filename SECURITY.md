@@ -46,4 +46,4 @@ and of every sdist on PyPI:
 - GitHub releases: 1.0.2, 1.1.0, 1.1.1, 1.2.0, 1.2.1, 1.2.2, 1.3.0, 1.4.0, 1.4.1, 1.5.0, 1.5.1, 1.5.2, 1.5.3, 1.5.4, 1.6.0, 1.7.0, 1.7.1, 1.7.2, 1.7.3, 1.8.0, 1.9.0, 1.10.0.
 - PyPI: 1.7.3, 1.8.0, 1.9.0, 1.10.0.
 
-Wheels are zip files and carry no owner name. 1.11.1 and 1.11.2 were built by the CI and record its account name, `runner`.
+Wheels are zip files and carry no owner name. The source archives of 1.11.1 and later are built by the CI and record its account name, `runner`.

@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.11.3 — not released — security: a chain signed with MD5 or SHA-1; the order of the anchors of one name
+## 1.11.3 — 2026-12-11 — security: a chain signed with MD5 or SHA-1; the order of the anchors of one name
 
 - Security, `verify --trust-anchor` and `--tsa-cert` (SPEC §3.2, §6 step 7): a certificate of the chain signed with MD5 was
   accepted, in the `x5c` chain (`chain_verified: true`, which clears `self_asserted_only`) and in both forms of the TSA
