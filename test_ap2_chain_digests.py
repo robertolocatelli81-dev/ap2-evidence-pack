@@ -8,9 +8,11 @@ first."""
 import base64
 import itertools
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -97,6 +99,47 @@ class ChainDigestsAndOrder(unittest.TestCase):
             for order in itertools.permutations(anchors):
                 self.assertIs(self.x5c(["leaf", "sub"], order), False, order)
             self.assertIs(self.tsa(anchors), False, anchors)
+
+    def test_two_certificates_of_one_ca(self):
+        """1.12.0. One key, one name: the one that leads to no supplied root, or is signed with SHA-1, does not hide the other"""
+        for n, cn, by in (("root", "r", None), ("gone", "g", None), ("sub", "s", "root")):
+            self.cert(n, cn, "x_ca", by)
+        self.cert("leaf", "l", "x_leaf", "sub")
+        for twin, by, md in (("dead", "gone", "sha256"), ("weak", "root", "sha1")):
+            K._run("openssl", "x509", "-req", "-in", self.p("sub.csr"), "-CA", self.p(by + ".crt"), "-CAkey", self.p(by + ".key"),
+                   "-set_serial", "8", "-" + md, "-days", "2", "-extfile", self.p("ext.cnf"), "-extensions", "x_ca", "-out",
+                   self.p(twin + ".crt"))
+            for order in itertools.permutations(["sub", twin, "root"]):
+                self.assertIs(self.x5c(["leaf"], order), True, order)
+        self.assertIs(self.x5c(["leaf"], ["weak", "root"]), False)
+
+    def test_an_openssl_that_checks_nothing_gives_no_verdict(self):
+        """1.12.0 (SPEC §6.10): exit 0 without a word, as LibreSSL 4.4.1 on a configuration of OpenSSL 3, its usage text, or
+        a configuration openssl cannot read: a check not run, never a finding"""
+        self.cert("sub", "s", "x_ca")
+        self.cert("leaf", "l", "x_leaf", "sub")
+        self.cert("tsa", "t", "x_tsa", "sub")
+        real = subprocess.run
+        lab = K.Lab(tempfile.mkdtemp(dir=self.d), "lab")
+        tok = lab.token()
+        for code, err in ((0, ""), (0, "Error configuring OpenSSL\n1:error\n"), (1, "usage: verify [-CAfile file]\n"),
+                          (1, "WARNING: can't open config file: /x\nusage:\n")):
+            def run(argv, *a, **k):
+                if "verify" not in argv and "-verify" not in argv:
+                    return real(argv, *a, **k)
+                e = err if k.get("text") else err.encode()
+                return subprocess.CompletedProcess(argv, code, stdout=e[:0], stderr=e)
+            for t in (tok, lab.resign(tok)):
+                b64 = base64.b64encode(K.reply(t)).decode()
+                self.assertIs(A._verify_rfc3161(b64, K.DIGEST.hex(), tsa_cert=lab.j("ca.crt"))["tsa_verified"], True)      # control
+                with mock.patch.object(subprocess, "run", run):
+                    got = A._verify_rfc3161(b64, K.DIGEST.hex(), tsa_cert=lab.j("ca.crt"))
+                self.assertEqual((got["tsa_verified"], "_not_run" in got), (None, True), (code, err, got))
+            self.assertIs(self.x5c(["leaf"], ["sub"]), True)
+            with mock.patch.object(subprocess, "run", run), self.assertRaises(A.Ap2WriteError):
+                self.x5c(["leaf"], ["sub"])
+        if os.name != "nt":
+            self.assertIn("exit 127", A._no_verdict(["verify"], 127, b"", b"error while loading shared libraries"))
 
     def test_a_certificate_the_file_rejects_stays_rejected(self):
         """a TRUSTED CERTIFICATE block with `-addreject`: no subset of the file is tried, in any order. Positive control,

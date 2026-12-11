@@ -1454,19 +1454,44 @@ def _run_openssl(cmd: List[str], timeout: int, **kw):
         # answer — measured 18/10/2026 with an openssl killed by SIGSEGV: `tsa_invalid` / `chain_unresolved`, a finding about
         # the input, and exit 1 on a valid pack under --require-anchor
         raise Ap2WriteError(f"cannot run openssl here: {_crash_text(r.returncode)}")
-    err = r.stderr.encode("utf-8", "replace") if isinstance(r.stderr, str) else r.stderr or b""
-    # 1.11.3: its usage error, the first words on stderr (a token's own text can only come later), in every check
-    if re.match(rb"(?:[a-z0-9]+: )?(?:(?:Option )?[Uu]nknown option|Unrecognized flag)\b", err):
-        raise Ap2WriteError("this openssl does not know an option of `%s` (OpenSSL 3.0 or later is needed): %s"
-                            % (cmd[1], err.decode("utf-8", "replace").strip()[:120]))
+    why = _no_verdict(cmd[1:], r.returncode, r.stdout, r.stderr)   # 1.11.3, 1.12.0 (SPEC §6.10)
+    if why is not None:
+        raise Ap2WriteError(f"openssl gave no verdict here: {why}")
     return r
 
 
+# the first words on stderr of a usage error (a token's own text can only come later), after a warning of LibreSSL or of the loader
+_USAGE = re.compile(rb"(?:(?:WARNING: can't open config file|ERROR: ld\.so): [^\n]*\n)*"
+                    rb"(?:(?:[a-z0-9]+: )?(?:(?:Option )?[Uu]nknown option|Unrecognized flag)\b|usage:)")
+
+
+def _no_verdict(args: List[str], rc: int, out, err) -> Optional[str]:
+    """1.12.0 (SPEC §6.10): why an openssl that ended with an exit code checked nothing, or None when it answered. Exit 0 is no acceptance
+    without the words: LibreSSL 4.4.1 with OPENSSL_CONF on the configuration of OpenSSL 3 does nothing and exits 0 for
+    every command (omega-nucleo-comune 0.3.0, rule "A check by openssl")."""
+    out, err = ((x.encode("utf-8", "replace") if isinstance(x, str) else x or b"").replace(b"\r\n", b"\n") for x in (out, err))
+    if err.startswith(b"Error configuring OpenSSL"):
+        return "it did not read its configuration"
+    if os.name != "nt" and rc in (126, 127):
+        return f"it did not start (exit {rc})"
+    if rc != 0 and _USAGE.match(err):
+        return f"this openssl does not know an option of `{args[0]}` (OpenSSL 3.0 or later is needed)"
+    if args[0] == "ts" and "-verify" in args:
+        answered = re.search(rb"^Verification: (?:OK|FAILED)\b", out + b"\n" + err, re.M)
+    elif rc == 0 and args[0] == "verify":
+        answered = re.search(rb": OK$", out, re.M)
+    elif rc == 0 and args[0] == "cms" and "-verify" in args:
+        answered = b"erification successful" in err
+    else:
+        return None
+    return None if answered else f"`{args[0]}` ended (exit {rc}) without saying so"
+
+
 def _anchors_above(exe: str, cert: str, ca_file: str, untrusted: List[str], at: List[str], d: str) -> Optional[str]:
-    """1.11.3 (SPEC §3.2, §6 step 7): the file of the certificates of `ca_file` that signed `cert` (a PEM path), or another
-    of them, through the `untrusted` ones; None when there is one certificate, or when these are all or none. openssl
-    builds a chain on one certificate of the issuer's name, and which one is not the order given on every system: with two
-    CAs of one name and no authorityKeyIdentifier a valid chain was refused in one order. The verdict is not given here:
+    """1.11.3 (SPEC §3.2, §6 step 7): the file of one path of certificates of `ca_file` from `cert` (a PEM path) to a root,
+    the shortest, through the `untrusted` ones; None when there is none to try. openssl builds a chain on one certificate
+    of the issuer's name, and which one is not the order given on every system: with two CAs of one name and no
+    authorityKeyIdentifier, or (1.12.0) two certificates of one CA, a valid chain was refused in one order. The verdict is not given here:
     the caller runs its whole check again on this subset, so nothing the relying party did not supply is trusted."""
     try:
         with open(ca_file, "rb") as fh:
@@ -1475,27 +1500,33 @@ def _anchors_above(exe: str, cert: str, ca_file: str, untrusted: List[str], at: 
         return None   # openssl read it already, and said so
     if len(pems) < 2 or any(c.startswith(b"-----BEGIN TRUSTED") for c in pems):
         return None   # openssl's trust settings (x509 -addreject) are read with the whole file: a subset would drop a refusal
-    if _run_openssl([exe, "verify", "-auth_level", "1", "-partial_chain", "-CAfile", ca_file, "-no-CApath", "-no-CAstore"]
-                    + at + untrusted + [cert], 30).returncode not in (0, 2):
+
+    def verify(anchors: str, leaf: str, options: List[str]) -> int:
+        return _run_openssl([exe, "verify", "-auth_level", "1", "-CAfile", anchors, "-no-CApath", "-no-CAstore"] + options
+                            + [leaf], 30).returncode
+    partial, opts = ["-partial_chain"], at + untrusted
+    # above an anchor openssl reads anchors alone, never again the -untrusted certificates
+    above = [o for i, o in enumerate(opts) if o != "-untrusted" and (i == 0 or opts[i - 1] != "-untrusted")]
+    if verify(ca_file, cert, partial + opts) not in (0, 2):
         return None   # exit 1: openssl cannot load the file (a damaged block in it); 0 and 2 are its answers
-    one, below, found, todo = os.path.join(d, "one_anchor.pem"), os.path.join(d, "below.pem"), [], [None]
+    one, child, path = (os.path.join(d, n) for n in ("one_anchor.pem", "below.pem", "anchors.pem"))
+    found: List[bytes] = []
+    todo: List[List[bytes]] = [[]]   # the paths up from `cert`, the shortest first
     while todo:
-        child = todo.pop()
-        if child is not None:
-            _tmp_write(below, child + b"\n")
+        below = todo.pop(0)
+        if below:
+            _tmp_write(child, below[-1] + b"\n")
         for c in pems:
             if c in found:
                 continue
             _tmp_write(one, c + b"\n")
-            if _run_openssl([exe, "verify", "-auth_level", "1", "-partial_chain", "-CAfile", one, "-no-CApath", "-no-CAstore"]
-                            + at + untrusted + [cert if child is None else below], 30).returncode == 0:
+            if verify(one, child if below else cert, partial + (above if below else opts)) == 0:
                 found.append(c)
-                todo.append(c)
-    if len(found) in (0, len(pems)):
-        return None
-    path = os.path.join(d, "anchors.pem")
-    _tmp_write(path, b"\n".join(found) + b"\n")
-    return path
+                todo.append(below + [c])
+                _tmp_write(path, b"\n".join(below + [c]) + b"\n")
+                if verify(path, cert, opts) == 0:   # the path ends at a root
+                    return path if len(below) + 1 < len(pems) else None
+    return None
 
 
 def _crashed(rc: int) -> bool:

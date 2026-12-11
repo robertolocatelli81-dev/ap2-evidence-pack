@@ -797,9 +797,10 @@ are checked with `-auth_level 1`: no certificate below the root may be signed wi
 needs OpenSSL 3.0 or later: 1.1.1 accepts SHA-1 at that level (measured on 2026-12-11 with 1.1.1w), and the reference gives
 `ts -verify` an option 1.1.1 does not know (`-propquery ""`), so that there the check is not run (`null`, §6.10).
 A system policy that allows SHA-1 (Red Hat's `update-crypto-policies`) prevails for SHA-1, not for MD5. When a
-chain is refused and the file holds more than one certificate, the same check is made again with those of them that
-signed the certificate or one another (`openssl verify -partial_chain` with one at a time): openssl builds the chain on
-one certificate of the issuer's name, and the order of the file must not decide. A file that holds a `TRUSTED CERTIFICATE`
+chain is refused and the file holds more than one certificate, the same check is made again with one path
+of them, the shortest from the certificate to a root (found by `openssl verify -partial_chain` with one at a time; 1.12.0, before:
+all those that signed the certificate or one another): openssl builds the chain on one certificate of the issuer's name,
+and the order of the file must not decide. A file that holds a `TRUSTED CERTIFICATE`
 block (openssl's trust settings) is checked once, as openssl reads it, so that a certificate it rejects stays rejected;
 and nothing is looked for in a file openssl cannot load (`openssl verify` exits 1 on it; 0 and 2 are its answers), and a block whose `-----BEGIN` line does not start its line is
 none, as for openssl. A
@@ -1397,8 +1398,10 @@ the same states (`producer_signature: not_evaluated`, `not_present`): only the S
 file; and one that holds no PEM block labelled CERTIFICATE, X509 CERTIFICATE or TRUSTED CERTIFICATE whose base64 characters decode to a DER SEQUENCE (bytes outside the base64 alphabet are ignored: the blanks and control bytes openssl drops from a PEM line make no usage error; a file that passes and that openssl cannot read is `tsa_invalid` / `chain_unresolved`, as before) — until 1.10.0 an empty or non-PEM file reached openssl and read `tsa_invalid` / `chain_unresolved`, a statement about the pack, with no certificate given; the library functions `verify_evidence` and `verify_restrictions` raise `ValueError` for the same files, and for one that is not a regular file; `verifyEvidence` of the JavaScript verifier throws `TypeError`). `74`: one of two cases,
 told apart by what is on stdout:
 
-- a check the caller asked for could not be RUN on this machine (openssl that cannot be started, is killed by a signal or
-  does not answer, a
+- a check the caller asked for could not be RUN on this machine (openssl that cannot be started, is killed by a signal,
+  does not answer, or (1.12.0) ends without the words of its verdict: `ts -verify` without `Verification: OK` or
+  `Verification: FAILED`, `verify` and `cms -verify` with exit 0 and no word of acceptance, its usage text, a configuration
+  or (exit 126 or 127, not on Windows) a library it cannot load; a
   temporary file openssl needs that cannot be written): the COMPLETE receipt on stdout — that subject `not_evaluated` with
   `instrument_failure` and a `detail` beginning `check not run here`, every other subject evaluated — and one line on
   stderr beginning `check not run here:`. 1.5.2–1.5.4 gave 74 with no receipt here. The library raises `Ap2WriteError`
