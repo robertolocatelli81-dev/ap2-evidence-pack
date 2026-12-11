@@ -245,7 +245,7 @@ class Payments(unittest.TestCase):
         def closed(items, merchant=M1, tamper=False):
             cj = _sign_jwt(msk, {"alg": "ES256"}, {"merchant": merchant, "line_items": [{"item": {"id": i}, "quantity": q} for i, q in items]})
             h = ap2._sha256_b64url(cj.encode("ascii"))
-            return {"vct": "mandate.checkout.1", "checkout_jwt": cj, "checkout_hash": ("A" + h[1:]) if tamper else h}
+            return {"vct": "mandate.checkout.1", "checkout_jwt": cj, "checkout_hash": (("B" if h[0] == "A" else "A") + h[1:]) if tamper else h}   # "A" + h[1:] did nothing for 1 hash in 64
         t = ts("2026-01-01T00:00:00Z")
         for items, why in (([("BAB1234", 1), ("QRT1234", 1)], None), ([("FAF1234", 1), ("QRT1234", 1)], None),
                            ([("BAB1234", 1), ("FAF1234", 1)], "line_items_unmatched"), ([("BAB1234", 1)], "line_items_unmatched"),
