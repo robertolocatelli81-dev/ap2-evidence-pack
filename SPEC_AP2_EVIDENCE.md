@@ -1306,7 +1306,8 @@ receipt of both verifiers also carries:
   same reason). Both verifiers write it; the JavaScript one, which checks no TSA signature, records the file it was given.
 - `states_vocabulary`: `"ap2-evidence-pack/states-1"`, the identifier of the vocabulary below, which this text defines.
   An identifier never changes meaning: a revision that changes a state or a reason defines a new one. The vocabulary is
-  aligned with draft-krausz-verification-state-03 §3.1, §3.3 and §5.4.2 (an individual Internet-Draft, work in progress);
+  aligned with draft-krausz-verification-state-03 §3.1, §3.3 and §5.4.2 (an individual Internet-Draft, work in progress; the
+  three sections are the same, word for word, in -04 of 2026-12-10);
   the draft is not the identifier, and a later draft does not change this one.
 - `states` (admitted packs): a closed object with exactly the five subjects of the table below. Each is
   `{"state": S, "reasons": [R, ...]}` with an optional `detail` (free text, informative, never compared). S is one of

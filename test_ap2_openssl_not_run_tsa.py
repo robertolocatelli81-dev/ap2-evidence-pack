@@ -110,7 +110,7 @@ class KeyIdStepNotRun(unittest.TestCase):
                           ("ts: Unrecognized flag propquery", None),
                           ("verify: Option unknown option -no-CAstore", None),
                           ("Status info: unknown option", False)):      # the words inside another text: an answer
-            p = mock.Mock(returncode=1, stdout="", stderr=err + "\n")
+            p = mock.Mock(returncode=1, stdout="Verification: FAILED\n", stderr=err + "\n")
             with mock.patch("subprocess.run", return_value=p) as run, mock.patch.object(A, "_tsa_anchors", return_value=None):
                 r = A._verify_rfc3161(token, self.K.DIGEST.hex(), tsa_cert=self.lab.j("ca.crt"))
             self.assertIs(r["tsa_verified"], want, r)
