@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.12.0 — not released
+## 1.12.0 — 2026-12-11
 
 A minor version: it adds members and checks a pack may carry; a pack without them is read as by 1.11.2, and every
 1.11.2 vector (the same files as 1.11.1) keeps its expected file. The refusal of a supplied key with a private member, new

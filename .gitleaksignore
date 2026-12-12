@@ -48,3 +48,6 @@ spec/vectors/ap2/status_snapshots.json:jwt:191
 spec/vectors/ap2/status_snapshots.json:jwt:207
 spec/vectors/ap2/status_snapshots.json:jwt:223
 spec/vectors/ap2/status_sub_mismatch.json:jwt:68
+# `gitleaks git`: 1.8.0 (b8cec57) added kb_jwt_exp_string.json, a KB-JWT vector of the same kind (claims iat, exp as a
+# string, aud, nonce, sd_hash; a holder key generated for the vector); the file is no longer in the tree, the commit stays.
+b8cec578bc4735ef3b4cb02a272304342db577f6:spec/vectors/ap2/kb_jwt_exp_string.json:jwt:43

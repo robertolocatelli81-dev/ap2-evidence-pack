@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright 2026 Roberto Locatelli -->
 
-# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.12.0 (not released)
+# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.12.0 (2026-12-11)
 
-> Revision 1.12.0 (not released; sources read on 2026-11-25): §2.2 (new), the AP2 mandate type of an artifact — declared at build, sealed
+> Revision 1.12.0 (2026-12-11; sources read on 2026-11-25): §2.2 (new), the AP2 mandate type of an artifact — declared at build, sealed
 > in the artifact entry as `mandate_type`, and checked against the `vct` of its Mandate Content by both verifiers
 > (`vct_missing`, `vct_mismatch`, `vct_form_unsupported`, `mandate_type_chain`: that artifact's error); §9.1, the new
 > member. A 1.11.1 verifier refuses a pack that carries `mandate_type` (unknown key in an artifact entry, §9.1); a pack
