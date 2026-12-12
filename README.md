@@ -52,7 +52,7 @@ python3 -c "import json, ap2_nist_beacon as B; L=lambda f: json.load(open(f))['p
 cd ../../.. && python3 -c "import base64, json, ap2_evidence as A, test_ap2_restriction as T; h = json.loads(base64.urlsafe_b64decode(T.AP2_PAY_OPEN.split('.')[0] + '==')); print(h); print(A.check_jose_header(h, 'example+sd-jwt', ['ES256'])); print(A.check_jose_profile(h, 'sd-jwt-vc', ['ES256']))"
 ```
 
-Output (measured on 2026-12-11 on the 1.12.0 tree, Python 3.11, network off; the same five lines as 1.10.0 gave on 2026-11-22):
+Output (measured on 2026-12-12 on the 1.12.0 tree, Python 3.11, network off; the same five lines as 1.10.0 gave on 2026-11-22):
 
 ```
 verified chain2_2030310.json

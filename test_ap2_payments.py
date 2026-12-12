@@ -702,6 +702,12 @@ class Payments(unittest.TestCase):
             self.assertEqual([(e["closed"], e["open"], e["kind"], e["state"]) for e in r["evaluations"]],
                              [("p0.1", "p0.0", "payment", "verified"), ("p1.1", "p1.0", None, "not_evaluated")], v)
             self.assertEqual((reasons(r, "p1.1"), r["met"]), ([("mandate_type", "not_evaluated", "vct_unknown")], False), v)
+        cj = "a.e30.c"   # the same under an open CHECKOUT mandate, with a type that does not begin with "mandate."
+        for v in (1, "com.example.checkout"):
+            odd = {"vct": v, "checkout_jwt": cj, "checkout_hash": ap2._sha256_b64url(cj.encode())}
+            r = self.ev({"vct": "mandate.checkout.open.1", "constraints": []}, [(odd, 1700000000)], family="checkout")
+            self.assertEqual([(e["kind"], e["open"] is not None) for e in r["evaluations"]], [(None, True)], v)
+            self.assertEqual((reasons(r, r["evaluations"][0]["closed"]), r["met"]), ([("mandate_type", "not_evaluated", "vct_unknown")], False), v)
         usk, ujwk = _make_signer()     # with no chain: named when its type says it is a mandate, else another credential
         for v, named in (("mandate.payment.open.2", True), ("com.emvco.dpc", False)):
             tok = _sign_jwt(usk, {"alg": "ES256"}, {"iss": "x", "vct": v}) + "~"

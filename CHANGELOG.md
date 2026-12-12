@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.12.0 — 2026-12-11
+## 1.12.0 — 2026-12-12
 
 A minor version: it adds members and checks a pack may carry; a pack without them is read as by 1.11.2, and every
 1.11.2 vector (the same files as 1.11.1) keeps its expected file. The refusal of a supplied key with a private member, new
@@ -93,8 +93,8 @@ in 1.11.2, holds for the keys this version adds too (below).
   the cross-check, gitleaks) and `.github/workflows/sources-drift.yml` checks them every Monday with `fonti.py` of
   omega-nucleo-comune. On 2026-12-12 three drafts had moved since the revisions read until then (SD-JWT VC 27 -> 28,
   draft-krausz 03 -> 04, draft-xg-payment-dispute-profile 02 -> 03). Read the same day: the parts of SD-JWT VC and
-  draft-krausz this format cites are unchanged; the mapping of SPEC §10 now follows xg -03, which adds an optional
-  `anchor_signature` to the settlement anchor, outside this format. The pins name those revisions; no verdict changes.
+  draft-krausz this format cites are unchanged; the mapping of SPEC §10 now follows xg -03, whose settlement anchor
+  now carries the receipt's `mandate_hash` and may carry an `anchor_signature` of the settling party, outside this format. The pins name those revisions; no verdict changes.
 
 ## 1.11.3 — 2026-12-11 — security: a chain signed with MD5 or SHA-1; the order of the anchors of one name
 

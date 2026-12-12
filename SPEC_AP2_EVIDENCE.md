@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright 2026 Roberto Locatelli -->
 
-# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.12.0 (2026-12-11)
+# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.12.0 (2026-12-12)
 
-> Revision 1.12.0 (2026-12-11; sources read on 2026-11-25): §2.2 (new), the AP2 mandate type of an artifact — declared at build, sealed
+> Revision 1.12.0 (2026-12-12; sources read on 2026-11-25): §2.2 (new), the AP2 mandate type of an artifact — declared at build, sealed
 > in the artifact entry as `mandate_type`, and checked against the `vct` of its Mandate Content by both verifiers
 > (`vct_missing`, `vct_mismatch`, `vct_form_unsupported`, `mandate_type_chain`: that artifact's error); §9.1, the new
 > member. A 1.11.1 verifier refuses a pack that carries `mandate_type` (unknown key in an artifact entry, §9.1); a pack
@@ -1698,8 +1698,9 @@ The RFC's requirement that "the determination **MUST** record the verifier outpu
 **draft-xg-payment-dispute-profile-03 (informative mapping; 1.9.0, was -01; 1.12.0, was -02).** That Internet-Draft
 (revision -03, 21 November 2026, expires 25 May 2027, Intended status Informational, read on the IETF datatracker on
 2026-12-12, SHA-256 of the text `59299ae6…`; -02 "Retargeted from an Independent Submission vendor profile to
-consideration by the SCITT working group", Appendix B; no IETF consensus; -03 adds an optional `anchor_signature` to the
-settlement anchor of §5 and §8.3, outside this format, and leaves §4 and §8.2 as -02 wrote them) carries agent-native facts in an `agent_anchors` block — "AP2 mandate_hash, TAP
+consideration by the SCITT working group", Appendix B; no IETF consensus; -03 requires the settlement anchor of §8.3 to
+carry the receipt's `mandate_hash`, adds an optional `anchor_signature` by the settling party, and says in §5 that
+neither `anchor_hash` nor `rail_anchors_hash` binds the anchor: all outside this format; §4 and §8.2 are as -02 wrote them) carries agent-native facts in an `agent_anchors` block — "AP2 mandate_hash, TAP
 agent_id, approval event hash, receipt signature" (§8.2) — and a `scope_conformance` field, "one of in_scope,
 BREACH:<field>, or not_evaluated", which "MUST be re-derived by the verifier from recorded inputs, never asserted without
 re-derivation" (§8.2). Its §10 names this format ("ap2-evidence-pack 1.6.0 … publishes an informative mapping of its
