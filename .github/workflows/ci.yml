@@ -3,6 +3,8 @@ name: ci
 # macOS and Windows, each with the optional tools (node 24 for the JS verifier, OpenSSL 3 for the TSA and x5c checks), and
 # Linux without them (both removed from the runner: the suites must skip what needs them, with the reason, and pass).
 on:
+  schedule:   # self-updating: every week, also without a push, so a new runner image, Python or dependency
+    - cron: "31 5 * * 1"   # that breaks the suite turns the run red by itself (Roberto's rule, 2026-12-12)
   push:
   pull_request:
 permissions:

@@ -1,0 +1,61 @@
+{
+  "format": "omega-sources/1",
+  "sources": [
+    {
+      "id": "gitleaks",
+      "kind": "github-release",
+      "ref": "gitleaks/gitleaks",
+      "pinned": "v8.30.1",
+      "why": "secret scan of every push (.github/workflows, release binary and checksum pinned)"
+    },
+    {
+      "id": "ap2-sdk",
+      "kind": "github-commit",
+      "ref": "google-agentic-commerce/AP2@main:code/sdk/python",
+      "pinned": "b4587ac1d055888a73b4b21750973cffba961793",
+      "why": "Google's AP2 SDK, the third-party stack of the CI (commit pinned there)"
+    },
+    {
+      "id": "d-ietf-oauth-status-list",
+      "kind": "ietf-draft",
+      "ref": "draft-ietf-oauth-status-list",
+      "pinned": "21 Active",
+      "why": "token status list (ap2_evidence.py, SPEC_AP2_EVIDENCE.md)"
+    },
+    {
+      "id": "d-ietf-oauth-sd-jwt-vc",
+      "kind": "ietf-draft",
+      "ref": "draft-ietf-oauth-sd-jwt-vc",
+      "pinned": "27 Active",
+      "why": "SD-JWT VC (ap2_evidence.py)"
+    },
+    {
+      "id": "d-ietf-oauth-delegate-sd-jwt",
+      "kind": "ietf-draft",
+      "ref": "draft-ietf-oauth-delegate-sd-jwt",
+      "pinned": "00 Active",
+      "why": "delegation chains (ap2_evidence.py, SPEC_AP2_EVIDENCE.md)"
+    },
+    {
+      "id": "d-krausz-verification-state",
+      "kind": "ietf-draft",
+      "ref": "draft-krausz-verification-state",
+      "pinned": "03 Active",
+      "why": "verification state (SPEC_AP2_EVIDENCE.md)"
+    },
+    {
+      "id": "d-xg-payment-dispute-profile",
+      "kind": "ietf-draft",
+      "ref": "draft-xg-payment-dispute-profile",
+      "pinned": "02 Active",
+      "why": "payment dispute profile (SPEC_AP2_EVIDENCE.md)"
+    },
+    {
+      "id": "omega-nucleo-fonti",
+      "kind": "github-commit",
+      "ref": "robertolocatelli81-dev/omega-nucleo-comune@main:fonti.py",
+      "pinned": "58268c0b80fc66f3bd18c433619b5de7e36a5261",
+      "why": "this check itself (.github/workflows/sources-drift.yml checks out fonti.py at this commit)"
+    }
+  ]
+}

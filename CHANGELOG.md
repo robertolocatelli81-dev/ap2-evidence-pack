@@ -88,6 +88,11 @@ in 1.11.2, holds for the keys this version adds too (below).
 - Two certificates of one CA in the file of `--trust-anchor` or `--tsa-cert` (one leads to no root of the file, is signed
   with SHA-1, or has a limit, as pathlen, that the other has not): a valid chain was still refused in some orders of the
   file. The chain is now looked for along each path of certificates up to a root, the shortest first, 256 paths at most. Two certificates of one name inside the token, or in `x5c`, can still decide.
+- It updates itself (it proposes, it does not apply): Dependabot every week for the Actions and pip; the CI also runs
+  every Monday; `SOURCES.json` lists the sources this work has pinned (the IETF drafts it reads, the AP2 SDK commit of
+  the cross-check, gitleaks) and `.github/workflows/sources-drift.yml` checks them every Monday with `fonti.py` of
+  omega-nucleo-comune. On 2026-12-12 three drafts had moved since the revision this release reads (SD-JWT VC 27 -> 28,
+  draft-krausz 03 -> 04, draft-xg-payment-dispute-profile 02 -> 03); each update is a change of its own.
 
 ## 1.11.3 — 2026-12-11 — security: a chain signed with MD5 or SHA-1; the order of the anchors of one name
 
