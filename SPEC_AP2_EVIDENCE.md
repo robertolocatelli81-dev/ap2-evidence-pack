@@ -1695,16 +1695,17 @@ PR #316, `rfcs/rfc.dispute_resolution.md` at commit 6710a3a, 2026-10-17, a propo
 The RFC's requirement that "the determination **MUST** record the verifier output fields for each pack" is met, for a
 1.6.0 receipt, by recording `admission`, `refusal_class`, `states_vocabulary`, `states` and `policy` with the twelve fields.
 
-**draft-xg-payment-dispute-profile-02 (informative mapping; 1.9.0, was -01).** That Internet-Draft (revision -02, 16
-November 2026, expires 20 May 2027, Intended status Informational, read on the IETF datatracker on 2026-11-18, SHA-256 of
-the text `e1c9345c…`; -02 "Retargeted from an Independent Submission vendor profile to consideration by the SCITT working
-group", Appendix B; no IETF consensus) carries agent-native facts in an `agent_anchors` block — "AP2 mandate_hash, TAP
+**draft-xg-payment-dispute-profile-03 (informative mapping; 1.9.0, was -01; 1.12.0, was -02).** That Internet-Draft
+(revision -03, 21 November 2026, expires 25 May 2027, Intended status Informational, read on the IETF datatracker on
+2026-12-12, SHA-256 of the text `59299ae6…`; -02 "Retargeted from an Independent Submission vendor profile to
+consideration by the SCITT working group", Appendix B; no IETF consensus; -03 adds an optional `anchor_signature` to the
+settlement anchor of §5 and §8.3, outside this format, and leaves §4 and §8.2 as -02 wrote them) carries agent-native facts in an `agent_anchors` block — "AP2 mandate_hash, TAP
 agent_id, approval event hash, receipt signature" (§8.2) — and a `scope_conformance` field, "one of in_scope,
 BREACH:<field>, or not_evaluated", which "MUST be re-derived by the verifier from recorded inputs, never asserted without
 re-derivation" (§8.2). Its §10 names this format ("ap2-evidence-pack 1.6.0 … publishes an informative mapping of its
 receipt fields to -01"). Read against an ap2-evidence-pack receipt:
 
-- `mandate_hash`: -02 does not define its preimage (its §5, "Field Constructions", does not list it). Where a profile takes it as the SHA-256 of a mandate's compact
+- `mandate_hash`: -03 does not define its preimage (its §5, "Field Constructions", does not list it). Where a profile takes it as the SHA-256 of a mandate's compact
   serialization, that is the value §4 of this format computes for that artifact (lowercase hex), and
   `sealed_content: verified` states that the artifact verified with that exact serialization.
 - `scope_conformance`: no field of this receipt re-derives the intent scope against an executed action. A receipt of this
@@ -1712,7 +1713,7 @@ receipt fields to -01"). Read against an ap2-evidence-pack receipt:
   profile that fills `scope_conformance` from it alone can state only `not_evaluated`, and none of this format's
   `not_evaluated` reasons may become `in_scope`.
 - `settlement_anchor` (§8.3): outside this format; a pack carries no settlement artifact.
-- Keys: -02 §4 requires that "Keys MUST be resolved out of band"; that is this format's `self_asserted` /
+- Keys: -03 §4 requires that "Keys MUST be resolved out of band"; that is this format's `self_asserted` /
   `key_unresolved` → pinned-key rule, for the producer and for the issuer.
 
 ## 11. Restriction record (profile `io.github.robertolocatelli81.restriction/1`, revision 1.7.0, 2026-10-29, reference as a constraint)

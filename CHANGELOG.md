@@ -91,8 +91,10 @@ in 1.11.2, holds for the keys this version adds too (below).
 - It updates itself (it proposes, it does not apply): Dependabot every week for the Actions and pip; the CI also runs
   every Monday; `SOURCES.json` lists the sources this work has pinned (the IETF drafts it reads, the AP2 SDK commit of
   the cross-check, gitleaks) and `.github/workflows/sources-drift.yml` checks them every Monday with `fonti.py` of
-  omega-nucleo-comune. On 2026-12-12 three drafts had moved since the revision this release reads (SD-JWT VC 27 -> 28,
-  draft-krausz 03 -> 04, draft-xg-payment-dispute-profile 02 -> 03); each update is a change of its own.
+  omega-nucleo-comune. On 2026-12-12 three drafts had moved since the revisions read until then (SD-JWT VC 27 -> 28,
+  draft-krausz 03 -> 04, draft-xg-payment-dispute-profile 02 -> 03). Read the same day: the parts of SD-JWT VC and
+  draft-krausz this format cites are unchanged; the mapping of SPEC §10 now follows xg -03, which adds an optional
+  `anchor_signature` to the settlement anchor, outside this format. The pins name those revisions; no verdict changes.
 
 ## 1.11.3 — 2026-12-11 — security: a chain signed with MD5 or SHA-1; the order of the anchors of one name
 

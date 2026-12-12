@@ -26,8 +26,8 @@
       "id": "d-ietf-oauth-sd-jwt-vc",
       "kind": "ietf-draft",
       "ref": "draft-ietf-oauth-sd-jwt-vc",
-      "pinned": "27 Active",
-      "why": "SD-JWT VC (ap2_evidence.py)"
+      "pinned": "28 Active",
+      "why": "SD-JWT VC (ap2_evidence.py); -28 read 2026-12-12: §2.2.1 and the sentences of §2.5 cited, written from -27, are unchanged"
     },
     {
       "id": "d-ietf-oauth-delegate-sd-jwt",
@@ -40,21 +40,21 @@
       "id": "d-krausz-verification-state",
       "kind": "ietf-draft",
       "ref": "draft-krausz-verification-state",
-      "pinned": "03 Active",
-      "why": "verification state (SPEC_AP2_EVIDENCE.md)"
+      "pinned": "04 Active",
+      "why": "verification state (SPEC_AP2_EVIDENCE.md); -04 read 2026-12-12: §5.4.1 (h), (j) and §5.4.2 cited, written from -03, are unchanged"
     },
     {
       "id": "d-xg-payment-dispute-profile",
       "kind": "ietf-draft",
       "ref": "draft-xg-payment-dispute-profile",
-      "pinned": "02 Active",
-      "why": "payment dispute profile (SPEC_AP2_EVIDENCE.md)"
+      "pinned": "03 Active",
+      "why": "payment dispute profile (SPEC_AP2_EVIDENCE.md §10, mapping to -03 since 1.12.0)"
     },
     {
       "id": "omega-nucleo-fonti",
       "kind": "github-commit",
       "ref": "robertolocatelli81-dev/omega-nucleo-comune@main:fonti.py",
-      "pinned": "58268c0b80fc66f3bd18c433619b5de7e36a5261",
+      "pinned": "7f2abea28a98e2c5972e202340a13456ccaf144d",
       "why": "this check itself (.github/workflows/sources-drift.yml checks out fonti.py at this commit)"
     }
   ]
