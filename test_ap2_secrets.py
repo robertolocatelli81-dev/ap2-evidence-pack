@@ -53,9 +53,12 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp(prefix="ap2sec-"); self.addCleanup(shutil.rmtree, self.d, True)
         self.out = os.path.join(self.d, "out"); os.mkdir(self.out)
-        self.sk, self.jwk = T._make_signer()
-        self.secret = self.sk.private_numbers().private_value.to_bytes(32, "big")
-        self.d64 = T._b64u(self.secret)
+        while True:   # a key whose base64url starts with "-" reads as an option on the command line (1 in 64): CI of 2026-12-14
+            self.sk, self.jwk = T._make_signer()
+            self.secret = self.sk.private_numbers().private_value.to_bytes(32, "big")
+            self.d64 = T._b64u(self.secret)
+            if not self.d64.startswith("-"):
+                break
         self.password = "Pw" + self.d64[:30]
         self.tok = T._make_sd_jwt(self.sk, {"iss": "https://i.example", "vct": "mandate.x", "iat": 1700000000}, {"a": "b"})
         self.pack = os.path.join(self.out, "e.json")
