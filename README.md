@@ -664,6 +664,7 @@ python3 test_ap2_receipt_reference.py  # 1.12.0: SPEC §4.1, the two definitions
 python3 test_ap2_payments.py           # 1.12.0: SPEC §14, every receipt of the reference compared with the JS verifier's
 python3 test_ap2_restriction.py        # 1.7.0: SPEC §11, the restriction record profile (the two open mandates of AP2's documentation, decoded verbatim)
 python3 test_ap2_chains.py             # 1.9.0: AP2 chains `~~`, receipts over the issuer JWT, --require-binding — goodmeta vectors, AP2 SDK chains, 400 generated chains, the hop rules in both verifiers, both verifiers (red on 1.8.x)
+python3 test_ap2_tsa_token_digest.py   # 1.12.1: SPEC §3.2, a TSA token signed over SHA-1, MD5 or any digest outside SHA-2/SHA-3 is tsa_verified false, both forms of sid (red on 1.12.0)
 python3 test_ap2_tsa_ess_ids.py        # 1.9.0: a TSA token whose ESS attribute lists more than one ESSCertID (RFC 2634 §5.4 / RFC 5035), with a local TSA (red on 1.8.x)
 python3 test_ap2_secrets.py            # 1.11.2: a canary in every input that takes a key or a URL, searched in every output of both verifiers and of build
 python3 test_ap2_depth.py              # 1.7.1: generated chains of nested disclosures around 512 and 1000 levels, up to 20000 — library, build, both verifiers; the 64 MiB bound at the byte for build, and stamp and sign_evidence on a pack 200 bytes under it (red on 1.7.0)

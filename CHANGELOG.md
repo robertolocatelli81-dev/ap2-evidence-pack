@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.12.1 — unreleased — security: a TSA token signed over SHA-1 or MD5
+
+- Security, `verify --tsa-cert` (SPEC §3.2): `-auth_level 1` (1.11.3) looks at the certificates of the chain, not at the
+  digest the TSA signed the token with (SignerInfo digestAlgorithm, RFC 5652 §5.3). On 1.12.0 these tokens were
+  `tsa_verified: true` under a SHA-256 chain (measured with OpenSSL 3.0.22 on 2026-12-17): a token of `openssl ts
+  -reply` signed over SHA-1 or MD5; a token re-signed by `openssl cms -sign -keyid -cades -md sha1` (the
+  subjectKeyIdentifier form; with `-md md5` it was refused for its ESS attribute); a SHA-1 or MD5 token whose
+  digestAlgorithm is written as sha1WithRSAEncryption or md5WithRSAEncryption, which openssl reads as SHA-1 and MD5; and
+  a reply with a byte after it. Now, before openssl is run, every SignerInfo is read as DER and its digestAlgorithm must
+  be one of a closed list, the ten SHA-2 and SHA-3 identifiers 2.16.840.1.101.3.4.2.1 to .10; anything else is
+  `tsa_verified: false` with the reason in `tsa_note` ("the token's signature is made over SHA-1 (SignerInfo
+  digestAlgorithm)", "... over the algorithm <OID> ...", "the token's SignerInfo is not read"). A pack anchored by such
+  a token and checked with `--tsa-cert` now has `time_anchor` `not_evaluated` (`tsa_invalid`), as for any token the TSA
+  check refuses; without `--tsa-cert` nothing changes. The check is `weak_token_signature` (new, public), the rule of
+  omega-nucleo-comune 0.5.0 (`weak_token_signature`, rule 5) on the DER readers of this file; `key_id_token_problem`
+  runs it too. The JS verifier does not check the TSA (`tsa_verified: null`, declared). The format and every vector are
+  unchanged. A reply that is not DER as a whole, which openssl accepts (bytes after it, a length not in its shortest
+  form: three of the four re-wrapped copies of `test_ap2_anchors.py`), is now `tsa_verified: false` ("the token's
+  SignerInfo is not read"); it was already counted as one anchor with the token it copies (SPEC §3.3).
+- `test_ap2_tsa_token_digest.py` (9 tests, one of them generated: 300 lists of SignerInfos against the rule written out
+  in the test, and every byte of a reply changed). On 1.12.0 8 of the 9 fail (two of them because `weak_token_signature`
+  is not there); the ninth is the positive control, SHA-256, SHA-384, SHA-512 and SHA3-256 in both forms of `sid`.
+
 ## 1.12.0 — 2026-12-12
 
 A minor version: it adds members and checks a pack may carry; a pack without them is read as by 1.11.2, and every

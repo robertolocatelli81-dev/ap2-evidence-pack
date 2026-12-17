@@ -1,7 +1,12 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright 2026 Roberto Locatelli -->
 
-# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.12.0 (2026-12-12)
+# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.12.1 (unreleased)
+
+> Revision 1.12.1 (unreleased; RFC 3161, RFC 5816 and RFC 5652 status read on rfc-editor.org on 2026-12-17): §3.2, the TSA
+> token's own signature. A token whose SignerInfo digestAlgorithm is not one of the ten SHA-2 and SHA-3 identifiers
+> (2.16.840.1.101.3.4.2.1 to .10) is `tsa_verified: false`, with the reason, before openssl is run; so is a token whose
+> SignerInfos are not read as DER. The format and every vector are unchanged.
 
 > Revision 1.12.0 (2026-12-12; sources read on 2026-11-25): §2.2 (new), the AP2 mandate type of an artifact — declared at build, sealed
 > in the artifact entry as `mandate_type`, and checked against the `vct` of its Mandate Content by both verifiers
@@ -797,6 +802,17 @@ when the relying party passes `--tsa-cert <PEM>`. From 1.11.3 this chain, in bot
 are checked with `-auth_level 1`: no certificate below the root may be signed with MD5 (RFC 6151 §2) or SHA-1. This
 needs OpenSSL 3.0 or later: 1.1.1 accepts SHA-1 at that level (measured on 2026-12-11 with 1.1.1w), and the reference gives
 `ts -verify` an option 1.1.1 does not know (`-propquery ""`), so that there the check is not run (`null`, §6.10).
+1.12.1: `-auth_level` looks at the certificates, not at the digest the TSA signed the token with. Before openssl is run,
+in both forms of the SignerInfo below, every SignerInfo of the token (RFC 5652 §5.3) is read as DER, and its
+digestAlgorithm MUST be one of a closed list, the ten identifiers 2.16.840.1.101.3.4.2.1 to 2.16.840.1.101.3.4.2.10
+(SHA-2, FIPS 180-4; SHA-3, FIPS 202); anything else gives `tsa_verified: false` and `tsa_note` "the token's signature is
+made over <name> (SignerInfo digestAlgorithm)", MD2, MD4, MD5 and SHA-1 by name and any other identifier as "the
+algorithm <dotted OID>", and a SignerInfo that is not read (the reply not DER as a whole, no SignerInfo, a
+digestAlgorithm that is not an OBJECT IDENTIFIER in its DER form) gives "the token's SignerInfo is not read". A
+signature identifier written there is no digest: openssl reads sha1WithRSAEncryption (1.2.840.113549.1.1.5) as SHA-1
+and md5WithRSAEncryption as MD5. Up to 1.12.0 a token signed over SHA-1 or MD5 under a SHA-256 chain, in either form,
+and one whose digestAlgorithm is sha1WithRSAEncryption or md5WithRSAEncryption, was `tsa_verified: true` (measured
+with OpenSSL 3.0.22 on 2026-12-17). The rule is omega-nucleo-comune 0.5.0's rule 5 (`weak_token_signature`).
 A system policy that allows SHA-1 (Red Hat's `update-crypto-policies`) prevails for SHA-1, not for MD5. When a
 chain is refused and the file holds more than one certificate, the same check is made again with one path
 of them, the shortest from the certificate to a root (found by `openssl verify -partial_chain` with one at a time; every path
