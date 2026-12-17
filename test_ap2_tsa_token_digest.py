@@ -8,12 +8,15 @@ sha1WithRSAEncryption / md5WithRSAEncryption (OpenSSL 3.0.22, 2026-12-17). Both 
 issuerAndSerialNumber form (`openssl ts -verify`) and the subjectKeyIdentifier form (`key_id_token_problem`)."""
 import base64
 import hashlib
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -51,14 +54,15 @@ def _cat(els):
     return b"".join(_tlv(t, v) for t, v in els)
 
 
-def _rebuild(reply, change):
-    """`reply` (a TimeStampResp) with change(signer_infos, signed_data) applied to its lists of elements"""
+def _rebuild(reply, change, si_tag=0x30):
+    """`reply` (a TimeStampResp) with change(signer_infos, signed_data) applied to its lists of elements; `si_tag` is
+    the tag each SignerInfo is written with"""
     kids = _items(_items(reply)[0][1])
     ci = _items(kids[1][1])
     sd = _items(_items(ci[1][1])[0][1])
     sis = [_items(v) for _t, v in _items(sd[-1][1])]
     change(sis, sd)
-    sd[-1] = (0x31, b"".join(_tlv(0x30, _cat(si)) for si in sis))
+    sd[-1] = (0x31, b"".join(_tlv(si_tag, _cat(si)) for si in sis))
     return _tlv(0x30, _cat(kids[:1]) + _tlv(0x30, _cat(ci[:1]) + _tlv(0xA0, _tlv(0x30, _cat(sd)))))
 
 
@@ -180,6 +184,14 @@ class TokenDigest(unittest.TestCase):
             for oid, name in ((SHA1, "SHA-1"), (MD5, "MD5"), ("2a864886f70d0202", "MD2"), ("2a864886f70d0204", "MD4")):
                 self.refused(with_digest_oid(base, oid), reason(name))
             self.refused(with_digest_oid(base, "2b0e03021d"), reason("the algorithm 1.3.14.3.2.29"))   # sha1WithRSASignature
+        # key_id_token_problem asked directly, on every openssl (the test above is skipped where openssl does not sign over SHA-1)
+        d = tempfile.mkdtemp(dir=self.td)
+        for oid, name in ((SHA1, "SHA-1"), (MD5, "MD5"), (SHA1_RSA, "the algorithm 1.2.840.113549.1.1.5")):
+            self.assertEqual(A.key_id_token_problem(with_digest_oid(self.key_id_reply("sha256"), oid), DIGEST, self.p("root.crt"),
+                                                    time.time(), d), reason(name))
+        self.assertIsNone(A.key_id_token_problem(self.key_id_reply("sha256"), DIGEST, self.p("root.crt"), time.time(), d))
+        with mock.patch.object(A, "_which_absolute", return_value=None):   # this form too is read before openssl is looked for
+            self.refused(with_digest_oid(self.key_id_reply("sha256"), SHA1), reason("SHA-1"))
 
     def test_signature_algorithm_written_as_the_digest(self):
         """openssl reads sha1WithRSAEncryption there as SHA-1 and md5WithRSAEncryption as MD5, and verified the token"""
@@ -207,6 +219,9 @@ class TokenDigest(unittest.TestCase):
         self.refused(with_digest_oid(base, "608648016503040281"), NOT_READ)              # its last arc not ended
         self.refused(_rebuild(base, lambda sis, sd: sis[0].__setitem__(2, (0x30, _tlv(0x05, b"")))), NOT_READ)
         self.refused(_rebuild(base, lambda sis, sd: sis.clear()), NOT_READ)                # no SignerInfo at all
+        self.refused(_rebuild(base, lambda sis, sd: None, si_tag=0x31), NOT_READ)        # a SignerInfo that is not a SEQUENCE
+        two = _rebuild(base, lambda sis, sd: sis.append(list(sis[0])))
+        self.assertIsNone(A.weak_token_signature(two))                                   # the twin: two SEQUENCEs are read
 
     def test_the_closed_list(self):
         """exactly the ten SHA-2 and SHA-3 identifiers of 2.16.840.1.101.3.4.2 pass; the arcs next to them do not"""
@@ -262,6 +277,51 @@ class TokenDigest(unittest.TestCase):
             for x in (0x01, 0x80, 0xFF):
                 got = A.weak_token_signature(base[:i] + bytes([base[i] ^ x]) + base[i + 1:])
                 self.assertTrue(got is None or got.startswith("the token's "), (i, got))
+
+
+class WithoutOpenssl(unittest.TestCase):
+    """never skipped: the token of the vector anchor_valid.json (no openssl is needed to have a token), and openssl
+    taken away from the verifier. The token's own signature is read before openssl and without it: a digest outside the
+    list is `tsa_verified: false` with the reason there too; any other token stays `null` (SPEC §6.10)."""
+
+    def setUp(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "spec", "vectors", "ap2", "anchor_valid.json"), encoding="utf-8") as fh:
+            ev = json.load(fh)
+        self.base, self.digest = base64.b64decode(ev["rfc3161_timestamp"]["tsr_b64"]), ev["evidence_digest_sha256"]
+
+    def verify(self, der):
+        with mock.patch.object(A, "_which_absolute", return_value=None):
+            r = A._verify_rfc3161(base64.b64encode(der).decode(), self.digest, tsa_cert=os.devnull)
+        self.assertIs(r["verified"], True)   # the binding, another fact
+        return r["tsa_verified"], r.get("tsa_note")
+
+    def test_the_vector_token_is_not_judged_without_openssl(self):
+        """the twin that passes the new check: its digest is in the list, so without openssl nothing is said (null)"""
+        self.assertIn(digest_oid(self.base), ["6086480165030402%02x" % n for n in range(1, 11)])
+        self.assertIsNone(A.weak_token_signature(self.base))
+        self.assertEqual(self.verify(self.base), (None, "openssl absent — TSA signature/chain NOT verified"))
+
+    def test_a_named_digest_outside_the_list_is_refused_without_openssl(self):
+        for oid, name in ((SHA1, "SHA-1"), (MD5, "MD5"), (SHA1_RSA, "the algorithm 1.2.840.113549.1.1.5"),
+                          (MD5_RSA, "the algorithm 1.2.840.113549.1.1.4"), ("2b24030201", "the algorithm 1.3.36.3.2.1")):
+            der = with_digest_oid(self.base, oid)
+            self.assertEqual(A.weak_token_signature(der), reason(name))
+            self.assertEqual(self.verify(der), (False, reason(name)))
+        self.assertEqual(self.verify(self.base + b"\x00"), (False, NOT_READ))
+
+    def test_the_copy_of_the_common_core_is_the_one_its_manifest_names(self):
+        """the check is ap2_nucleo/openssl.py: a line changed in the copy changes the answer; the manifest written by
+        nucleo_sync.py names every file by its SHA-256 (CI compares the copy with the tag itself)"""
+        d = os.path.dirname(os.path.abspath(A._nucleo_openssl.__file__))
+        self.assertEqual(os.path.basename(d), "ap2_nucleo")
+        with open(os.path.join(d, "NUCLEO_MANIFEST.json"), encoding="utf-8") as fh:
+            man = json.load(fh)
+        self.assertEqual(man["nucleo_version"], "0.5.0")
+        self.assertEqual(sorted(n for n in os.listdir(d) if n not in ("NUCLEO_MANIFEST.json", "__pycache__")), sorted(man["files"]))
+        for name, want in man["files"].items():
+            with open(os.path.join(d, name), "rb") as fh:
+                self.assertEqual(hashlib.sha256(fh.read()).hexdigest(), want, name)
 
 
 if __name__ == "__main__":

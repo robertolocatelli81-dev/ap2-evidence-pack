@@ -148,7 +148,8 @@ here`). Since 1.6.0 that 74
 comes WITH the complete receipt on stdout — the subject of that check `not_evaluated/instrument_failure`, the others
 evaluated — and one line `check not run here: <reason>` on stderr (1.5.2–1.5.4: no receipt); the library raises
 `Ap2WriteError` carrying that receipt in `.receipt`. A complete JSON on stdout is this case; nothing or a cut JSON is a
-receipt not written (SPEC §6.10). openssl absent is not this case and is unchanged: the field is `null` (not measured),
+receipt not written (SPEC §6.10). openssl absent is not this case and is unchanged: the field is `null` (not measured; since
+1.12.1 `tsa_verified` is `false` for a token signed over a digest outside SHA-2 and SHA-3, which is read without openssl),
 the subject `not_evaluated/instrument_failure`, and `--require-anchor` / `--min-anchors` do not count that anchor (exit 1
 when the policy needs it).
 What the JS verifier cannot see: with stdout or stderr closed (`>&-`, `2>&-`) Node reopens the descriptor on `/dev/null`

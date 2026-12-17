@@ -30,7 +30,8 @@ Third-party material in this repository, not under the copyright above:
   each directory.
 - The minor units in ap2_evidence.py (MINOR_UNITS) and verifiers/js/ap2-verify.mjs are the ISO 4217 minor units of five
   currencies (EUR, USD, GBP, CHF 2; JPY 0), facts; no currency list is distributed here.
-weak_token_signature in ap2_evidence.py (1.12.1) is the rule of omega-nucleo-comune 0.5.0 (commit 44eb09e, Apache-2.0, same
-author; nucleo/openssl.py weak_token_signature), written again on this file's DER readers.
+ap2_nucleo/ (1.12.1) is an unmodified copy of omega-nucleo-comune 0.5.0 (commit 44eb09e, Apache-2.0, same author), made by its
+nucleo_sync.py; its LICENSE, NOTICE and NUCLEO_MANIFEST.json (every file by SHA-256) are in that directory. ap2_evidence.py
+uses its weak_token_signature.
 The NIST beacon serialization in ap2_nist_beacon.py was cross-checked with clcert/beacon-verifier (MIT); no code of it
 is copied. Independent implementations used as oracles in tests and measurements are credited in README.md ("Credits").

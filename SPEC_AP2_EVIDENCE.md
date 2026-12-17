@@ -808,11 +808,15 @@ digestAlgorithm MUST be one of a closed list, the ten identifiers 2.16.840.1.101
 (SHA-2, FIPS 180-4; SHA-3, FIPS 202); anything else gives `tsa_verified: false` and `tsa_note` "the token's signature is
 made over <name> (SignerInfo digestAlgorithm)", MD2, MD4, MD5 and SHA-1 by name and any other identifier as "the
 algorithm <dotted OID>", and a SignerInfo that is not read (the reply not DER as a whole, no SignerInfo, a
-digestAlgorithm that is not an OBJECT IDENTIFIER in its DER form) gives "the token's SignerInfo is not read". A
+digestAlgorithm that is not an OBJECT IDENTIFIER in its DER form) gives "the token's SignerInfo is not read": RFC 3161
+§3.2 has a time-stamp message as "only the DER encoding of one TSA message", so a reply openssl reads though it is not
+DER (bytes after it, a length not in its shortest form) is refused here. This check needs no openssl: where openssl is
+absent such a token is `false` too, and a token inside the list is `null` there as before (§6.10). A
 signature identifier written there is no digest: openssl reads sha1WithRSAEncryption (1.2.840.113549.1.1.5) as SHA-1
 and md5WithRSAEncryption as MD5. Up to 1.12.0 a token signed over SHA-1 or MD5 under a SHA-256 chain, in either form,
 and one whose digestAlgorithm is sha1WithRSAEncryption or md5WithRSAEncryption, was `tsa_verified: true` (measured
-with OpenSSL 3.0.22 on 2026-12-17). The rule is omega-nucleo-comune 0.5.0's rule 5 (`weak_token_signature`).
+with OpenSSL 3.0.22 on 2026-12-17). The rule is omega-nucleo-comune 0.5.0's rule 5 (`weak_token_signature`), and the reference runs that code: `ap2_nucleo/` is
+an unmodified copy of it.
 A system policy that allows SHA-1 (Red Hat's `update-crypto-policies`) prevails for SHA-1, not for MD5. When a
 chain is refused and the file holds more than one certificate, the same check is made again with one path
 of them, the shortest from the certificate to a root (found by `openssl verify -partial_chain` with one at a time; every path
@@ -1428,7 +1432,8 @@ told apart by what is on stdout:
 - the receipt itself could not be written whole (a full disk, a file size limit, a reader that closed the pipe): nothing,
   or a cut JSON, on stdout and one line `receipt not written: …` on stderr.
 
-openssl ABSENT is neither: as in 1.5.x the field is `null` (`tsa_verified`, `chain_verified`), the subject is
+openssl ABSENT is neither: as in 1.5.x the field is `null` (`tsa_verified`, `chain_verified`; since 1.12.1 `tsa_verified` is
+`false` for a token whose own signature §3.2 refuses, which is read without openssl), the subject is
 `not_evaluated` with `instrument_failure` (`detail`: openssl absent) and the exit follows `valid`. The JS verifier accepts
 `--trust-set-complete` and refuses `--trust-anchor` (exit 2, §6 step 7).
 
