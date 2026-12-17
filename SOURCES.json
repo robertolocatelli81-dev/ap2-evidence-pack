@@ -51,6 +51,13 @@
       "why": "payment dispute profile (SPEC_AP2_EVIDENCE.md §10, mapping to -03 since 1.12.0)"
     },
     {
+      "id": "omega-nucleo-comune",
+      "kind": "github-release",
+      "ref": "robertolocatelli81-dev/omega-nucleo-comune",
+      "pinned": "v0.5.0",
+      "why": "the copy in ap2_nucleo/ (ci.yml checks it is v0.5.0 unmodified)"
+    },
+    {
       "id": "omega-nucleo-fonti",
       "kind": "github-commit",
       "ref": "robertolocatelli81-dev/omega-nucleo-comune@main:fonti.py",

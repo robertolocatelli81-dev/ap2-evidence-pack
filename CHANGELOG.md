@@ -13,15 +13,20 @@
   `tsa_verified: false` with the reason in `tsa_note` ("the token's signature is made over SHA-1 (SignerInfo
   digestAlgorithm)", "... over the algorithm <OID> ...", "the token's SignerInfo is not read"). A pack anchored by such
   a token and checked with `--tsa-cert` now has `time_anchor` `not_evaluated` (`tsa_invalid`), as for any token the TSA
-  check refuses; without `--tsa-cert` nothing changes. The check is `weak_token_signature` (new, public), the rule of
-  omega-nucleo-comune 0.5.0 (`weak_token_signature`, rule 5) on the DER readers of this file; `key_id_token_problem`
-  runs it too. The JS verifier does not check the TSA (`tsa_verified: null`, declared). The format and every vector are
-  unchanged. A reply that is not DER as a whole, which openssl accepts (bytes after it, a length not in its shortest
+  check refuses; without `--tsa-cert` nothing changes. The check is `weak_token_signature` (new, public): rule 5 of
+  omega-nucleo-comune 0.5.0, run from `ap2_nucleo/`, an unmodified copy of that core (commit 44eb09e, made by its
+  `nucleo_sync.py`; CI compares it with the tag, the wheel carries it with its LICENSE, NOTICE and manifest). A checkout
+  used without installing needs `ap2_nucleo/` beside `ap2_evidence.py`, as it needs `pqcrypto/`. `key_id_token_problem`
+  runs it too. It needs no openssl: with openssl absent such a token is `false` too, and a token inside the list stays
+  `null` (SPEC §6.10). The JS verifier does not check the TSA (`tsa_verified: null`, declared). The format and every
+  vector are unchanged. A reply that is not DER as a whole, which openssl accepts (bytes after it, a length not in its shortest
   form: three of the four re-wrapped copies of `test_ap2_anchors.py`), is now `tsa_verified: false` ("the token's
   SignerInfo is not read"); it was already counted as one anchor with the token it copies (SPEC §3.3).
-- `test_ap2_tsa_token_digest.py` (9 tests, one of them generated: 300 lists of SignerInfos against the rule written out
-  in the test, and every byte of a reply changed). On 1.12.0 8 of the 9 fail (two of them because `weak_token_signature`
-  is not there); the ninth is the positive control, SHA-256, SHA-384, SHA-512 and SHA3-256 in both forms of `sid`.
+- `test_ap2_tsa_token_digest.py` (12 tests, one of them generated: 300 lists of SignerInfos against the rule written out
+  in the test, and every byte of a reply changed; three need no openssl and are never skipped: the token of the vector
+  `anchor_valid.json` with its digest renamed, openssl taken away from the verifier, and every file of `ap2_nucleo/`
+  against its manifest). On 1.12.0 11 of the 12 fail (five of them because `weak_token_signature` or the copy is not
+  there); the twelfth is the positive control, SHA-256, SHA-384, SHA-512 and SHA3-256 in both forms of `sid`.
 
 ## 1.12.0 — 2026-12-12
 

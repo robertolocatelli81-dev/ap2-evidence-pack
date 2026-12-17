@@ -42,7 +42,7 @@ def _load_pyproject(path):
 class TestPyproject(unittest.TestCase):
     def test_pyproject_maps_pqcrypto_to_ap2_pqcrypto(self):
         st = _load_pyproject(os.path.join(HERE, "pyproject.toml"))["tool"]["setuptools"]
-        self.assertEqual(st["packages"], ["ap2_pqcrypto"])
+        self.assertEqual(st["packages"], ["ap2_pqcrypto", "ap2_nucleo"])
         self.assertEqual(st["package-dir"], {"ap2_pqcrypto": "pqcrypto"})
         self.assertNotIn("pqcrypto", st["packages"])
 
@@ -67,6 +67,7 @@ class TestImportHookFindsTheFileNotTheDirectory(unittest.TestCase):
     def _layout(self, with_ap2_pqcrypto):
         d = tempfile.mkdtemp()
         shutil.copy(os.path.join(HERE, "ap2_evidence.py"), d)
+        shutil.copytree(os.path.join(HERE, "ap2_nucleo"), os.path.join(d, "ap2_nucleo"), ignore=shutil.ignore_patterns("__pycache__"))   # 1.12.1
         os.makedirs(os.path.join(d, "pqcrypto"))
         with open(os.path.join(d, "pqcrypto", "__init__.py"), "w", encoding="utf-8") as f:
             f.write("__version__ = '1.0.0'  # a foreign pqcrypto package, no sigsuite here\n")
