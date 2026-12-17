@@ -2295,6 +2295,55 @@ def _ski_parts(token):
     return si, tst, certs
 
 
+# 1.12.1 (SPEC §3.2): the digests a token's signature may be made over, a closed list: SHA-2 (FIPS 180-4) and SHA-3
+# (FIPS 202). From omega-nucleo-comune 0.5.0 (commit 44eb09e, nucleo/openssl.py weak_token_signature, README rule 5;
+# same author), on the DER readers of this file. `-auth_level 1` looks at the certificates, not at this digest.
+_TOKEN_DIGESTS = frozenset("2.16.840.1.101.3.4.2.%d" % n for n in range(1, 11))
+_WEAK_DIGESTS = {"1.2.840.113549.2.2": "MD2", "1.2.840.113549.2.4": "MD4", "1.2.840.113549.2.5": "MD5",
+                 "1.3.14.3.2.26": "SHA-1"}
+
+
+def _strict_oid(v):
+    """an OBJECT IDENTIFIER in its only DER form (no 0x80 pad, last arc ended), else ValueError"""
+    if not v or v[-1] & 0x80:
+        raise ValueError("not an OID")
+    arcs, x = [], 0
+    for b in v:
+        if x == 0 and b == 0x80:
+            raise ValueError("not an OID")
+        x = (x << 7) | (b & 0x7F)
+        if not b & 0x80:
+            arcs.append(x)
+            x = 0
+    first = min(arcs[0] // 40, 2)
+    return ".".join(str(a) for a in [first, arcs[0] - 40 * first] + arcs[1:])
+
+
+def weak_token_signature(der):
+    """SPEC §3.2 (1.12.1): why the token's own signature is not taken, or None. `der` is a TimeStampResp or its token. Every
+    SignerInfo is read as DER: a digestAlgorithm outside _TOKEN_DIGESTS is a reason (MD2, MD4, MD5 and SHA-1 named, any
+    other by its identifier: openssl reads sha1WithRSAEncryption there as SHA-1), and so is a SignerInfo not read."""
+    try:
+        ci = _ski_items(_ski_one(_ski_token(der), "ContentInfo", 0x30), "ContentInfo")
+        sd = _ski_items(ci[1][1], "content") if len(ci) == 2 and ci[1][0] == 0xA0 else []
+        sd = _ski_items(sd[0][1], "SignedData") if len(sd) == 1 and sd[0][0] == 0x30 else []
+        sis = _ski_items(sd[-1][1], "signerInfos") if sd and sd[-1][0] == 0x31 else []
+        if not sis:
+            return "the token's SignerInfo is not read"
+        for tag, val in sis:
+            si = _ski_items(val, "SignerInfo") if tag == 0x30 else []
+            alg = _ski_items(si[2][1], "digestAlgorithm") if len(si) > 2 and si[2][0] == 0x30 else []
+            if not alg or alg[0][0] != 0x06:
+                return "the token's SignerInfo is not read"
+            oid = _strict_oid(alg[0][1])
+            if oid not in _TOKEN_DIGESTS:
+                return ("the token's signature is made over %s (SignerInfo digestAlgorithm)"
+                        % _WEAK_DIGESTS.get(oid, "the algorithm " + oid))
+    except (ValueError, IndexError):
+        return "the token's SignerInfo is not read"
+    return None
+
+
 def tsa_signer_certificate_absent(der, pinned_pem=None):
     """SPEC §3.2 (1.8.1): True only when every certificate the check looks in was read and none is the one the
     SignerInfo's `sid` names (RFC 5652 §5.3): issuerAndSerialNumber, the issuer compared as X509_NAME_cmp and the serial
@@ -2513,7 +2562,10 @@ def key_id_token_problem(der, digest_hex, ca_file, at, tmp, exe=None):
             return "the TSTInfo imprint is not the digest"
     except (ValueError, IndexError) as e:
         return "token not read: %s" % e
-    tp, sp = os.path.join(tmp, "ski_token.der"), os.path.join(tmp, "ski_signer.pem")
+    weak = weak_token_signature(der)   # 1.12.1 (SPEC §3.2): before `openssl cms -verify`, which takes SHA-1 and MD5
+    if weak:
+        return weak
+    tp, sp =os.path.join(tmp, "ski_token.der"), os.path.join(tmp, "ski_signer.pem")
     _tmp_write(tp, token)   # 1.10.0 (SPEC §6.10): a temporary file openssl needs that cannot be written is a check not run here
     # 1.10.0 (SPEC §6.10): through _run_openssl, so an openssl that is killed by a signal, gives no answer within 30 s or
     # cannot be started raises Ap2WriteError — the check was not run here, `tsa_verified` null. Up to 1.9.0 these two calls
@@ -2672,6 +2724,10 @@ def _verify_rfc3161(tsr_b64: str, expected_digest_hex: str, timeout: int = 15, t
     partial["imprint_ok"] = imprint_ok
     out = {"verified": bool(info["granted"] and imprint_ok is True), "granted": info["granted"], "imprint_ok": imprint_ok, "gen_time": info.get("gen_time"), "tsa_verified": None}
     if tsa_cert is None:
+        return out
+    weak = weak_token_signature(tsr)   # 1.12.1 (SPEC §3.2): before openssl, for both forms of sid and every path below
+    if weak:
+        out["tsa_verified"], out["tsa_note"] = False, weak
         return out
     exe = _which_absolute("openssl")   # 1.11.0: never the current folder (Windows)
     if not exe:

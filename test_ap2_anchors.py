@@ -212,7 +212,11 @@ class TestAnchorIdentity(unittest.TestCase):
             self.assertEqual((r["anchors_verified"], r["policy_ok"], r["valid"]), (1, False, False), name)
             if HAVE_OPENSSL:
                 r = ap2.verify_evidence(p, min_anchors=2, tsa_cert=crt)
-                self.assertEqual(r["anchors"][0]["tsa_verified"], True, name)   # openssl accepts the wrapper: only the identity rule stops it
+                if name == "status-string":   # openssl accepts the wrapper: only the identity rule stops it
+                    self.assertEqual(r["anchors"][0]["tsa_verified"], True, name)
+                else:   # 1.12.1 (SPEC §3.2): a reply that is not DER is refused before openssl (up to 1.12.0 openssl accepted it)
+                    self.assertEqual((r["anchors"][0]["tsa_verified"], r["anchors"][0].get("tsa_note")),
+                                     (False, "the token's SignerInfo is not read"), name)
                 self.assertEqual((r["anchors_verified"], r["policy_ok"]), (1, False), name)
             if HAVE_NODE:
                 j = json.loads(subprocess.run(["node", JS, p, "--min-anchors", "2"], capture_output=True, text=True, encoding="utf-8").stdout)
