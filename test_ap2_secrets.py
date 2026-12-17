@@ -454,6 +454,11 @@ class Inputs112(Base):
                          (["--mandate-type", "o=" + self.d64], 1)):
             p = self.cli("build", self.pack, "o=" + tok, "--key", "o=" + k, *args)
             self.assertEqual(p.returncode, rc, (args[0], p.stderr)); self.none(args[0], p.stdout, p.stderr); self.assertEqual(os.listdir(self.out), [])
+        for opt, v in (("--mandate-type", self.d64 + "=x"), ("--status-fetch", self.d64), ("--status-key", self.d64 + "=" + sk), ("--status-token", self.d64 + "=" + st)):
+            for args in ([opt, "-" + v], [opt + "=-" + v]):   # the value that starts with "-" (1 random key in 64, kept out of setUp): usage, in the option's own words
+                p = self.cli("build", self.pack, "o=" + tok, "--key", "o=" + k, *args)
+                self.assertEqual(p.returncode, 2, (opt, len(args), p.stderr)); self.assertIn(opt.encode() + b" needs a value", p.stderr)
+                self.none(opt, p.stdout, p.stderr); self.assertEqual(os.listdir(self.out), [])
 
     def test_the_status_fetch(self):
         import test_ap2_status_list as S
