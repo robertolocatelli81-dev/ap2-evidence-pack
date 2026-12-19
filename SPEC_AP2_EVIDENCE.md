@@ -2536,9 +2536,10 @@ takes ASCII digits with no sign and no leading zero.
   - check `transaction_id` on each closed payment mandate. AP2 at `e1ea56d`, `payment_mandate.json`: "base64url-encoded
     hash of the checkout_jwt field value, uniquely identifying the checkout associated with this". `verified` /
     `checkout_in_pack:<names>` when it is the SHA-256 of the `checkout_jwt` of a closed checkout mandate of the pack;
-    `contradicted` / `transaction_id_mismatch` when the pack holds closed checkout mandates and it names none;
-    `not_evaluated` / `checkout_not_in_pack` when the pack holds none; `not_evaluated` / `undisclosed_digests` when the
-    member is hidden. Only SHA-256 is computed (the schema: "the same as the sd_hash field ... or sha256 if absent").
+    `contradicted` / `transaction_id_mismatch` when the pack holds closed checkout mandates whose `checkout_jwt` is an
+    ASCII string and it names none; `not_evaluated` / `checkout_not_in_pack` when the pack holds none (a `checkout_jwt`
+    that is no ASCII string is no checkout to name; §14.5 contradicts it); `not_evaluated` / `undisclosed_digests` when
+    the member is hidden. Only SHA-256 is computed (the schema: "the same as the sd_hash field ... or sha256 if absent").
   - member `receipts`: one entry for each artifact that is no AP2 mandate and carries a string `reference`,
     `{"receipt", "mandate", "kind", "state", "reasons"}`. `mandate` is the closed mandate its `reference` names under
     either definition of §4.1, `kind` that mandate's family; with none, `not_evaluated` / `mandate_not_in_pack`.

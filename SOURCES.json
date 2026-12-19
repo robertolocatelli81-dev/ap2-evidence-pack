@@ -20,7 +20,7 @@
       "kind": "ietf-draft",
       "ref": "draft-ietf-oauth-status-list",
       "pinned": "22 Active",
-      "why": "token status list (ap2_evidence.py, SPEC_AP2_EVIDENCE.md); -22 read 2026-12-19: its one change is in the CBOR StatusListInfo (CWT form, not read here); the JWT form and Appendix C, written from -21, are unchanged"
+      "why": "token status list (ap2_evidence.py, SPEC_AP2_EVIDENCE.md); -22 read 2026-12-19: its one normative change, beside updated references, is in the CBOR StatusListInfo (CWT form, not read here); the JWT form and Appendix C, written from -21, are unchanged"
     },
     {
       "id": "d-ietf-oauth-sd-jwt-vc",

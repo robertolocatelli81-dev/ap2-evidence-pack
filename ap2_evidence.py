@@ -5541,8 +5541,7 @@ def _merchant_signature(cj: str, jwk: Dict) -> Tuple[str, str]:
     return ("verified", "merchant_signature_verified") if ok else ("contradicted", "merchant_signature_invalid")
 
 
-def _evaluate_payments(ev: Dict, out: Dict, one_transaction: bool = False, merchant_keys: Optional[Dict] = None) -> None:
-    merchant_keys = merchant_keys or {}
+def _evaluate_payments(ev: Dict, out: Dict, one_transaction: bool, merchant_keys: Dict) -> None:
     arts, by_name = [], {}
     for i, a in enumerate(ev["artifacts"]):   # a valid pack: every artifact parses and verified
         parsed = parse_sd_jwt(a["sd_jwt_compact"])

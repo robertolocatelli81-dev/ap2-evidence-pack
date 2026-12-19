@@ -28,8 +28,9 @@ sys.dont_write_bytecode = True
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
 import ap2_evidence as ap2  # noqa: E402
-from test_ap2_evidence import _make_signer, _sign_jwt  # noqa: E402
+from test_ap2_evidence import _disclosure, _make_signer, _sign_jwt  # noqa: E402
 from test_ap2_mandate_type import Mandates  # noqa: E402
+from test_ap2_not_before import reseal  # noqa: E402
 
 _D = os.path.join(_HERE, "spec", "vectors", "ap2_chains")
 AT = 1780000000   # the clock of goodmeta/ap2-conformance (VECTORS.md)
@@ -129,7 +130,8 @@ class ExpectedContext(Base):
         self.assertEqual([(c["state"], c["read_from"]) for c in r["context"]["checks"]], [("verified", "kb_jwt")] * 3)
         r = ap2.verify_evidence(self.presentation(claims, bind=False), context=ctx)
         self.assertFalse(r["valid"])
-        self.assertEqual([c["reason"] for c in r["context"]["checks"]], ["kb_jwt_not_verified"] * 3)
+        self.assertEqual([(c["state"], c["reason"]) for c in r["context"]["checks"]], [("failed", "kb_jwt_not_verified")] * 3)
+        self.assertFalse(r["context"]["met"])
         r = ap2.verify_evidence(self.presentation(claims, kb=False), context=ctx)
         self.assertEqual([c["reason"] for c in r["context"]["checks"]], ["aud_absent", "nonce_absent", "kb_jwt_absent"])
         r = ap2.verify_evidence(self.presentation(claims), context={"aud": {"other": "x"}, "transaction_data": {"other": td}})
@@ -260,6 +262,22 @@ class ExpectedContext(Base):
                 r = ap2.verify_evidence(out, context={"at": AT})
                 self.assertEqual((r["valid"], self.row(r, "time")["reason"]), (False, "not_integer:" + k), (k, v))
 
+    def test_time_of_an_artifact_that_did_not_verify_is_not_read(self):
+        isk, ijwk = _make_signer()
+        _, other = _make_signer()
+        arts = [{"name": "a", "sd_jwt": _sign_jwt(isk, {"alg": "ES256"}, {"exp": AT + 10}) + "~"},
+                {"name": "b", "sd_jwt": _sign_jwt(isk, {"alg": "ES256"}, {"exp": AT - 10}) + "~"}]
+        out = self.build(arts, {"a": _pub(ijwk), "b": _pub(ijwk)})
+        self.assertTrue(ap2.verify_evidence(out)["valid"])
+        self.assertEqual(self.row(ap2.verify_evidence(out, context={"at": AT}), "time", "b")["reason"], "expired:exp")   # control
+        with open(out, encoding="utf-8") as f:
+            ev = json.load(f)
+        ev["artifacts"][1]["key"]["jwk"] = _pub(other)   # b no longer verifies; the pack is re-sealed by its producer
+        reseal(out, ev)
+        r = ap2.verify_evidence(out, context={"at": AT})
+        self.assertFalse(r["valid"])
+        self.assertEqual([(c["artifact"], c["state"]) for c in r["context"]["checks"]], [("a", "verified")])
+
     def test_kb_jwt_iat_is_judged_only_when_the_holder_signed_it(self):
         r = ap2.verify_evidence(self.presentation({"iat": AT + 1}), context={"at": AT})
         self.assertEqual((r["valid"], self.row(r, "time")["reason"]), (False, "issued_after_at:kb_jwt.iat"))
@@ -294,7 +312,8 @@ class ExpectedContext(Base):
                     ap2.verify_evidence(out, context=ctx)
                 refused += 1
         for bad in ({}, [], "at", 5, {"at": 5, "skew": 1}, {"AT": 5}, {"at": 5, "": 1}, {"aud": {"vp": "a"}, "iss": {"vp": "a"}},
-                    {"at": 5, "transaction_data_hashes": {"vp": td}}):
+                    {"at": 5, "transaction_data_hashes": {"vp": td}}, {"aud": {"vp": "a", "x": ""}}, {"nonce": {"vp": "n", "x": 1}},
+                    {"transaction_data": {"vp": td, "x": []}}, {"transaction_data": {"vp": td, "x": [""]}}):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 ap2.verify_evidence(out, context=bad)
         self.assertGreater(refused, 80)
@@ -387,8 +406,10 @@ class OneTransaction(Base):
         self.assertEqual(ap2.receipt_contents("payment", {"status": "Error", "iss": "m", "iat": True, "reference": "r", "psp_confirmation_id": "p"}),
                          ["missing:payment_id", "missing:error", "missing:error_description", "wrong_type:iat", "not_with_status_Error:psp_confirmation_id"])
 
-    def transaction(self, tid=None, merchant_alg="ES256", checkout=True):
-        """One pack: a checkout chain and a payment chain; -> (pack, merchant key, closed checkout name, checkout_jwt)."""
+    def transaction(self, tid=None, merchant_alg="ES256", checkout=True, hide=None, checkout_jwt=None):
+        """One pack: a checkout chain and a payment chain; -> (pack, merchant key, closed checkout name, checkout_jwt).
+        `hide`: a member of the closed payment mandate made selectively disclosable and not disclosed; `checkout_jwt`:
+        the value the closed checkout mandate carries instead of the merchant's JWT."""
         m = Mandates(7)
         usk, ujwk = _make_signer()
         ask, ajwk = _make_signer()
@@ -399,12 +420,15 @@ class OneTransaction(Base):
 
         def chain(name, open_content, closed):
             root = m.token(usk, "ap2-mandate+sd-jwt", dict(open_content, cnf={"jwk": ajwk}))
+            if hide in closed:
+                closed = dict(closed, _sd=[ap2._disclosure_digest(_disclosure("h", hide, closed.pop(hide)))])
             hop = m.token(ask, "kb+sd-jwt", closed, root, "sd_hash", {"iss": "agent", "iat": AT})
             arts.append({"name": name, "sd_jwt": root[:-1] + "~~" + hop})
             keys[name] = _pub(ujwk)
         if checkout:
             chain("c", {"vct": "mandate.checkout.open.1", "constraints": [{"type": "checkout.allowed_merchants", "allowed": [merchant]}]},
-                  {"vct": "mandate.checkout.1", "checkout_jwt": cj, "checkout_hash": ap2._sha256_b64url(cj.encode())})
+                  {"vct": "mandate.checkout.1", "checkout_jwt": cj if checkout_jwt is None else checkout_jwt,
+                   "checkout_hash": ap2._sha256_b64url(cj.encode())})
         chain("p", {"vct": "mandate.payment.open.1", "constraints": [{"type": "payment.allowed_payees", "allowed": [merchant]}]},
               {"vct": "mandate.payment.1", "transaction_id": ap2._sha256_b64url(cj.encode()) if tid is None else tid, "payee": merchant,
                "payment_amount": {"currency": "EUR", "amount": 100}, "payment_instrument": {"id": "pi-1", "type": "card"}})
@@ -433,6 +457,16 @@ class OneTransaction(Base):
         r = ap2.evaluate_payments(out, one_transaction=True)
         self.assertEqual(self.check(r, "transaction_id"), ("not_evaluated", "checkout_not_in_pack"))
         self.assertFalse(r["met"])
+        for hide, checkout, want in (("transaction_id", True, ("not_evaluated", "undisclosed_digests")),
+                                     ("transaction_id", False, ("not_evaluated", "undisclosed_digests")),
+                                     ("payment_instrument", True, ("verified", "checkout_in_pack:c.1")),
+                                     ("payment_instrument", False, ("not_evaluated", "checkout_not_in_pack"))):
+            out, _, _, _ = self.transaction(checkout=checkout, hide=hide)
+            self.assertEqual(self.check(ap2.evaluate_payments(out, one_transaction=True), "transaction_id"), want, (hide, checkout))
+        for value in (5, ["x"], {"a": 1}, "é" + cj[1:]):   # a checkout_jwt that is no ASCII string names no checkout, never a crash
+            out, _, _, _ = self.transaction(checkout_jwt=value)
+            r = ap2.evaluate_payments(out, one_transaction=True)
+            self.assertEqual(self.check(r, "transaction_id"), ("not_evaluated", "checkout_not_in_pack"), value)
 
     def test_merchant_signature(self):
         out, mkey, closed, _ = self.transaction()
@@ -458,6 +492,9 @@ class OneTransaction(Base):
         for keys in ({}, [], "c.1", {"": mkey}, {closed: {}}, {closed: "jwk"}, {closed: None}, {closed: dict(mkey, d="AA")},
                      {closed: dict(mkey, priv="AA")}, {"c.0": mkey}, {"p.1": mkey}, {"nobody": mkey}, {closed: mkey, "nobody": mkey}):
             with self.assertRaises(ValueError, msg=repr(keys)[:60]):
+                ap2.evaluate_payments(out, merchant_keys=keys)
+        for keys in ({closed: mkey, "nobody": {}}, {closed: mkey, "nobody": "jwk"}, {closed: mkey, "": mkey}):   # the shape before the names
+            with self.assertRaisesRegex(ValueError, "non-empty object of artifact name -> JWK", msg=repr(keys)[:60]):
                 ap2.evaluate_payments(out, merchant_keys=keys)
         for flag in (1, 0, None, "yes", []):
             with self.assertRaises(ValueError, msg=repr(flag)):
@@ -510,6 +547,15 @@ class CommandLine(Base):
         for args in usage:
             rc, so, se = self.run_cli("verify", out, *args)
             self.assertEqual((rc, so), (2, ""), (args, se[-200:]))
+        for flag, form in (("--expect-aud", "NAME=VALUE"), ("--expect-nonce", "NAME=VALUE"), ("--transaction-data", "NAME=FILE")):
+            for spec in ("vp", "=" + f, "vp="):   # each half of the rule, by its own message
+                se = self.run_cli("verify", out, flag, spec)[2]
+                self.assertIn(flag + " expects " + form, se, (flag, spec))
+        for args in ((out, "--"), ("--", out), (out, "--", "--at", str(AT))):   # 1.1.0 grammar: "--" is a usage error, not a separator
+            rc, so, _ = self.run_cli("verify", *args)
+            self.assertEqual((rc, so), (2, ""), args)
+        rc, so, _ = self.run_cli("verify", out, "--at", "253402300799")   # the last second of 9999 is a time
+        self.assertEqual((rc, self.row(json.loads(so), "time")["reason"]), (0, None))
 
     def test_payments_options(self):
         out, mkey, closed, _ = OneTransaction.transaction(self)
@@ -533,6 +579,13 @@ class CommandLine(Base):
         lst = os.path.join(self.d, "list.json")
         with open(lst, "w", encoding="utf-8") as h:
             h.write("[]")
+        empty = os.path.join(self.d, "empty.json")
+        with open(empty, "w", encoding="utf-8") as h:
+            h.write("{}")
+        for spec in (closed, "=" + k, closed + "="):
+            self.assertIn("--merchant-key expects NAME=FILE", self.run_cli("payments", out, "--merchant-key", spec)[2], spec)
+        for f in (lst, empty):
+            self.assertIn("is not a non-empty JSON object", self.run_cli("payments", out, "--merchant-key", closed + "=" + f)[2], f)
         for args in (["--merchant-key"], ["--merchant-key", closed], ["--merchant-key", "=" + k], ["--merchant-key", closed + "="],
                      ["--merchant-key", closed + "=" + os.path.join(self.d, "absent")], ["--merchant-key", closed + "=" + lst],
                      ["--merchant-key", closed + "=" + priv], ["--merchant-key", "c.0=" + k], ["--merchant-key", "nobody=" + k],

@@ -13,8 +13,8 @@
 - Without these options every answer is the one of 1.12.1; the format of the pack and every vector are unchanged. The
   JavaScript verifier has none of them.
 - `verifiers/third_party_vectors.py` (SPEC §15.4): 104 third-party vectors with their authors' expected outcomes.
-- `SOURCES.json`: draft-ietf-oauth-status-list at -22 (2026-12-15; its one change is in the CWT form, not read here).
-- `test_ap2_context.py` (19 tests; 18 fail on 1.12.1, the nineteenth is the control without a context).
+- `SOURCES.json`: draft-ietf-oauth-status-list at -22 (2026-12-15; its one normative change, beside updated references, is in the CWT form, not read here).
+- `test_ap2_context.py` (20 tests; 19 fail on 1.12.1, the twentieth is the control without a context).
 
 ## 1.12.1 — unreleased — security: a TSA token signed over SHA-1 or MD5
 
