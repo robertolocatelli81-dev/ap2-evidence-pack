@@ -2476,8 +2476,10 @@ has none of this section (declared).
 
 Every member is optional and at least one is present. Any other member, an empty object, a name or a value that is empty
 or not a string, an `at` that is not an integer in the range (a boolean and a float are not integers), a
-`transaction_data` entry that is not a non-empty array of non-empty ASCII strings: `ValueError` in the library, a usage
-error and exit 2 on the command line (a name given twice, a file that is not read or holds no JSON array too). `--at`
+`transaction_data` entry that is not a non-empty array of non-empty ASCII strings, a transaction data object whose
+`transaction_data_hashes_alg` is not a non-empty array of non-empty strings: `ValueError` in the library, a usage
+error and exit 2 on the command line (a name given twice, a file that is not read or holds no JSON array too; a file
+of `--transaction-data` or `--merchant-key` is read only if it is a regular file of at most 1 MiB). `--at`
 takes ASCII digits with no sign and no leading zero.
 
 ### 15.2 Checks (receipt member `context`, present only when a context is given)
@@ -2498,7 +2500,11 @@ takes ASCII digits with no sign and no leading zero.
   `e4f0abc6…993bb`), Appendix B.3.3: the KB-JWT carries `transaction_data_hashes`, "A non-empty array of strings where
   each element is a base64url-encoded hash. Each of these hashes is calculated using a hash function over the string
   received in the transaction_data request parameter (base64url decoding is not performed before hashing)", and
-  `transaction_data_hashes_alg`; "If this parameter is not present, a default value of sha-256 MUST be used". IT-Wallet
+  `transaction_data_hashes_alg`, "REQUIRED when this parameter was present in the transaction_data request parameter";
+  "If transaction_data_hashes_alg was specified in the request, the hash function MUST be one of its values. If
+  transaction_data_hashes_alg was not specified in the request, the hash function MUST be sha-256" (the request's
+  member is an array in each transaction data object, B.3.3.1; IT-Wallet 1.4.7, `remote-flow.rst`, says the same:
+  "REQUIRED only if the request included", "the hash function MUST be `sha-256`"). IT-Wallet
   (italia/eid-wallet-it-docs, `docs/en/remote-flow.rst`, read on 2026-12-19 at the release 1.4.7 of 2026-09-22, the
   latest that is not a pre-release, whose file is byte for byte the one at the head of its branch `versione-corrente`,
   `8440b8d` (sha256 `6523adf9…`), and at the pre-release 1.5.0; both require `transaction_data_hashes` in the KB-JWT
@@ -2506,14 +2512,16 @@ takes ASCII digits with no sign and no leading zero.
   signing". The test plan of 1.4.7 (`docs/en/test-plans-remote-presentation.rst`, sha256 `9c1ecf89…`) checks the
   KB-JWT's signature, header, payload, `aud` and `nonce` (RPR-103 to RPR-107) and has no case for
   `transaction_data_hashes`. The check: the KB-JWT is present and verified; `transaction_data_hashes` is a
-  non-empty array of strings; the algorithm named (default `sha-256`) is one of `sha-256`, `sha-384`, `sha-512`; and the
-  array equals, element by element and in the order sent, the hashes of the strings of the context. Reasons:
+  non-empty array of strings; the KB-JWT names its algorithm when an object of the request named one; the algorithm
+  (default `sha-256`) is one of `sha-256`, `sha-384`, `sha-512`, and one each object of the request names (`sha-256`
+  for an object that names none); and the array equals, element by element and in the order sent, the hashes of the strings of the context. Reasons:
   `artifact_not_verified`, `kb_jwt_absent`, `kb_jwt_not_verified`, `transaction_data_hashes_absent`,
-  `transaction_data_hashes_malformed`, `hash_alg_unsupported` (`sha-1` and `md5` among them: never computed),
-  `transaction_data_hashes_mismatch`. Declared reading: "in the order sent" is this format's reading of "maps to the
+  `transaction_data_hashes_malformed`, `hash_alg_absent`, `hash_alg_unsupported` (`sha-1` and `md5` among them: never
+  computed), `hash_alg_not_requested`, `transaction_data_hashes_mismatch`. Declared reading: "in the order sent" is this format's reading of "maps to the
   respective transaction data object" and of IT-Wallet's "the corresponding `transaction_data` item". Not checked: the
-  contents of a transaction data object (its `type` is out of scope of OpenID4VP), `credential_ids`, and whether the
-  request named `transaction_data_hashes_alg`.
+  contents of a transaction data object other than its `transaction_data_hashes_alg` (its `type` is out of scope of
+  OpenID4VP) and `credential_ids`; a string of the context that is no base64url JSON object is read as naming no
+  algorithm.
 - `time` (with `at`; one check for each verified artifact that carries a time, with `claims`, the values read): `exp`,
   `nbf` and `iat` at the top level of the artifact, the same three in each object of its `delegate_payload` (the Mandate
   Content of an AP2 mandate, named `delegate_payload[i].exp`), and `kb_jwt.iat` when the KB-JWT is verified. RFC 7519
@@ -2545,7 +2553,7 @@ takes ASCII digits with no sign and no leading zero.
     either definition of §4.1, `kind` that mandate's family; with none, `not_evaluated` / `mandate_not_in_pack`.
     Otherwise the claims are read against AP2's schema of that kind at `e1ea56d` (`payment_receipt.json`,
     `checkout_receipt.json`): `missing:<member>` for a member of `required` or of the `oneOf` branch of its `status`,
-    `status_unknown`, `wrong_type:<member>` (`iat` an integer, the others strings), and `not_with_status_<S>:<member>`
+    `status_unknown` (a `status` that is no string included), `wrong_type:<member>` (`iat` an integer, the others strings), and `not_with_status_<S>:<member>`
     for a member the schema's description gives to the other status ("Present if and only if status is Error"). A member
     whose value is `null` is read as absent and listed in `null_members_read_as_absent`: the AP2 SDK writes
     `"error": null` in a Success receipt (declared; under the schema `null` is not a string). Other members are not
@@ -2561,7 +2569,7 @@ cuichangquan/ap2-mandate-verifier 32, and 4 of this package. Nothing of that clo
 `agree` when this package accepts what the author accepts and refuses what the author refuses (an author's
 "indeterminate": when `payments` is not met with nothing contradicted); `incomplete` when the bundle gives no key for a
 token or `payments` is not met with nothing contradicted; `laxer` and `stricter` otherwise. The column of ap2-evidence
-0.2.0 is what its MANIFEST files declare (run by its author on 2026-11-30), with its own classes.
+0.2.0 is what its MANIFEST files declare (run by its author on 2026-11-30, per its `docs/cross-implementation.md`), with its own classes.
 
 | told to the verifier | this package: agree / incomplete / laxer / stricter | ap2-evidence 0.2.0, declared: agree / agree (incomplete input) / stricter / disagree |
 |---|---|---|

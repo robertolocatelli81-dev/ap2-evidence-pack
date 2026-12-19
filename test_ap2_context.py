@@ -133,7 +133,8 @@ class ExpectedContext(Base):
         self.assertEqual([(c["state"], c["reason"]) for c in r["context"]["checks"]], [("failed", "kb_jwt_not_verified")] * 3)
         self.assertFalse(r["context"]["met"])
         r = ap2.verify_evidence(self.presentation(claims, kb=False), context=ctx)
-        self.assertEqual([c["reason"] for c in r["context"]["checks"]], ["aud_absent", "nonce_absent", "kb_jwt_absent"])
+        self.assertEqual([(c["state"], c["reason"]) for c in r["context"]["checks"]],
+                         [("failed", "aud_absent"), ("failed", "nonce_absent"), ("failed", "kb_jwt_absent")])
         r = ap2.verify_evidence(self.presentation(claims), context={"aud": {"other": "x"}, "transaction_data": {"other": td}})
         self.assertEqual([c["reason"] for c in r["context"]["checks"]], ["artifact_not_verified"] * 2)
         self.assertEqual(r["policy"]["unmet"], ["context"])
@@ -157,17 +158,24 @@ class ExpectedContext(Base):
 
     def test_transaction_data(self):
         a, b = b64u(b'{"type":"payment","amount":"12.00"}'), b64u(b'{"type":"payment","amount":"13.00"}')
+        ab = b64u(b'{"type":"payment","amount":"12.00","transaction_data_hashes_alg":["sha-384","sha-512"]}')
         cases = [
             ({"transaction_data_hashes": hashes([a, b])}, [a, b], None),
             ({"transaction_data_hashes": hashes([a, b]), "transaction_data_hashes_alg": "sha-256"}, [a, b], None),
-            ({"transaction_data_hashes": hashes([a, b], "sha384"), "transaction_data_hashes_alg": "sha-384"}, [a, b], None),
-            ({"transaction_data_hashes": hashes([a, b], "sha512"), "transaction_data_hashes_alg": "sha-512"}, [a, b], None),
+            ({"transaction_data_hashes": hashes([ab], "sha384"), "transaction_data_hashes_alg": "sha-384"}, [ab], None),
+            ({"transaction_data_hashes": hashes([ab], "sha512"), "transaction_data_hashes_alg": "sha-512"}, [ab], None),
+            # OpenID4VP 1.0 B.3.3.1: not named in the request -> "MUST be sha-256"; named -> "one of its values", and then
+            # the KB-JWT's transaction_data_hashes_alg is "REQUIRED"
+            ({"transaction_data_hashes": hashes([a, b], "sha384"), "transaction_data_hashes_alg": "sha-384"}, [a, b], "hash_alg_not_requested"),
+            ({"transaction_data_hashes": hashes([a, ab], "sha512"), "transaction_data_hashes_alg": "sha-512"}, [a, ab], "hash_alg_not_requested"),
+            ({"transaction_data_hashes": hashes([ab]), "transaction_data_hashes_alg": "sha-256"}, [ab], "hash_alg_not_requested"),
+            ({"transaction_data_hashes": hashes([ab])}, [ab], "hash_alg_absent"),
             ({"transaction_data_hashes": hashes([b, a])}, [a, b], "transaction_data_hashes_mismatch"),
             ({"transaction_data_hashes": hashes([a])}, [a, b], "transaction_data_hashes_mismatch"),
             ({"transaction_data_hashes": hashes([a, b, b])}, [a, b], "transaction_data_hashes_mismatch"),
             ({"transaction_data_hashes": hashes([a, b])}, [a, b[:-1] + ("A" if b[-1] != "A" else "B")], "transaction_data_hashes_mismatch"),
             ({"transaction_data_hashes": hashes([a, b], "sha384")}, [a, b], "transaction_data_hashes_mismatch"),
-            ({"transaction_data_hashes": hashes([a, b]), "transaction_data_hashes_alg": "sha-384"}, [a, b], "transaction_data_hashes_mismatch"),
+            ({"transaction_data_hashes": hashes([ab]), "transaction_data_hashes_alg": "sha-384"}, [ab], "transaction_data_hashes_mismatch"),
             ({"transaction_data_hashes": hashes([a], "sha1"), "transaction_data_hashes_alg": "sha-1"}, [a], "hash_alg_unsupported"),
             ({"transaction_data_hashes": hashes([a], "md5"), "transaction_data_hashes_alg": "md5"}, [a], "hash_alg_unsupported"),
             ({"transaction_data_hashes": hashes([a]), "transaction_data_hashes_alg": "SHA-256"}, [a], "hash_alg_unsupported"),
@@ -184,8 +192,26 @@ class ExpectedContext(Base):
                 r = ap2.verify_evidence(self.presentation(claims), context={"transaction_data": {"vp": sent}})
                 row = self.row(r, "transaction_data")
                 self.assertEqual((row["state"], row["reason"]), ("verified" if reason is None else "failed", reason))
+                named = claims.get("transaction_data_hashes_alg", "sha-256")
+                self.assertEqual(row["hash_alg"], named if isinstance(named, str) else None)
                 self.assertEqual(r["valid"], reason is None)
                 self.assertEqual(r["policy"]["unmet"], [] if reason is None else ["context"])
+
+    def test_transaction_data_after_a_disclosure(self):
+        """The KB-JWT is the last segment of an SD-JWT that also carries disclosures (NEMESIS 2026-12-19: a mutant reading
+        the segment before it lived, every presentation of this file having none)."""
+        isk, ijwk = _make_signer()
+        hsk, hjwk = _make_signer()
+        d = _disclosure("s1", "amount", "12.00")
+        sd = _sign_jwt(isk, {"alg": "ES256", "typ": "dc+sd-jwt"}, {"iss": "https://issuer.example", "cnf": {"jwk": hjwk},
+                                                                  "_sd": [ap2._disclosure_digest(d)]}) + "~" + d + "~"
+        td = [b64u(b'{"type":"payment"}')]
+        payload = {"aud": "https://rp.example", "nonce": "n-1", "iat": AT - 5, "transaction_data_hashes": hashes(td),
+                   "sd_hash": b64u(hashlib.sha256(sd.encode()).digest())}
+        out = self.build([{"name": "vp", "sd_jwt": sd + _sign_jwt(hsk, {"alg": "ES256", "typ": "kb+jwt"}, payload)}], {"vp": _pub(ijwk)})
+        r = ap2.verify_evidence(out, context={"transaction_data": {"vp": td}})
+        row = self.row(r, "transaction_data")
+        self.assertEqual((r["valid"], row["state"], row["reason"], row["hash_alg"]), (True, "verified", None, "sha-256"))
 
     def test_transaction_data_generated(self):
         """300 presentations: the hashes the wallet wrote and the strings the verifier sent, each changed or not; the
@@ -194,7 +220,9 @@ class ExpectedContext(Base):
         names = {"sha-256": "sha256", "sha-384": "sha384", "sha-512": "sha512"}
         seen = set()
         for i in range(300):
-            sent = [b64u(json.dumps({"type": "t%d" % rng.randrange(3), "n": rng.randrange(10 ** 6)}).encode()) for _ in range(rng.randint(1, 4))]
+            asked = [rng.choice([None, None, ["sha-256"], ["sha-384", "sha-512"], ["sha-512"], ["sha-256", "sha-384"]]) for _ in range(rng.randint(1, 4))]
+            sent = [b64u(json.dumps(dict({"type": "t%d" % rng.randrange(3), "n": rng.randrange(10 ** 6)},
+                                         **({} if q is None else {"transaction_data_hashes_alg": q}))).encode()) for q in asked]
             alg = rng.choice([None, "sha-256", "sha-384", "sha-512", "sha-1", "sha3-256", "md5", ""])
             signed = list(sent)
             what = rng.choice(["same", "same", "same", "swap", "drop", "add", "alter", "other_alg"])
@@ -211,14 +239,16 @@ class ExpectedContext(Base):
             claims = {"transaction_data_hashes": hashes(signed, used)}
             if alg is not None:
                 claims["transaction_data_hashes_alg"] = alg
-            want = named in names and bool(signed) and claims["transaction_data_hashes"] == hashes(sent, names[named])
+            ok_alg = (alg is not None or all(q is None for q in asked)) and all(named in (q or ["sha-256"]) for q in asked)
+            want = named in names and bool(signed) and ok_alg and claims["transaction_data_hashes"] == hashes(sent, names[named])
             if not signed:
                 claims["transaction_data_hashes"] = []
             r = ap2.verify_evidence(self.presentation(claims), context={"transaction_data": {"vp": sent}})
             self.assertEqual(r["valid"], want, (i, what, alg, self.row(r, "transaction_data")))
             seen.add((what if what != "swap" or len(sent) > 1 else "same", want))
+            seen.add(self.row(r, "transaction_data")["reason"])
         self.assertTrue({("same", True), ("same", False), ("swap", False), ("drop", False), ("add", False), ("alter", False),
-                         ("other_alg", False)} <= seen, seen)
+                         ("other_alg", False), "hash_alg_absent", "hash_alg_not_requested", None} <= seen, seen)
 
     def test_time_generated(self):
         """400 tokens with exp, nbf and iat present or not, at the limits of `at`: RFC 7519 §4.1.4 ("the current date/time
@@ -313,7 +343,9 @@ class ExpectedContext(Base):
                 refused += 1
         for bad in ({}, [], "at", 5, {"at": 5, "skew": 1}, {"AT": 5}, {"at": 5, "": 1}, {"aud": {"vp": "a"}, "iss": {"vp": "a"}},
                     {"at": 5, "transaction_data_hashes": {"vp": td}}, {"aud": {"vp": "a", "x": ""}}, {"nonce": {"vp": "n", "x": 1}},
-                    {"transaction_data": {"vp": td, "x": []}}, {"transaction_data": {"vp": td, "x": [""]}}):
+                    {"transaction_data": {"vp": td, "x": []}}, {"transaction_data": {"vp": td, "x": [""]}},
+                    *({"transaction_data": {"vp": [b64u(json.dumps({"type": "x", "transaction_data_hashes_alg": q}).encode())]}}
+                      for q in ("sha-256", [], [""], [1], None, {"a": 1}))):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 ap2.verify_evidence(out, context=bad)
         self.assertGreater(refused, 80)
@@ -383,7 +415,7 @@ class OneTransaction(Base):
         seen = set()
         for i in range(3000):
             kind = rng.choice(["payment", "checkout"])
-            status = rng.choice(["Success", "Success", "Error", "Error", "success", "Pending", None, 1])
+            status = rng.choice(["Success", "Success", "Error", "Error", "success", "Pending", None, 1, ["Success"], {"s": 1}])
             c = {"status": status, "iat": rng.choice([AT, AT, AT, "1", 1.5, None, True])}
             for m in strs[kind]:
                 c[m] = rng.choice(["v", "v", "v", "", 7, None, ["v"]])
@@ -402,6 +434,9 @@ class OneTransaction(Base):
             self.assertEqual(got == [], ok, (kind, c, got))
             seen.add(ok)
         self.assertEqual(seen, {True, False})
+        for st in (["Success"], {"Success": 1}):   # unhashable: a reason, never a TypeError (NEMESIS 2026-12-19)
+            self.assertEqual(ap2.receipt_contents("payment", {"status": st, "iss": "m", "iat": 1, "reference": "r", "payment_id": "p"}),
+                             ["status_unknown", "wrong_type:status"])
         self.assertEqual(ap2.receipt_contents("checkout", {"status": "Success", "iss": "m", "iat": 1, "reference": "r", "order_id": "o", "payment_id": 5}), [])
         self.assertEqual(ap2.receipt_contents("payment", {"status": "Error", "iss": "m", "iat": True, "reference": "r", "psp_confirmation_id": "p"}),
                          ["missing:payment_id", "missing:error", "missing:error_description", "wrong_type:iat", "not_with_status_Error:psp_confirmation_id"])
@@ -554,6 +589,18 @@ class CommandLine(Base):
         for args in ((out, "--"), ("--", out), (out, "--", "--at", str(AT))):   # 1.1.0 grammar: "--" is a usage error, not a separator
             rc, so, _ = self.run_cli("verify", *args)
             self.assertEqual((rc, so), (2, ""), args)
+        big = os.path.join(self.d, "big.json")   # an option file is at most 1 MiB, never cut there and read as JSON
+        with open(big, "w", encoding="utf-8") as h:
+            h.write(json.dumps(td) + " " * (1 << 20))   # valid JSON one MiB and more: refused by its size (a9fd727 read the first MiB)
+        self.assertEqual(self.run_cli("verify", out, "--transaction-data", "vp=" + big)[:2], (2, ""))
+        with open(big, "w", encoding="utf-8") as h:   # exactly 1 MiB is still read
+            h.write(json.dumps(td) + " " * ((1 << 20) - len(json.dumps(td))))
+        self.assertEqual(os.path.getsize(big), 1 << 20)
+        self.assertEqual(self.run_cli("verify", out, "--transaction-data", "vp=" + big)[0], 0)
+        eq = os.path.join(self.d, "p=-1.json")   # "=" in the pack's path is no NAME=VALUE of an option
+        with open(out, "rb") as h, open(eq, "wb") as g:
+            g.write(h.read())
+        self.assertEqual(self.run_cli("verify", eq, "--at", str(AT))[0], 0)
         rc, so, _ = self.run_cli("verify", out, "--at", "253402300799")   # the last second of 9999 is a time
         self.assertEqual((rc, self.row(json.loads(so), "time")["reason"]), (0, None))
 
@@ -582,6 +629,10 @@ class CommandLine(Base):
         empty = os.path.join(self.d, "empty.json")
         with open(empty, "w", encoding="utf-8") as h:
             h.write("{}")
+        big = os.path.join(self.d, "big.json")
+        with open(big, "w", encoding="utf-8") as h:
+            h.write(json.dumps(mkey) + " " * (1 << 20))
+        self.assertEqual(self.run_cli("payments", out, "--merchant-key", closed + "=" + big)[:2], (2, ""))
         for spec in (closed, "=" + k, closed + "="):
             self.assertIn("--merchant-key expects NAME=FILE", self.run_cli("payments", out, "--merchant-key", spec)[2], spec)
         for f in (lst, empty):
@@ -593,6 +644,19 @@ class CommandLine(Base):
             rc, so, se = self.run_cli("payments", out, *args)
             self.assertEqual((rc, so), (2, ""), (args, se[-200:]))
             self.assertNotIn('"d"', se)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "no FIFO here (Windows: a named pipe is no path argparse is given)")
+    def test_a_fifo_given_as_a_file_is_refused_not_waited_on(self):
+        """NEMESIS 2026-12-19: open() of a FIFO without a writer blocked --transaction-data and --merchant-key for ever."""
+        fifo = os.path.join(self.d, "fifo")
+        os.mkfifo(fifo)
+        out = ExpectedContext.presentation(self, {})
+        pk, _, closed, _ = OneTransaction.transaction(self)
+        for args in (["verify", out, "--transaction-data", "vp=" + fifo], ["payments", pk, "--merchant-key", closed + "=" + fifo]):
+            p = subprocess.run([sys.executable, os.path.join(_HERE, "ap2_evidence.py")] + args, capture_output=True, text=True,
+                               encoding="utf-8", timeout=60)
+            self.assertEqual((p.returncode, p.stdout), (2, ""), args)
+            self.assertIn("cannot read", p.stderr)
 
 
 if __name__ == "__main__":

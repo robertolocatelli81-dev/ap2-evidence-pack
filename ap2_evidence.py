@@ -291,6 +291,25 @@ def loads_strict(text: str, token: bool = False):
 _OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0) | getattr(os, "O_CLOEXEC", 0)
 
 
+def _read_option_file(path: str, limit: int = 1 << 20) -> bytes:
+    """A file named by an option (--transaction-data, --merchant-key): read only if it is a regular file, before and after
+    it is opened without blocking, and refused past `limit` bytes. A FIFO blocked both options for ever (NEMESIS
+    2026-12-19), as it did the evidence file before 25/09/2026."""
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise OSError("not a regular file")
+    fd = os.open(path, _OPEN_FLAGS)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("not a regular file")
+        with os.fdopen(os.dup(fd), "rb") as f:
+            raw = _read_bounded(f, limit)
+    finally:
+        os.close(fd)
+    if len(raw) > limit:
+        raise OSError("file too large")
+    return raw
+
+
 def _read_bounded(f, limit: int) -> bytes:
     """At most `limit` + 1 bytes of the open file `f`, with a buffer of its size, not of the bound: f.read(limit + 1) reserves
     64 MiB to read a file of 7 bytes (1.12.0)."""
@@ -3299,6 +3318,23 @@ CONTEXT_KEYS = ("at", "aud", "nonce", "transaction_data")   # SPEC §15.1: what 
 TRANSACTION_DATA_HASHES = {"sha-256": "sha256", "sha-384": "sha384", "sha-512": "sha512"}   # IANA Named Information names -> hashlib
 
 
+def _requested_hash_algs(s: str):
+    """OpenID4VP 1.0 B.3.3.1: the `transaction_data_hashes_alg` a transaction data object of the request names, or None when
+    it names none (then the hash MUST be sha-256). A string that is no base64url JSON object is read as naming none
+    (declared, SPEC §15.2); a member that is present and not a non-empty array of strings is the caller's error."""
+    try:
+        obj = _loads_segment(_b64url_decode(s), "transaction_data")
+    except ValueError:
+        return None
+    if not isinstance(obj, dict) or "transaction_data_hashes_alg" not in obj:
+        return None
+    v = obj["transaction_data_hashes_alg"]
+    if not (type(v) is list and v and all(isinstance(x, str) and x for x in v)):
+        raise ValueError("context.transaction_data: an object's transaction_data_hashes_alg must be a non-empty array of "
+                         "non-empty strings (OpenID4VP 1.0 B.3.3.1; SPEC §15.1)")
+    return v
+
+
 def _check_context_shape(context) -> None:
     """SPEC §15.1: ValueError unless `context` is the closed object — never a context read as less than it says."""
     if not isinstance(context, dict) or not context or any(k not in CONTEXT_KEYS for k in context):
@@ -3315,6 +3351,9 @@ def _check_context_shape(context) -> None:
             for n, v in td.items())):
         raise ValueError("context.transaction_data must be a non-empty object of artifact name -> non-empty array of "
                          "non-empty ASCII strings, the request's transaction_data (SPEC §15.1)")
+    for v in (td or {}).values():
+        for x in v:
+            _requested_hash_algs(x)
 
 
 def check_context(context: Dict, art_results: List[Dict], verified_arts: List[Dict]) -> Dict:
@@ -3360,13 +3399,18 @@ def check_context(context: Dict, art_results: List[Dict], verified_arts: List[Di
         else:
             compact = next(v["compact"] for v in verified_arts if v["name"] == name)
             payload = _loads_segment(_b64url_decode(compact.rsplit("~", 1)[1].split(".")[1]), "kb-jwt payload")
-            alg = payload.get("transaction_data_hashes_alg", "sha-256")   # "a default value of sha-256 MUST be used"
+            asked = [_requested_hash_algs(x) for x in sent]   # what each object of the request named (None: nothing)
+            alg = payload.get("transaction_data_hashes_alg", "sha-256")   # absent: the request named none, so sha-256
             got = payload.get("transaction_data_hashes")
             row["hash_alg"] = alg if isinstance(alg, str) else None
             if not (type(got) is list and got and all(isinstance(x, str) for x in got)):
                 row["reason"] = "transaction_data_hashes_absent" if got is None else "transaction_data_hashes_malformed"
+            elif "transaction_data_hashes_alg" not in payload and any(a is not None for a in asked):
+                row["reason"] = "hash_alg_absent"   # "REQUIRED when this parameter was present in the transaction_data request parameter"
             elif not isinstance(alg, str) or alg not in TRANSACTION_DATA_HASHES:
                 row["reason"] = "hash_alg_unsupported"
+            elif any(alg not in (a if a is not None else ("sha-256",)) for a in asked):
+                row["reason"] = "hash_alg_not_requested"   # "MUST be one of its values" / "MUST be sha-256"
             elif got != [_b64url(hashlib.new(TRANSACTION_DATA_HASHES[alg], x.encode("ascii")).digest()) for x in sent]:
                 row["reason"] = "transaction_data_hashes_mismatch"   # each hash "maps to the respective transaction data object": in order
             else:
@@ -5514,7 +5558,7 @@ def receipt_contents(kind: str, claims: Dict) -> List[str]:
     required, by_status = RECEIPT_REQUIRED[kind]
     known = set(required) | {m for ms in by_status.values() for m in ms}
     bad = []
-    status = claims.get("status")
+    status = claims.get("status") if isinstance(claims.get("status"), str) else None   # a list is unhashable: no TypeError
     if "status" in claims and status not in by_status:
         bad.append("status_unknown")
     for m in required + by_status.get(status, ()):
@@ -6188,8 +6232,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
             if name in context.setdefault("transaction_data", {}):
                 p.error(f"--transaction-data: {_nameable(name)} is given twice")
             try:
-                with open(path, "rb") as f:
-                    context["transaction_data"][name] = _loads_segment(f.read(1 << 20), "--transaction-data")
+                context["transaction_data"][name] = _loads_segment(_read_option_file(path), "--transaction-data")
             except (OSError, ValueError, Ap2EvidenceError):
                 p.error(f"--transaction-data: cannot read a JSON array from the file given for {_nameable(name)}")
         if context:
@@ -6263,8 +6306,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
                 if name in mkeys:
                     p.error(f"--merchant-key: {_nameable(name)} is given twice")
                 try:
-                    with open(path, "rb") as f:
-                        mkeys[name] = _loads_segment(f.read(1 << 20), "--merchant-key")
+                    mkeys[name] = _loads_segment(_read_option_file(path), "--merchant-key")
                 except (OSError, ValueError, Ap2EvidenceError):
                     p.error(f"--merchant-key: cannot read a JWK from the file given for {_nameable(name)}")
                 if not isinstance(mkeys[name], dict) or not mkeys[name]:
