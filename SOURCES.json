@@ -19,8 +19,8 @@
       "id": "d-ietf-oauth-status-list",
       "kind": "ietf-draft",
       "ref": "draft-ietf-oauth-status-list",
-      "pinned": "21 Active",
-      "why": "token status list (ap2_evidence.py, SPEC_AP2_EVIDENCE.md)"
+      "pinned": "22 Active",
+      "why": "token status list (ap2_evidence.py, SPEC_AP2_EVIDENCE.md); -22 read 2026-12-19: its one change is in the CBOR StatusListInfo (CWT form, not read here); the JWT form and Appendix C, written from -21, are unchanged"
     },
     {
       "id": "d-ietf-oauth-sd-jwt-vc",
@@ -63,6 +63,20 @@
       "ref": "robertolocatelli81-dev/omega-nucleo-comune@main:fonti.py",
       "pinned": "7f2abea28a98e2c5972e202340a13456ccaf144d",
       "why": "this check itself (.github/workflows/sources-drift.yml checks out fonti.py at this commit)"
+    },
+    {
+      "id": "ap2-evidence-third-party-vectors",
+      "kind": "github-commit",
+      "ref": "lifst-coder/ap2-evidence@main:tests/fixtures/third-party",
+      "pinned": "1e815337e53a4fc3209c0d7ca181475f9a4ce9a1",
+      "why": "the third-party AP2 vectors verifiers/third_party_vectors.py reads (SPEC §15.4): read as data from a clone, not copied here, nothing of it run"
+    },
+    {
+      "id": "it-wallet-remote-flow",
+      "kind": "github-commit",
+      "ref": "italia/eid-wallet-it-docs@versione-corrente:docs/en/remote-flow.rst",
+      "pinned": "b39b73335efb0be6bda052941225241d55d3c5f4",
+      "why": "IT-Wallet remote flow, transaction_data and transaction_data_hashes in the KB-JWT (SPEC §15.2; prototype)"
     }
   ]
 }

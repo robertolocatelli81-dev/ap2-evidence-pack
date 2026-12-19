@@ -1,5 +1,21 @@
 # Changelog
 
+## prototype 2026-12-19 — branch prototipo-20261219, not a release
+
+- SPEC §15 (new), reference verifier only: `verify` can be told the transaction — `--at`, `--expect-aud`,
+  `--expect-nonce`, `--transaction-data` (library `context`). The receipt then carries `context`; an expectation not met
+  is `policy.unmet` `context`, not valid, exit 1. `transaction_data` is the OpenID4VP 1.0 (Final, Appendix B.3.3) and
+  IT-Wallet mechanism: the verified KB-JWT must carry the hashes of the strings the verifier sent. A claim of a KB-JWT
+  whose signature was not verified never meets an expectation.
+- SPEC §15.3 (new): `payments --merchant-key NAME=FILE` verifies the merchant's ES256 signature on a `checkout_jwt`;
+  `payments --one-transaction` checks each payment's `transaction_id` against the checkouts of the pack and reads each
+  AP2 receipt against AP2's receipt schemas (member `receipts`).
+- Without these options every answer is the one of 1.12.1; the format of the pack and every vector are unchanged. The
+  JavaScript verifier has none of them.
+- `verifiers/third_party_vectors.py` (SPEC §15.4): 104 third-party vectors with their authors' expected outcomes.
+- `SOURCES.json`: draft-ietf-oauth-status-list at -22 (2026-12-15; its one change is in the CWT form, not read here).
+- `test_ap2_context.py` (19 tests; 18 fail on 1.12.1, the nineteenth is the control without a context).
+
 ## 1.12.1 — unreleased — security: a TSA token signed over SHA-1 or MD5
 
 - Security, `verify --tsa-cert` (SPEC §3.2): `-auth_level 1` (1.11.3) looks at the certificates of the chain, not at the

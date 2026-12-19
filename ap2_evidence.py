@@ -3294,7 +3294,115 @@ STATES_VOCABULARY = "ap2-evidence-pack/states-1"   # 1.6.0 — SPEC §6.9: immut
 REFUSAL_CLASSES = ("format_unsupported", "unknown_member", "malformed")
 SUBJECTS = ("sealed_content", "holder_binding", "time_anchor", "producer_signature", "issuer_identity")
 POLICY_UNMET = ("require_producer", "require_pq", "require_anchor", "min_anchors", "require_binding", "trusted_producer_keys",
-                "trust_set_complete")   # require_binding: 1.9.0
+                "trust_set_complete", "context")   # require_binding: 1.9.0; context: prototype (SPEC §15)
+CONTEXT_KEYS = ("at", "aud", "nonce", "transaction_data")   # SPEC §15.1: what a relying party may tell the verifier about the transaction
+TRANSACTION_DATA_HASHES = {"sha-256": "sha256", "sha-384": "sha384", "sha-512": "sha512"}   # IANA Named Information names -> hashlib
+
+
+def _check_context_shape(context) -> None:
+    """SPEC §15.1: ValueError unless `context` is the closed object — never a context read as less than it says."""
+    if not isinstance(context, dict) or not context or any(k not in CONTEXT_KEYS for k in context):
+        raise ValueError("context must be a non-empty object with members among " + ", ".join(CONTEXT_KEYS) + " (SPEC §15.1)")
+    if "at" in context and not (type(context["at"]) is int and 0 <= context["at"] <= 253402300799):
+        raise ValueError("context.at must be an integer of seconds from 0 to 253402300799 (SPEC §15.1)")
+    for k in ("aud", "nonce"):
+        if k in context and not (isinstance(context[k], dict) and context[k] and all(
+                isinstance(n, str) and n and isinstance(v, str) and v for n, v in context[k].items())):
+            raise ValueError(f"context.{k} must be a non-empty object of artifact name -> non-empty string (SPEC §15.1)")
+    td = context.get("transaction_data")
+    if "transaction_data" in context and not (isinstance(td, dict) and td and all(
+            isinstance(n, str) and n and type(v) is list and v and all(isinstance(x, str) and x and x.isascii() for x in v)
+            for n, v in td.items())):
+        raise ValueError("context.transaction_data must be a non-empty object of artifact name -> non-empty array of "
+                         "non-empty ASCII strings, the request's transaction_data (SPEC §15.1)")
+
+
+def check_context(context: Dict, art_results: List[Dict], verified_arts: List[Dict]) -> Dict:
+    """SPEC §15.2: the receipt member `context`. An expected `aud` or `nonce` is compared with the claim a VERIFIED
+    signature covers: the KB-JWT's when the artifact carries one (and then only when the holder's signature verified),
+    else the artifact's own payload (a hop of §2.1). `at`: RFC 7519 §4.1.4 and §4.1.5 on `exp` and `nbf` of every
+    verified artifact and of each object of its `delegate_payload`, and no `iat` later than `at` (theirs, and a
+    verified KB-JWT's)."""
+    by_name = {v["name"]: v["resolved_claims"] for v in verified_arts if isinstance(v["resolved_claims"], dict)}
+    kb = {r.get("name"): r.get("kb_jwt") or {} for r in art_results}
+    checks = []
+    for claim in ("aud", "nonce"):
+        for name, want in sorted((context.get(claim) or {}).items()):
+            row = {"artifact": name, "check": claim, "state": "failed", "reason": None, "read_from": None}
+            checks.append(row)
+            if name not in by_name:
+                row["reason"] = "artifact_not_verified"
+                continue
+            if kb[name].get("present"):
+                row["read_from"] = "kb_jwt"
+                if kb[name].get("verified") is not True:   # a claim under no verified signature proves no context
+                    row["reason"] = "kb_jwt_not_verified"
+                    continue
+                got = kb[name].get("claims_recorded_not_validated", {}).get(claim)
+            else:
+                row["read_from"] = "payload"
+                got = by_name[name].get(claim)
+            if got is None:
+                row["reason"] = claim + "_absent"
+            elif got == want or (claim == "aud" and type(got) is list and all(isinstance(x, str) for x in got) and want in got):   # RFC 7519 §4.1.3: a string or an array of strings
+                row["state"] = "verified"
+            else:
+                row["reason"] = claim + "_mismatch"
+    for name, sent in sorted((context.get("transaction_data") or {}).items()):   # OpenID4VP 1.0 Appendix B.3.3
+        row = {"artifact": name, "check": "transaction_data", "state": "failed", "reason": None, "read_from": "kb_jwt"}
+        checks.append(row)
+        if name not in by_name:
+            row["reason"] = "artifact_not_verified"
+        elif not kb[name].get("present"):
+            row["reason"] = "kb_jwt_absent"
+        elif kb[name].get("verified") is not True:
+            row["reason"] = "kb_jwt_not_verified"
+        else:
+            compact = next(v["compact"] for v in verified_arts if v["name"] == name)
+            payload = _loads_segment(_b64url_decode(compact.rsplit("~", 1)[1].split(".")[1]), "kb-jwt payload")
+            alg = payload.get("transaction_data_hashes_alg", "sha-256")   # "a default value of sha-256 MUST be used"
+            got = payload.get("transaction_data_hashes")
+            row["hash_alg"] = alg if isinstance(alg, str) else None
+            if not (type(got) is list and got and all(isinstance(x, str) for x in got)):
+                row["reason"] = "transaction_data_hashes_absent" if got is None else "transaction_data_hashes_malformed"
+            elif not isinstance(alg, str) or alg not in TRANSACTION_DATA_HASHES:
+                row["reason"] = "hash_alg_unsupported"
+            elif got != [_b64url(hashlib.new(TRANSACTION_DATA_HASHES[alg], x.encode("ascii")).digest()) for x in sent]:
+                row["reason"] = "transaction_data_hashes_mismatch"   # each hash "maps to the respective transaction data object": in order
+            else:
+                row["state"] = "verified"
+    if "at" in context:
+        at = context["at"]
+        for r in art_results:
+            name = r.get("name")
+            if name not in by_name:
+                continue
+            times = {k: by_name[name][k] for k in ("exp", "nbf", "iat") if k in by_name[name]}
+            dp = by_name[name].get("delegate_payload")   # the Mandate Content of an AP2 mandate carries its own exp and iat
+            for i, el in enumerate(dp if type(dp) is list else []):
+                if isinstance(el, dict):
+                    times.update({"delegate_payload[%d].%s" % (i, k): el[k] for k in ("exp", "nbf", "iat") if k in el})
+            if kb[name].get("present") and kb[name].get("verified") is True:
+                times["kb_jwt.iat"] = kb[name].get("claims_recorded_not_validated", {}).get("iat")
+            if not times:
+                continue
+            reason = None
+            for k, v in times.items():
+                kind = k.rsplit(".", 1)[-1]
+                if type(v) is not int:
+                    reason = "not_integer"
+                elif kind == "exp" and at >= v:
+                    reason = "expired"
+                elif kind == "nbf" and at < v:
+                    reason = "not_yet_valid"
+                elif kind == "iat" and v > at:
+                    reason = "issued_after_at"
+                if reason:
+                    reason += ":" + k
+                    break
+            checks.append({"artifact": name, "check": "time", "state": "failed" if reason else "verified", "reason": reason, "claims": times})
+    return {**({"at": context["at"]} if "at" in context else {}), "checks": checks,
+            "met": all(c["state"] == "verified" for c in checks)}
 
 
 def _refusal_receipt(msg: str, cls: str) -> Dict:
@@ -3808,8 +3916,10 @@ def verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = Fa
                     require_producer: bool = False, require_anchor: bool = False, tsa_cert: Optional[str] = None,
                     trust_anchor: Optional[str] = None, min_anchors: Optional[int] = None,
                     trust_set_complete: bool = False, accept_integral_floats: bool = False,
-                    require_bindings=None) -> Dict:
-    """See `_verify_evidence`. 1.9.0 (SPEC §6.9): `require_bindings`, a list of (in, commits_to) artifact-name pairs, each
+                    require_bindings=None, context: Optional[Dict] = None) -> Dict:
+    """See `_verify_evidence`. Prototype (SPEC §15): `context`, {at, aud: {name: value}, nonce: {name: value}}, what the
+    relying party expects of the transaction; the receipt then carries `context` and an expectation not met is
+    `policy.unmet` `context` (not valid). 1.9.0 (SPEC §6.9): `require_bindings`, a list of (in, commits_to) artifact-name pairs, each
     of which the recomputed binding set must hold (`policy.unmet` `require_binding` otherwise, `policy_ok` false). 1.7.2 (SPEC §3.1): `accept_integral_floats` (default False) reads a number literal of a token
     written with a fraction or an exponent whose value is an integer within +/-(2^53-1) (`10.0`) as that integer; without
     it such a literal is that artifact's error. When it is set the receipt says so (`accept_integral_floats: true`) and
@@ -3832,12 +3942,14 @@ def verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = Fa
     if require_bindings is not None and not (isinstance(require_bindings, (list, tuple)) and all(
             isinstance(pr, (list, tuple)) and len(pr) == 2 and all(isinstance(x, str) and x for x in pr) for pr in require_bindings)):
         raise ValueError(f"require_bindings must be a list of (in, commits_to) pairs of non-empty names (got {require_bindings!r})")
+    if context is not None:
+        _check_context_shape(context)
     tok = _INTEGRAL_READ.set([] if accept_integral_floats else None)
     try:
         r = _verify_evidence(path, trusted_producer_keys=trusted_producer_keys, require_pq=require_pq,
                              require_producer=require_producer, require_anchor=require_anchor, tsa_cert=tsa_cert,
                              trust_anchor=trust_anchor, min_anchors=min_anchors, trust_set_complete=trust_set_complete,
-                             require_bindings=require_bindings)
+                             require_bindings=require_bindings, context=context)
     except Ap2WriteError as e:
         if accept_integral_floats and isinstance(getattr(e, "receipt", None), dict):
             e.receipt["accept_integral_floats"] = True
@@ -3852,7 +3964,7 @@ def verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = Fa
 def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = False,
                      require_producer: bool = False, require_anchor: bool = False, tsa_cert: Optional[str] = None,
                      trust_anchor: Optional[str] = None, min_anchors: Optional[int] = None,
-                     trust_set_complete: bool = False, require_bindings=None) -> Dict:
+                     trust_set_complete: bool = False, require_bindings=None, context: Optional[Dict] = None) -> Dict:
     """OFFLINE re-verification from the evidence file alone: digest, every signature with
     the SNAPSHOTTED key, every disclosure, every binding, and the RFC 3161 token's binding
     (status + imprint; the TSA itself only with `tsa_cert`, via openssl). Fail-closed. Raises Ap2WriteError (1.5.2) when
@@ -4170,6 +4282,11 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
     # 1.10.0 (SPEC §6 step 6, §6.9): a pinned producer set implies require_producer — a pack whose block is ABSENT does not
     # meet it (`trusted_producer_keys` unmet, `policy_ok` false). Up to 1.9.0 only a PRESENT block was held to the set:
     # measured 2026-11-20, the block removed from a pack whose key was pinned gave `valid: true`, `unmet: []`, both verifiers.
+    ctx_rep = None
+    if context is not None:   # prototype — SPEC §15.2
+        ctx_rep = check_context(context, art_results, verified_arts)
+        if not ctx_rep["met"]:
+            unmet.append("context")
     pin_absent = trusted_producer_keys is not None and not producer["present"]
     # 1.11.0 (SPEC §5, §6 step 6): a pinned set that holds an ml-dsa-65 key requires a valid ml-dsa-65 signature under a
     # pinned key — a block that verifies with every key pinned but carries none does not meet it. Up to 1.10.0 the ml-dsa-65
@@ -4230,6 +4347,8 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
             "mldsa_backend": bool(_sigsuite.MLDSA_AVAILABLE)}
     if nb_rep is not None:   # 1.8.0 — SPEC §12.3: only when the pack carries the block
         receipt["not_before"] = nb_rep
+    if ctx_rep is not None:   # prototype — SPEC §15.2: only when the caller gave a context
+        receipt["context"] = ctx_rep
     refs = receipt_references(verified_arts)   # 1.12.0 — SPEC §4.1: only when an artifact that verified carries `reference`
     if refs:
         receipt["receipt_references"] = refs
@@ -5170,7 +5289,7 @@ def _eval_payment(o: Dict, c: Dict, arts: List[Dict], res: List[Dict], hidden: s
                        else ("not_evaluated", "checkout_not_in_pack")))
 
 
-def _eval_checkout(o: Dict, c: Dict, res: List[Dict], hidden: set) -> None:
+def _eval_checkout(o: Dict, c: Dict, res: List[Dict], hidden: set, merchant_key: Optional[Dict] = None) -> None:
     """SPEC §14.5: the open checkout mandate content `o` against the checkout of the closed one (`checkout_jwt`, its
     payload read without the merchant's signature, which this format does not verify — reported)."""
     def r(check, at, state, reason=None):
@@ -5188,6 +5307,8 @@ def _eval_checkout(o: Dict, c: Dict, res: List[Dict], hidden: set) -> None:
             co = None
         if not isinstance(co, dict):
             r("checkout_jwt", "checkout_jwt", "contradicted", "checkout_jwt_malformed"); co = None
+        elif merchant_key is not None:   # prototype — SPEC §15.3
+            r("checkout_jwt", "checkout_jwt", *_merchant_signature(cj, merchant_key))
         else:
             r("checkout_jwt", "checkout_jwt", "verified", "merchant_signature_not_verified")
         if "checkout_hash" not in c and id(c) in hidden:
@@ -5338,10 +5459,24 @@ def _verified_snapshot(path: str, tsa_cert: Optional[str]):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def evaluate_payments(path: str, tsa_cert: Optional[str] = None, accept_integral_floats: bool = False) -> Dict:
+def evaluate_payments(path: str, tsa_cert: Optional[str] = None, accept_integral_floats: bool = False,
+                      one_transaction: bool = False, merchant_keys: Optional[Dict[str, Dict]] = None) -> Dict:
     """SPEC §14.2: verify the pack (§6, default policy), then judge every closed AP2 mandate of it against each open
     mandate of the same family it descends from (the chain of `key.chain_from`), and every closed payment against the
-    budget and the recurrence of its open payment mandate, counted over the payments of the pack."""
+    budget and the recurrence of its open payment mandate, counted over the payments of the pack.
+    Prototype (SPEC §15.3): `merchant_keys` {name of a closed checkout mandate: the merchant's ES256 public JWK} verifies
+    the signature of its `checkout_jwt`; `one_transaction` states that the pack holds one transaction — each closed
+    payment's `transaction_id` must then name a closed checkout of the pack, and every AP2 receipt is read against
+    AP2's receipt schema (member `receipts`)."""
+    if type(one_transaction) is not bool:
+        raise ValueError(f"one_transaction must be a boolean (got {one_transaction!r})")
+    if merchant_keys is not None:
+        if not isinstance(merchant_keys, dict) or not merchant_keys or not all(
+                isinstance(n, str) and n and isinstance(k, dict) and k for n, k in merchant_keys.items()):
+            raise ValueError("merchant_keys must be a non-empty object of artifact name -> JWK (SPEC §15.3)")
+        for n, k in merchant_keys.items():
+            if any(m in k for m in _JWK_PRIVATE):   # a private key has no place in a verifier's input (as SPEC §2, 1.11.2)
+                raise ValueError(f"merchant_keys: the key of {_nameable(n)} carries a private member; give its public half")
     if tsa_cert is not None and not _holds_pem_certificate(tsa_cert):
         raise ValueError(f"tsa_cert: no PEM certificate in {tsa_cert!r} (SPEC §6.10)")
     if type(accept_integral_floats) is not bool:
@@ -5354,7 +5489,7 @@ def evaluate_payments(path: str, tsa_cert: Optional[str] = None, accept_integral
                "time_anchor": (receipt.get("states") or {}).get("time_anchor"), "existed_by": _existed_by(receipt),
                "evaluations": [], "budgets": [], "met": False}
         if receipt.get("valid") is True:
-            _evaluate_payments(ev, out)
+            _evaluate_payments(ev, out, one_transaction, merchant_keys or {})
     finally:
         _INTEGRAL_READ.reset(tok)
     if accept_integral_floats:
@@ -5364,7 +5499,50 @@ def evaluate_payments(path: str, tsa_cert: Optional[str] = None, accept_integral
     return out
 
 
-def _evaluate_payments(ev: Dict, out: Dict) -> None:
+RECEIPT_REQUIRED = {   # AP2 at e1ea56d, code/sdk/schemas/ap2/payment_receipt.json and checkout_receipt.json: `required` and `oneOf`
+    "payment": (("status", "iss", "iat", "reference", "payment_id"), {"Success": ("psp_confirmation_id", "network_confirmation_id"),
+                                                                    "Error": ("error", "error_description")}),
+    "checkout": (("status", "iss", "iat", "reference"), {"Success": ("order_id",), "Error": ("error", "error_description")})}
+_RECEIPT_ONLY = {"error": "Error", "error_description": "Error", "order_id": "Success", "psp_confirmation_id": "Success",
+                 "network_confirmation_id": "Success"}   # the schemas' "Present (if and) only if status is ..."
+
+
+def receipt_contents(kind: str, claims: Dict) -> List[str]:
+    """SPEC §15.3: what an AP2 receipt of `kind` (payment, checkout) lacks against AP2's schema; [] when nothing. A
+    member whose value is null is read as absent: the AP2 SDK writes `"error": null` in a Success receipt."""
+    claims = {k: v for k, v in claims.items() if v is not None}
+    required, by_status = RECEIPT_REQUIRED[kind]
+    known = set(required) | {m for ms in by_status.values() for m in ms}
+    bad = []
+    status = claims.get("status")
+    if "status" in claims and status not in by_status:
+        bad.append("status_unknown")
+    for m in required + by_status.get(status, ()):
+        if m not in claims:
+            bad.append("missing:" + m)
+    for m in sorted(known & set(claims)):
+        if type(claims[m]) is not (int if m == "iat" else str):
+            bad.append("wrong_type:" + m)
+        elif m in _RECEIPT_ONLY and status in by_status and status != _RECEIPT_ONLY[m]:
+            bad.append("not_with_status_%s:%s" % (status, m))
+    return bad
+
+
+def _merchant_signature(cj: str, jwk: Dict) -> Tuple[str, str]:
+    """(state, reason) of the merchant's signature on a checkout_jwt under the key the relying party gave (SPEC §15.3)."""
+    h, pl, sg = cj.split(".")
+    try:
+        header = _loads_segment(_b64url_decode(h), "checkout_jwt header")
+        if not isinstance(header, dict) or header.get("alg") != "ES256":
+            return "not_evaluated", "merchant_alg_not_es256"
+        ok = verify_es256((h + "." + pl).encode("ascii"), _b64url_decode(sg), jwk)
+    except Ap2EvidenceError:
+        ok = False
+    return ("verified", "merchant_signature_verified") if ok else ("contradicted", "merchant_signature_invalid")
+
+
+def _evaluate_payments(ev: Dict, out: Dict, one_transaction: bool = False, merchant_keys: Optional[Dict] = None) -> None:
+    merchant_keys = merchant_keys or {}
     arts, by_name = [], {}
     for i, a in enumerate(ev["artifacts"]):   # a valid pack: every artifact parses and verified
         parsed = parse_sd_jwt(a["sd_jwt_compact"])
@@ -5411,6 +5589,18 @@ def _evaluate_payments(ev: Dict, out: Dict) -> None:
             _eval_pair(o, x, res)
             if fam == "payment":
                 _eval_payment(o["content"], x["content"], arts, res, o["hidden"] | x["hidden"])
+                if one_transaction:   # prototype — SPEC §15.3: payment_mandate.json, "hash of the checkout_jwt field value"
+                    cjs = {a["name"]: a["content"]["checkout_jwt"] for a in arts if a["vct"] == "mandate.checkout.1"
+                           and isinstance(a["content"].get("checkout_jwt"), str) and a["content"]["checkout_jwt"].isascii()}
+                    tid = x["content"].get("transaction_id")
+                    named = sorted(n for n, cj in cjs.items() if tid == _sha256_b64url(cj.encode("ascii")))
+                    if "transaction_id" not in x["content"] and id(x["content"]) in x["hidden"]:
+                        st, why = "not_evaluated", "undisclosed_digests"
+                    elif named:
+                        st, why = "verified", "checkout_in_pack:" + ",".join(named)
+                    else:
+                        st, why = ("contradicted", "transaction_id_mismatch") if cjs else ("not_evaluated", "checkout_not_in_pack")
+                    res.append({"check": "transaction_id", "at": "transaction_id", "state": st, "reason": why})
                 # one open mandate = one signed header.payload, whatever chain of the pack carries it (each payment is its own
                 # chain) and whatever its signature: from an ES256 (r, s) anyone makes the equally valid (r, n - s)
                 grp = under.setdefault(o["signed"], {"opens": {}, "pays": {}, "hash": o["issuer_jwt_hash"]})
@@ -5425,7 +5615,7 @@ def _evaluate_payments(ev: Dict, out: Dict) -> None:
                 elif id(x["content"]) not in x["hidden"]:   # nothing hidden there: the closed mandate has no payment_amount
                     pay["hidden"] = False
             else:
-                _eval_checkout(o["content"], x["content"], res, o["hidden"] | x["hidden"])
+                _eval_checkout(o["content"], x["content"], res, o["hidden"] | x["hidden"], merchant_keys.get(x["name"]))
             evals.append(({"closed": x["name"], "open": o["name"], "kind": fam, "state": None, "results": res}, grp, x["signed"]))
     for grp in under.values():
         pays = list(grp["pays"].values())
@@ -5440,6 +5630,28 @@ def _evaluate_payments(ev: Dict, out: Dict) -> None:
         e["state"] = _state_of(e["results"])
         out["evaluations"].append(e)
     out["met"] = bool(out["evaluations"]) and all(e["state"] == "verified" for e in out["evaluations"])
+    stray = sorted(n for n in merchant_keys if n not in by_name or by_name[n]["vct"] != "mandate.checkout.1")
+    if stray:   # a key for something that is not a closed checkout of this pack is the caller's error, never a key not used in silence
+        raise ValueError(f"merchant_keys: {_nameable(stray[0])} is not a closed checkout mandate of this pack (SPEC §15.3)")
+    if one_transaction:   # prototype — SPEC §15.3: every AP2 receipt (a verified artifact that is no mandate and carries `reference`)
+        out["one_transaction"], out["receipts"] = True, []
+        closed = [a for a in arts if a["vct"] in ("mandate.payment.1", "mandate.checkout.1")]
+        for x in arts:
+            ref = x["resolved"].get("reference") if isinstance(x["resolved"], dict) else None
+            if x["vct"] is not None or not isinstance(ref, str):
+                continue
+            of = [a for a in closed if ref in (a["issuer_jwt_hash"], a["sd_hash_form"])]
+            entry = {"receipt": x["name"], "mandate": of[0]["name"] if of else None, "kind": of[0]["vct"].split(".")[1] if of else None}
+            if not of:
+                entry.update(state="not_evaluated", reasons=["mandate_not_in_pack"])
+            else:
+                bad = receipt_contents(entry["kind"], x["resolved"])
+                entry.update(state="contradicted" if bad else "verified", reasons=bad)
+                nulls = sorted(k for k, v in x["resolved"].items() if v is None)
+                if nulls:   # never read in silence
+                    entry["null_members_read_as_absent"] = nulls
+            out["receipts"].append(entry)
+        out["met"] = out["met"] and all(e["state"] == "verified" for e in out["receipts"])
 
 
 # ────────────────────────────────────────────────────────── CLI
@@ -5764,6 +5976,10 @@ def _main(argv: Optional[List[str]] = None) -> int:
     v.add_argument("--require-binding", action="append", default=None, metavar="IN->TO",
                    help="policy (1.9.0, SPEC §6.9): artifact IN must commit to artifact TO by a recomputed binding (§4); may repeat. "
                         "Unmet: policy.unmet require_binding, not valid. Default: none (the format cannot know which artifact a relying party expects bound)")
+    v.add_argument("--at", help="context (SPEC §15): the time of the transaction, seconds since 1970 — exp and nbf of every verified artifact are judged at it (RFC 7519 §4.1.4, §4.1.5) and no iat may be later; unmet: policy.unmet context, not valid")
+    v.add_argument("--expect-aud", action="append", default=None, metavar="NAME=VALUE", help="context (SPEC §15): artifact NAME must carry this aud under a verified signature (its KB-JWT's, or its own payload for a chain hop); may repeat")
+    v.add_argument("--expect-nonce", action="append", default=None, metavar="NAME=VALUE", help="context (SPEC §15): artifact NAME must carry this nonce, as --expect-aud; may repeat")
+    v.add_argument("--transaction-data", action="append", default=None, metavar="NAME=FILE", help="context (SPEC §15, OpenID4VP 1.0 Appendix B.3.3, IT-Wallet): FILE holds the JSON array of strings sent as transaction_data; the verified KB-JWT of artifact NAME must carry their hashes in transaction_data_hashes, in order; may repeat")
     v.add_argument("--tsa-cert", help="PEM certificate (or chain) of the TSA: verify the token's signature and chain with openssl ts -verify (without it, the TSA is NOT verified — declared)")
     v.add_argument("--accept-integral-floats", action="store_true", help="1.7.2 (SPEC §3.1): read a number of a token written with a fraction or an exponent whose value is an integer within +/-(2^53-1) (10.0, as the AP2 SDK writes a budget) as that integer, and say so in the result; without it such a token is refused")
     rs = sub.add_parser("restriction", allow_abbrev=False, add_help=False)   # SPEC §11 (1.7.0)
@@ -5773,6 +5989,8 @@ def _main(argv: Optional[List[str]] = None) -> int:
     pm = sub.add_parser("payments", allow_abbrev=False, add_help=False)   # SPEC §14 (1.12.0)
     pm.add_argument("evidence")
     pm.add_argument("--tsa-cert", help="PEM certificate (or chain) of the TSA, as for verify: without it `existed_by` is null")
+    pm.add_argument("--one-transaction", action="store_true", help="prototype (SPEC §15.3): the pack holds one transaction — each closed payment's transaction_id must name a closed checkout of the pack, and each AP2 receipt is read against AP2's receipt schema")
+    pm.add_argument("--merchant-key", action="append", default=None, metavar="NAME=FILE", help="prototype (SPEC §15.3): the merchant's ES256 public JWK for the checkout_jwt of the closed checkout mandate NAME; may repeat. Without it the merchant's signature is not verified (declared)")
     pm.add_argument("--accept-integral-floats", action="store_true", help="1.7.2 (SPEC §3.1): read a number of a token written with a fraction or an exponent whose value is an integer within +/-(2^53-1) (10.0, as the AP2 SDK writes a budget) as that integer, and say so in the result; without it such a token is refused")
     raw = list(sys.argv[1:] if argv is None else argv)
     # 1.9.0: `ap2-evidence -h` / `--help` ALONE prints the commands and their options (stdout, exit 0); no argument at all
@@ -5793,19 +6011,21 @@ def _main(argv: Optional[List[str]] = None) -> int:
         p.error("a command is needed: build, stamp, verify, restriction or payments (ap2-evidence --help lists them)")
     # 1.1.0: one CLI grammar with the sibling verifiers — "" or a flag as a value, "--", -h/--help, a value on a boolean flag,
     # an abbreviated flag = usage (exit 2, no verdict); the file path itself must not be "" or flag-like
-    if "--" in raw or any(x in ("-h", "--help") for x in raw) or any(x.split("=", 1)[0] in ("--require-producer", "--require-pq", "--require-anchor", "--trust-set-complete", "--accept-integral-floats") and "=" in x for x in raw):
+    if "--" in raw or any(x in ("-h", "--help") for x in raw) or any(x.split("=", 1)[0] in ("--require-producer", "--require-pq", "--require-anchor", "--trust-set-complete", "--accept-integral-floats", "--one-transaction") and "=" in x for x in raw):
         p.error("unexpected argument")
     i = 0
     while i < len(raw):
         tok = raw[i]
         if tok in ("--trusted-producer-key", "--key", "--jwks-url", "--tsa", "--subject", "--tsa-cert", "--trust-anchor", "--min-anchors",
-                   "--require-binding", "--mandate-type", "--status-token", "--status-fetch", "--status-key"):
+                   "--require-binding", "--mandate-type", "--status-token", "--status-fetch", "--status-key",
+                                    "--at", "--expect-aud", "--expect-nonce", "--transaction-data", "--merchant-key"):
             val = raw[i + 1] if i + 1 < len(raw) else None
             if val is None or val == "" or val.startswith("-"):
                 p.error(f"{tok} needs a value (not empty, not starting with -)")   # 1.11.2: not repeated, a key can start with -
             i += 2; continue
         if tok.split("=", 1)[0] in ("--trusted-producer-key", "--key", "--jwks-url", "--tsa", "--subject", "--tsa-cert", "--trust-anchor", "--min-anchors",
-                                    "--require-binding", "--mandate-type", "--status-token", "--status-fetch", "--status-key") and "=" in tok:
+                                    "--require-binding", "--mandate-type", "--status-token", "--status-fetch", "--status-key",
+                                    "--at", "--expect-aud", "--expect-nonce", "--transaction-data", "--merchant-key") and "=" in tok:
             val = tok.split("=", 1)[1]
             if val == "" or val.startswith("-"):
                 p.error(f"{tok.split('=', 1)[0]} needs a value (not empty, not starting with -)")
@@ -5949,6 +6169,35 @@ def _main(argv: Optional[List[str]] = None) -> int:
                 if not sep or not frm or not to or "->" in to:
                     p.error(f"--require-binding expects IN->TO (got {spec!r})")
                 req_b.append((frm, to))
+        context = {}
+        if a.at is not None:
+            if not re.fullmatch(r"0|[1-9][0-9]{0,11}", a.at) or int(a.at) > 253402300799:   # ASCII digits, no sign, no leading zero
+                p.error(f"--at expects seconds since 1970, an integer from 0 to 253402300799 (got {a.at!r})")
+            context["at"] = int(a.at)
+        for flag, claim, specs in (("--expect-aud", "aud", a.expect_aud), ("--expect-nonce", "nonce", a.expect_nonce)):
+            for spec in specs or []:
+                name, sep, value = spec.partition("=")
+                if not sep or not name or not value:
+                    p.error(f"{flag} expects NAME=VALUE")
+                if name in context.setdefault(claim, {}):
+                    p.error(f"{flag}: {_nameable(name)} is given twice")
+                context[claim][name] = value
+        for spec in a.transaction_data or []:
+            name, sep, path = spec.partition("=")
+            if not sep or not name or not path:
+                p.error("--transaction-data expects NAME=FILE")
+            if name in context.setdefault("transaction_data", {}):
+                p.error(f"--transaction-data: {_nameable(name)} is given twice")
+            try:
+                with open(path, "rb") as f:
+                    context["transaction_data"][name] = _loads_segment(f.read(1 << 20), "--transaction-data")
+            except (OSError, ValueError, Ap2EvidenceError):
+                p.error(f"--transaction-data: cannot read a JSON array from the file given for {_nameable(name)}")
+        if context:
+            try:
+                _check_context_shape(context)
+            except ValueError as e:
+                p.error(str(e))
         trusted = None
         if a.trusted_producer_key:
             trusted = {}
@@ -5975,7 +6224,8 @@ def _main(argv: Optional[List[str]] = None) -> int:
             r = verify_evidence(a.evidence, trusted_producer_keys=trusted, require_pq=a.require_pq,
                                 require_producer=a.require_producer, require_anchor=a.require_anchor, tsa_cert=a.tsa_cert,
                                 trust_anchor=a.trust_anchor, min_anchors=min_anchors, trust_set_complete=a.trust_set_complete,
-                                accept_integral_floats=a.accept_integral_floats, require_bindings=req_b)
+                                accept_integral_floats=a.accept_integral_floats, require_bindings=req_b,
+                                context=context or None)
         except Ap2WriteError as e:   # a check could not be run here: never "not valid"
             if e.receipt is None:
                 return _not_written(str(e))
@@ -6004,10 +6254,27 @@ def _main(argv: Optional[List[str]] = None) -> int:
                 p.error(f"--tsa-cert: cannot read {a.tsa_cert!r} (not a readable regular file)")
             if not _holds_pem_certificate(a.tsa_cert):   # SPEC §6.10, as for verify
                 p.error(f"--tsa-cert: cannot read {a.tsa_cert!r} (no PEM certificate in it)")
+        more = {}
+        if a.cmd == "payments":
+            mkeys = {}
+            for spec in a.merchant_key or []:
+                name, sep, path = spec.partition("=")
+                if not sep or not name or not path:
+                    p.error("--merchant-key expects NAME=FILE")
+                if name in mkeys:
+                    p.error(f"--merchant-key: {_nameable(name)} is given twice")
+                try:
+                    with open(path, "rb") as f:
+                        mkeys[name] = _loads_segment(f.read(1 << 20), "--merchant-key")
+                except (OSError, ValueError, Ap2EvidenceError):
+                    p.error(f"--merchant-key: cannot read a JWK from the file given for {_nameable(name)}")
+                if not isinstance(mkeys[name], dict) or not mkeys[name]:
+                    p.error("--merchant-key: the file given is not a non-empty JSON object (a JWK)")
+            more = {"one_transaction": a.one_transaction, "merchant_keys": mkeys or None}
         try:
             r = (verify_restrictions if a.cmd == "restriction" else evaluate_payments)(
-                a.evidence, tsa_cert=a.tsa_cert, accept_integral_floats=a.accept_integral_floats)
-        except Ap2WriteError as e:
+                a.evidence, tsa_cert=a.tsa_cert, accept_integral_floats=a.accept_integral_floats, **more)
+        except Ap2WriteError as e:   # before ValueError: it is one
             if e.receipt is None:
                 return _not_written(str(e))
             why = _emit(json.dumps(e.receipt, indent=1))
@@ -6015,6 +6282,10 @@ def _main(argv: Optional[List[str]] = None) -> int:
                 return _not_written(why)
             _say(f"check not run here: {e}\n")
             return EX_IOERR
+        except Ap2EvidenceError:
+            raise
+        except ValueError as e:   # a merchant key with a private member, or for an artifact that is no closed checkout
+            p.error(str(e))
         why = _emit(json.dumps(r, indent=1))
         if why is not None:
             return _not_written(why)

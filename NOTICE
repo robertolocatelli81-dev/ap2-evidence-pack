@@ -35,3 +35,9 @@ nucleo_sync.py; its LICENSE, NOTICE and NUCLEO_MANIFEST.json (every file by SHA-
 uses its weak_token_signature.
 The NIST beacon serialization in ap2_nist_beacon.py was cross-checked with clcert/beacon-verifier (MIT); no code of it
 is copied. Independent implementations used as oracles in tests and measurements are credited in README.md ("Credits").
+SPEC §15 (prototype) quotes sentences of OpenID for Verifiable Presentations 1.0 (OpenID Foundation, Final, 2025-07-09), of
+AP2's schemas (google-agentic-commerce/AP2, Apache-2.0, commit e1ea56db…) and names rules of the IT-Wallet technical
+documentation (italia/eid-wallet-it-docs, CC0-1.0); no file of them is copied. verifiers/third_party_vectors.py reads, from a
+clone the user provides, the vectors lifst-coder/ap2-evidence (Apache-2.0) re-wraps from
+goodmeta/ap2-conformance (Apache-2.0), NagaYu/kya-bench (Apache-2.0) and cuichangquan/ap2-mandate-verifier (MIT); none of
+those files is in this repository.

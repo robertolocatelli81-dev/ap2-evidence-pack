@@ -237,6 +237,32 @@ are currencies other than EUR, USD, GBP, CHF and JPY in a budget, line-item grap
 whose `vct` is not one of AP2's four; `met` does not look at the status of a mandate; a status is
 the one of the captured token, not of today; the status key is ES256 and vouched for by the builder.
 
+## Transaction context (prototype, SPEC §15 — on the branch `prototipo-20261219`, not released)
+
+`verify` does not know the transaction a pack comes from, so by default it records `aud`, `nonce` and the times and does
+not judge them. A relying party that knows them can say so:
+
+```bash
+python3 ap2_evidence.py verify pack.json --at 1780000000 --expect-aud chain.1=merchant --expect-nonce chain.1=nonce-1
+python3 ap2_evidence.py verify pack.json --transaction-data vp=transaction_data.json   # OpenID4VP 1.0 B.3.3, IT-Wallet
+python3 ap2_evidence.py payments pack.json --one-transaction --merchant-key checkout.1=merchant_pub.json
+```
+
+- The receipt carries `context` (each check with its state and reason); an expectation not met is `policy.unmet`
+  `context` and exit 1.
+- `--transaction-data`: the file is the JSON array of strings the verifier sent as `transaction_data`; the KB-JWT, whose
+  signature must have verified, must carry their hashes in `transaction_data_hashes`, in the order sent.
+- `--one-transaction`: each payment's `transaction_id` must be the hash of the `checkout_jwt` of a closed checkout
+  mandate of the pack, and each AP2 receipt is read against AP2's receipt schema.
+- `--merchant-key`: the merchant's signature on the `checkout_jwt` is verified under the key given.
+
+Measured on 2026-12-19 on 104 vectors of three other projects and of this one, against the outcome each author expects
+(`verifiers/third_party_vectors.py`, SPEC §15.4): with nothing told 56 agree, 28 are accepted here and refused by their
+author, 16 cannot be judged, 4 are refused here and accepted by their author; with the context 67, 16, 17 and 4. What is
+not here: the JavaScript verifier has none of these options; spend made before the pack; expected values other than
+`aud`, `nonce` and the time; an IT-Wallet trust chain (the issuer's key is the one given with `--key` or an `x5c` chain
+under `--trust-anchor`); mdoc presentations.
+
 ## Restriction record (1.7.0, SPEC §11)
 
 AP2 at `e1ea56d` has no way to restrict or revoke a mandate once issued. SPEC §11 defines this repository's own profile
@@ -663,6 +689,7 @@ python3 test_ap2_status_list.py        # 1.12.0: SPEC §2.3, the sealed Token St
 python3 test_ap2_issuer_mldsa.py       # 1.12.0: SPEC §2.4, RFC 9964 Appendix A.1, both verifiers
 python3 test_ap2_receipt_reference.py  # 1.12.0: SPEC §4.1, the two definitions of a receipt's reference, both verifiers
 python3 test_ap2_payments.py           # 1.12.0: SPEC §14, every receipt of the reference compared with the JS verifier's
+python3 test_ap2_context.py            # prototype: SPEC §15, the transaction context, transaction_data, one transaction (red on 1.12.1)
 python3 test_ap2_restriction.py        # 1.7.0: SPEC §11, the restriction record profile (the two open mandates of AP2's documentation, decoded verbatim)
 python3 test_ap2_chains.py             # 1.9.0: AP2 chains `~~`, receipts over the issuer JWT, --require-binding — goodmeta vectors, AP2 SDK chains, 400 generated chains, the hop rules in both verifiers, both verifiers (red on 1.8.x)
 python3 test_ap2_tsa_token_digest.py   # 1.12.1: SPEC §3.2, a TSA token signed over SHA-1, MD5 or any digest outside SHA-2/SHA-3 is tsa_verified false, both forms of sid (red on 1.12.0)
@@ -701,6 +728,9 @@ Other people's work this repository uses or learned from, each under its own lic
   whose independent reader written from SPEC_AP2_EVIDENCE.md alone (comment of 2026-09-06) named the places where the
   text, not the reader, decided the answer (the RFC 3161 trust root among them); the `anchors` list of SPEC §3.3 (1.5.0) answers giskard09's point that a pack could carry one commitment and a
   nested one was silently ignored (comment of 2026-10-11).
+
+Third-party vectors read for SPEC §15.4 (not copied here): lifst-coder/ap2-evidence (Apache-2.0), which re-wraps vectors of
+goodmeta/ap2-conformance (Apache-2.0), NagaYu/kya-bench (Apache-2.0) and cuichangquan/ap2-mandate-verifier (MIT).
 
 ## Contact and citation
 

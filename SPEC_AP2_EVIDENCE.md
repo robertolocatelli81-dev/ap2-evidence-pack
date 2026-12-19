@@ -2451,3 +2451,127 @@ Every disagreement measured, with the sentence of AP2 it rests on (counts: this 
 | preset | 66 / 13: it does not compare a preset `pisp` (7 missing, 6 changed); AP2's "MAY optionally include any property" gives no exception | 21 / 58: its constraint evaluator compares no preset |
 
 No case made either of them crash. The cases are the generator's, not traffic; the counts depend on its proportions.
+
+## 15. Transaction context (PROTOTYPE, branch prototipo-20261219, not released; 2026-12-19)
+
+**Why.** §2.1 and §6 step 2 record `aud`, `nonce` and the times and do not judge them, because an offline verifier does
+not know the transaction. A relying party that holds the evidence does know it: it has the request it sent. Other AP2
+verifiers are told (lifst-coder/ap2-evidence 0.2.0 `expected` and `--at`; the vectors of goodmeta/ap2-conformance carry
+`expectedAud`, `expectedNonce` and a clock). On the same vectors, with nothing told, this package accepted what their
+authors expect refused (§15.4). The format of the pack does not change: everything here is an input of `verify` or of
+`payments`, and a receipt computed without it is the receipt of 1.12.1. Reference verifier only; the JavaScript verifier
+has none of this section (declared).
+
+### 15.1 The context (closed object; a caller's error otherwise)
+
+`verify_evidence(path, context=...)`; command line `--at`, `--expect-aud NAME=VALUE`, `--expect-nonce NAME=VALUE`,
+`--transaction-data NAME=FILE`.
+
+```json
+{"at": <integer, seconds since 1970, 0 to 253402300799>,
+ "aud": {"<artifact name>": "<expected value>"},
+ "nonce": {"<artifact name>": "<expected value>"},
+ "transaction_data": {"<artifact name>": ["<string>", "..."]}}
+```
+
+Every member is optional and at least one is present. Any other member, an empty object, a name or a value that is empty
+or not a string, an `at` that is not an integer in the range (a boolean and a float are not integers), a
+`transaction_data` entry that is not a non-empty array of non-empty ASCII strings: `ValueError` in the library, a usage
+error and exit 2 on the command line (a name given twice, a file that is not read or holds no JSON array too). `--at`
+takes ASCII digits with no sign and no leading zero.
+
+### 15.2 Checks (receipt member `context`, present only when a context is given)
+
+`{"at": ..., "checks": [...], "met": <every check verified>}`; `at` only when given. A context that is not met is
+`policy.unmet` `context` (the last name of the list): `policy_ok` false, the pack not `valid`, exit 1. Each check is
+`{"artifact", "check", "state": "verified" | "failed", "reason"}`.
+
+- `aud`, `nonce` (one check for each name of the context, with `read_from`): the claim is read where a VERIFIED
+  signature covers it — from the KB-JWT when the artifact carries one (`read_from` `kb_jwt`), else from the artifact's
+  own payload (`payload`: a hop of §2.1 carries them there). Equal byte for byte is `verified`; for `aud` read from a
+  payload, an array of strings that holds the value too (RFC 7519 §4.1.3). Reasons: `artifact_not_verified` (the name is
+  no artifact of the pack that verified), `kb_jwt_not_verified` (a KB-JWT is present and the holder's signature was not
+  verified — `cnf.jwk` unknown: its claims are bytes anyone can write, and never meet an expectation),
+  `aud_absent` / `nonce_absent`, `aud_mismatch` / `nonce_mismatch`.
+- `transaction_data` (`read_from` `kb_jwt`, and `hash_alg`). Source, read on 2026-12-19: OpenID for Verifiable
+  Presentations 1.0, Final, 9 July 2025 (openid.net/specs/openid-4-verifiable-presentations-1_0.html, sha256 of the page
+  `e4f0abc6…993bb`), Appendix B.3.3: the KB-JWT carries `transaction_data_hashes`, "A non-empty array of strings where
+  each element is a base64url-encoded hash. Each of these hashes is calculated using a hash function over the string
+  received in the transaction_data request parameter (base64url decoding is not performed before hashing)", and
+  `transaction_data_hashes_alg`; "If this parameter is not present, a default value of sha-256 MUST be used". IT-Wallet
+  (italia/eid-wallet-it-docs, `docs/en/remote-flow.rst`, read on 2026-12-19 at the release 1.4.7 of 2026-09-22, the
+  latest that is not a pre-release, whose file is byte for byte the one at the head of its branch `versione-corrente`,
+  `8440b8d` (sha256 `6523adf9…`), and at the pre-release 1.5.0; both require `transaction_data_hashes` in the KB-JWT
+  when the request carries `transaction_data`) names this mechanism, in 1.4.7, for "payment initiation or digital
+  signing". The test plan of 1.4.7 (`docs/en/test-plans-remote-presentation.rst`, sha256 `9c1ecf89…`) checks the
+  KB-JWT's signature, header, payload, `aud` and `nonce` (RPR-103 to RPR-107) and has no case for
+  `transaction_data_hashes`. The check: the KB-JWT is present and verified; `transaction_data_hashes` is a
+  non-empty array of strings; the algorithm named (default `sha-256`) is one of `sha-256`, `sha-384`, `sha-512`; and the
+  array equals, element by element and in the order sent, the hashes of the strings of the context. Reasons:
+  `artifact_not_verified`, `kb_jwt_absent`, `kb_jwt_not_verified`, `transaction_data_hashes_absent`,
+  `transaction_data_hashes_malformed`, `hash_alg_unsupported` (`sha-1` and `md5` among them: never computed),
+  `transaction_data_hashes_mismatch`. Declared reading: "in the order sent" is this format's reading of "maps to the
+  respective transaction data object" and of IT-Wallet's "the corresponding `transaction_data` item". Not checked: the
+  contents of a transaction data object (its `type` is out of scope of OpenID4VP), `credential_ids`, and whether the
+  request named `transaction_data_hashes_alg`.
+- `time` (with `at`; one check for each verified artifact that carries a time, with `claims`, the values read): `exp`,
+  `nbf` and `iat` at the top level of the artifact, the same three in each object of its `delegate_payload` (the Mandate
+  Content of an AP2 mandate, named `delegate_payload[i].exp`), and `kb_jwt.iat` when the KB-JWT is verified. RFC 7519
+  §4.1.4: `at` must be before `exp` (`expired:<claim>` when `at >= exp`); §4.1.5: `at` must not be before `nbf`
+  (`not_yet_valid:<claim>`); and no `iat` is later than `at` (`issued_after_at:<claim>`; this one is the AP2 SDK's rule,
+  not RFC 7519's). A value that is not an integer is `not_integer:<claim>`. No leeway is added: the caller chooses `at`.
+  A context with `at` and no artifact that carries a time has no `time` check and is met.
+
+### 15.3 `payments`: the merchant's signature, one transaction, receipt contents
+
+`evaluate_payments(path, one_transaction=False, merchant_keys=None)`; command line `--one-transaction`,
+`--merchant-key NAME=FILE`. Without them the answer is the one of §14.
+
+- `merchant_keys` `{name of a closed checkout mandate: JWK}`: the check `checkout_jwt` of §14.5, which says `verified`
+  with reason `merchant_signature_not_verified`, becomes `verified` / `merchant_signature_verified` when the ES256
+  signature of the `checkout_jwt` verifies under the key, `contradicted` / `merchant_signature_invalid` when it does not
+  (a key that is no P-256 public key included), `not_evaluated` / `merchant_alg_not_es256` when its header names another
+  algorithm. A key with a private member, or a name that is no closed checkout mandate of the pack, is a caller's error.
+- `one_transaction` (the caller states that the pack holds one transaction; the answer says `one_transaction: true`):
+  - check `transaction_id` on each closed payment mandate. AP2 at `e1ea56d`, `payment_mandate.json`: "base64url-encoded
+    hash of the checkout_jwt field value, uniquely identifying the checkout associated with this". `verified` /
+    `checkout_in_pack:<names>` when it is the SHA-256 of the `checkout_jwt` of a closed checkout mandate of the pack;
+    `contradicted` / `transaction_id_mismatch` when the pack holds closed checkout mandates and it names none;
+    `not_evaluated` / `checkout_not_in_pack` when the pack holds none; `not_evaluated` / `undisclosed_digests` when the
+    member is hidden. Only SHA-256 is computed (the schema: "the same as the sd_hash field ... or sha256 if absent").
+  - member `receipts`: one entry for each artifact that is no AP2 mandate and carries a string `reference`,
+    `{"receipt", "mandate", "kind", "state", "reasons"}`. `mandate` is the closed mandate its `reference` names under
+    either definition of §4.1, `kind` that mandate's family; with none, `not_evaluated` / `mandate_not_in_pack`.
+    Otherwise the claims are read against AP2's schema of that kind at `e1ea56d` (`payment_receipt.json`,
+    `checkout_receipt.json`): `missing:<member>` for a member of `required` or of the `oneOf` branch of its `status`,
+    `status_unknown`, `wrong_type:<member>` (`iat` an integer, the others strings), and `not_with_status_<S>:<member>`
+    for a member the schema's description gives to the other status ("Present if and only if status is Error"). A member
+    whose value is `null` is read as absent and listed in `null_members_read_as_absent`: the AP2 SDK writes
+    `"error": null` in a Success receipt (declared; under the schema `null` is not a string). Other members are not
+    judged (the schemas do not close the object).
+  - `met` is then also false when a receipt is not `verified`.
+
+### 15.4 Third-party vectors with the outcome their author expects (measured 2026-12-19)
+
+`verifiers/third_party_vectors.py <dir> [--context]` reads the 104 vectors of four sources as
+lifst-coder/ap2-evidence re-wraps them (`tests/fixtures/third-party`, commit of `SOURCES.json`; Apache-2.0, its NOTICE
+names the four sources and their licences): goodmeta/ap2-conformance 36, NagaYu/kya-bench 32,
+cuichangquan/ap2-mandate-verifier 32, and 4 of this package. Nothing of that clone is run or copied here. A vector is
+`agree` when this package accepts what the author accepts and refuses what the author refuses (an author's
+"indeterminate": when `payments` is not met with nothing contradicted); `incomplete` when the bundle gives no key for a
+token or `payments` is not met with nothing contradicted; `laxer` and `stricter` otherwise. The column of ap2-evidence
+0.2.0 is what its MANIFEST files declare (run by its author on 2026-11-30), with its own classes.
+
+| told to the verifier | this package: agree / incomplete / laxer / stricter | ap2-evidence 0.2.0, declared: agree / agree (incomplete input) / stricter / disagree |
+|---|---|---|
+| nothing (1.12.1 gives the same) | 56 / 16 / 28 / 4 | 67 / 15 / 4 / 18 |
+| the context (§15.1), each receipt bound to its mandate, one transaction and the merchant's key (§15.3) | 67 / 17 / 16 / 4 | 75 / 15 / 4 / 10 |
+
+What stays `laxer` with the context, by cause (16): values a verifier of cuichangquan's profile is told and this format
+has no input for — the agent's key, the checkout id, the merchant id, the total (6: `WRONG_AGENT_KEY`, `CHECKOUT_ID`,
+`MERCHANT_ID`, `AMOUNT`, `CURRENCY`, `TOTALS`); rules of that profile AP2 does not write (4: `UNKNOWN`, `CLOSED_TIME`,
+`CHECKOUT_ORIGINAL`, `QUANTITY_TYPE`); spend before the pack (1: `ap2-budget-cumulative-exceeded`; §14.4 counts the
+payments of the pack); a missing payment mandate (1); the trust in the root key, which here is the caller's choice of
+`--key` (1); and three cases their author marks as gaps of AP2 (`indeterminate`), accepted here. `stricter` (4):
+goodmeta's `valid_x5c`, whose certificates are base64url where RFC 7515 §4.1.6 says base64, and three of kya-bench's
+`indeterminate` this package contradicts. The 13 `incomplete` of goodmeta are bundles without the root key.

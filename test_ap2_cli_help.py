@@ -82,8 +82,9 @@ class Help(unittest.TestCase):
             for opt in re.findall(r"(--[a-z-]+) [A-Za-z]", usage):   # in a usage line, an option followed by its metavar
                 found.add((cmd, opt))
         self.assertEqual(sorted({o for _c, o in found}),
-                         ["--jwks-url", "--key", "--mandate-type", "--min-anchors", "--require-binding", "--status-fetch", "--status-key", "--status-token", "--subject", "--trust-anchor",
-                          "--trusted-producer-key", "--tsa", "--tsa-cert"], found)
+                         ["--at", "--expect-aud", "--expect-nonce", "--jwks-url", "--key", "--mandate-type", "--merchant-key", "--min-anchors", "--require-binding",
+                          "--status-fetch", "--status-key", "--status-token", "--subject", "--transaction-data", "--trust-anchor",
+                          "--trusted-producer-key", "--tsa", "--tsa-cert"], found)   # prototype (SPEC §15): --at, --expect-*, --transaction-data, --merchant-key
         for cmd, opt in sorted(found):
             for args in ([opt, "-x"], [opt + "=-x"], [opt, ""], [opt + "="], [opt], [opt, "--require-pq"], [opt + "=-a->b"]):
                 with self.subTest(cmd=cmd, args=args):
