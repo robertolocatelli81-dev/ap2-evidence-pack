@@ -51,6 +51,10 @@ KEY = ec.generate_private_key(ec.SECP256R1())
 NOW = datetime.datetime(2026, 11, 21, tzinfo=datetime.timezone.utc)
 
 
+def _now():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
 def _b64u(b: bytes) -> str:
     return base64.urlsafe_b64encode(b).decode().rstrip("=")
 
@@ -596,11 +600,13 @@ class SerialOnlyForTheLeaf(unittest.TestCase):
         body = tbs + ser([node(tree, (0, 1))]) + bytes([0x03]) + _len(len(sig) + 1) + b"\x00" + sig
         return bytes([0x30]) + _len(len(body)) + body
 
+    # openssl verify reads these two with the current clock: a fixed NOW (2026-11-21) + 30 days made the test fail from
+    # 2026-12-21 on, on 1.12.0 too
     def _ca(self):
         k = ec.generate_private_key(ec.SECP256R1())
         c = (x509.CertificateBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "zero ca")]))
              .issuer_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "zero ca")])).public_key(k.public_key())
-             .serial_number(1).not_valid_before(NOW - datetime.timedelta(days=1)).not_valid_after(NOW + datetime.timedelta(days=30))
+             .serial_number(1).not_valid_before(_now() - datetime.timedelta(days=1)).not_valid_after(_now() + datetime.timedelta(days=30))
              .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
              .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), critical=True))
         return k, self._resigned_with_serial(c.sign(k, hashes.SHA256()).public_bytes(serialization.Encoding.DER), k, b"\x00")
@@ -608,7 +614,7 @@ class SerialOnlyForTheLeaf(unittest.TestCase):
     def _leaf(self, ca_key, serial):
         b = (x509.CertificateBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "leaf")]))
              .issuer_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "zero ca")])).public_key(KEY.public_key())
-             .serial_number(7).not_valid_before(NOW - datetime.timedelta(days=1)).not_valid_after(NOW + datetime.timedelta(days=30)))
+             .serial_number(7).not_valid_before(_now() - datetime.timedelta(days=1)).not_valid_after(_now() + datetime.timedelta(days=30)))
         der = b.sign(ca_key, hashes.SHA256()).public_bytes(serialization.Encoding.DER)
         return der if serial is None else self._resigned_with_serial(der, ca_key, serial)
 

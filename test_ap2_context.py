@@ -8,7 +8,7 @@ and the `transaction_data` of an OpenID4VP request (OpenID4VP 1.0 Appendix B.3.3
 KB-JWT must carry. §15.3 `payments`: the merchant's signature on a `checkout_jwt` under a key given, and, for a pack
 declared to hold one transaction, the `transaction_id` of each payment and the contents of each AP2 receipt.
 
-Positive control: on 1.12.1 (commit 5f4d3e8) `verify_evidence` has no `context`, `evaluate_payments` no
+Positive control: on commit 4daa063 (1.13.0 before §15; the same tree as the prototype's 5f4d3e8) `verify_evidence` has no `context`, `evaluate_payments` no
 `one_transaction` and no `merchant_keys`, and the command line none of the six options: every test of this file but
 `test_without_a_context_nothing_changes` fails there. The vectors `aud_mismatch`, `nonce_mismatch` and `expired` of
 goodmeta/ap2-conformance and its receipts `missing_payment_id` and `error_without_error_code` were valid there
@@ -382,7 +382,7 @@ class OneTransaction(Base):
                 self.assertEqual(r["receipts"], [{"receipt": "receipt", "mandate": last if kind else None, "kind": kind,
                                                   "state": state, "reasons": reasons}])
                 self.assertEqual(r["met"], False if state != "verified" else all(e["state"] == "verified" for e in r["evaluations"]))
-                plain = ap2.evaluate_payments(out, accept_integral_floats=True)   # control: without the declaration, as 1.12.1
+                plain = ap2.evaluate_payments(out, accept_integral_floats=True)   # control: without the declaration, as before §15
                 self.assertNotIn("receipts", plain)
                 self.assertNotIn("one_transaction", plain)
 
@@ -487,7 +487,7 @@ class OneTransaction(Base):
             r = ap2.evaluate_payments(out, one_transaction=True)
             self.assertEqual(self.check(r, "transaction_id"), ("contradicted", "transaction_id_mismatch"), tid)
             self.assertFalse(r["met"])
-            self.assertTrue(ap2.evaluate_payments(out)["met"], tid)   # control: 1.12.1 does not read it
+            self.assertTrue(ap2.evaluate_payments(out)["met"], tid)   # control: before §15 it is not read
         out, _, _, _ = self.transaction(checkout=False)
         r = ap2.evaluate_payments(out, one_transaction=True)
         self.assertEqual(self.check(r, "transaction_id"), ("not_evaluated", "checkout_not_in_pack"))

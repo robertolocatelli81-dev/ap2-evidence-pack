@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Roberto Locatelli
-"""1.12.1, SPEC §3.2: the token's own signature. `-auth_level 1` looks at the certificates of the chain, not at the digest
+"""1.13.0, SPEC §3.2: the token's own signature. `-auth_level 1` looks at the certificates of the chain, not at the digest
 the TSA signed the token with (SignerInfo digestAlgorithm, RFC 5652 §5.3): on 1.12.0 a token signed over SHA-1 or MD5
 under a SHA-256 chain was `tsa_verified: true`, and so was one whose digestAlgorithm names SHA-1 or MD5 as
 sha1WithRSAEncryption / md5WithRSAEncryption (OpenSSL 3.0.22, 2026-12-17). Both forms of `sid` are covered: the
@@ -317,7 +317,7 @@ class WithoutOpenssl(unittest.TestCase):
         self.assertEqual(os.path.basename(d), "ap2_nucleo")
         with open(os.path.join(d, "NUCLEO_MANIFEST.json"), encoding="utf-8") as fh:
             man = json.load(fh)
-        self.assertEqual(man["nucleo_version"], "0.5.0")
+        self.assertEqual(man["nucleo_version"], "0.7.0")
         self.assertEqual(sorted(n for n in os.listdir(d) if n not in ("NUCLEO_MANIFEST.json", "__pycache__")), sorted(man["files"]))
         for name, want in man["files"].items():
             with open(os.path.join(d, name), "rb") as fh:

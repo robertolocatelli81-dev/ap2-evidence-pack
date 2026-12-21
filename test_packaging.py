@@ -67,7 +67,7 @@ class TestImportHookFindsTheFileNotTheDirectory(unittest.TestCase):
     def _layout(self, with_ap2_pqcrypto):
         d = tempfile.mkdtemp()
         shutil.copy(os.path.join(HERE, "ap2_evidence.py"), d)
-        shutil.copytree(os.path.join(HERE, "ap2_nucleo"), os.path.join(d, "ap2_nucleo"), ignore=shutil.ignore_patterns("__pycache__"))   # 1.12.1
+        shutil.copytree(os.path.join(HERE, "ap2_nucleo"), os.path.join(d, "ap2_nucleo"), ignore=shutil.ignore_patterns("__pycache__"))   # 1.13.0
         os.makedirs(os.path.join(d, "pqcrypto"))
         with open(os.path.join(d, "pqcrypto", "__init__.py"), "w", encoding="utf-8") as f:
             f.write("__version__ = '1.0.0'  # a foreign pqcrypto package, no sigsuite here\n")

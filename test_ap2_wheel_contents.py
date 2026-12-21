@@ -24,7 +24,7 @@ sys.dont_write_bytecode = True
 ROOT = os.path.dirname(os.path.abspath(__file__))
 WANT = ["ap2_pqcrypto/vectors/acvp_mldsa65_sigver_pure.jsonl", "ap2_pqcrypto/vectors/NIST-ACVP-NOTICE.txt",
         "ap2_nucleo/openssl.py", "ap2_nucleo/programs.py", "ap2_nucleo/LICENSE", "ap2_nucleo/NOTICE",
-        "ap2_nucleo/NUCLEO_MANIFEST.json"]   # 1.12.1: the copy of the common core with its licence and manifest
+        "ap2_nucleo/NUCLEO_MANIFEST.json", "ap2_nucleo/ed25519_order.py"]   # 1.13.0: the copy of the common core with its licence and manifest
 
 
 def _can_build():

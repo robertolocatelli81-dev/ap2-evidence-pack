@@ -113,25 +113,17 @@ def sign(alg: str, private_key, message: bytes) -> str:
 
 
 
-# small-order / non-canonical Ed25519 keys: with the identity key R=identity, S=0 verifies on every message and OpenSSL accepts it (measured 25/09/2026); with any small-order key a signature on any message can be built by choosing R, measured 26/09/2026; same list in verifiers/js/ap2-verify.mjs
-WEAK_ED25519_KEYS = frozenset(bytes.fromhex(h) for h in (
-    "0100000000000000000000000000000000000000000000000000000000000000",
-    "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
-    "0000000000000000000000000000000000000000000000000000000000000000",
-    "0000000000000000000000000000000000000000000000000000000000000080",
-    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
-    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
-    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
-    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
-    "0100000000000000000000000000000000000000000000000000000000000080",
-    "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
-))
+# Ed25519 keys and R values that OpenSSL's cofactorless verify accepts and RFC 8032 5.1.7 does not exclude: with the
+# identity key R=identity, S=0 verifies on every message (measured 25/09/2026); with any small-order key a signature on any
+# message can be built by choosing R (26/09/2026). 1.13.0: the check is ed25519_order of the common core (ap2_nucleo/,
+# omega-nucleo-comune 0.7.0), which also refuses a key of mixed order and an R of small order; the fixed list of 10 keys it
+# replaces is a subset (each of them is small_order_key or key_not_decodable). Same checks in verifiers/js/ap2-verify.mjs.
+from ap2_nucleo import ed25519_order as _ed25519_order  # noqa: E402
+_ED25519_KEY_CACHE: Dict[bytes, Optional[str]] = {}   # one [L]A per distinct key; the keys of a process are few
 
 
 def weak_ed25519_key(pk: bytes) -> bool:
-    if len(pk) != 32 or pk in WEAK_ED25519_KEYS:
-        return True
-    return (int.from_bytes(pk, "little") & ((1 << 255) - 1)) >= 2 ** 255 - 19
+    return _ed25519_order.key_problem(pk) is not None
 
 
 # --- verify (fail-closed; None = unsupported class, never a false green) -------
@@ -144,7 +136,7 @@ def verify(alg: str, public_key_b64: str, signature_b64: str, message: bytes) ->
         return False
     try:
         if alg == "ed25519":
-            if weak_ed25519_key(pk):
+            if _ed25519_order.strict_problem(pk, sig, _ED25519_KEY_CACHE) is not None:
                 return False
             ed25519.Ed25519PublicKey.from_public_bytes(pk).verify(sig, message)
             return True

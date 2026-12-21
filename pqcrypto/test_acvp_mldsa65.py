@@ -26,6 +26,7 @@ import unittest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
+sys.path.insert(1, os.path.dirname(_HERE))   # 1.13.0: sigsuite imports ap2_nucleo/, beside pqcrypto/ in a checkout
 import sigsuite  # noqa: E402
 
 VECTORS = os.path.join(_HERE, "vectors", "acvp_mldsa65_sigver_pure.jsonl")

@@ -75,7 +75,7 @@ for _pqc in ("pqcrypto", "ap2_pqcrypto"):        # the clone has pqcrypto/; the 
         sys.path.insert(0, os.path.join(_HERE, _pqc))
         break
 import sigsuite as _sigsuite  # noqa: E402  (crypto-agile hybrid classical + ML-DSA-65 producer signatures)
-from ap2_nucleo import openssl as _nucleo_openssl  # noqa: E402  (1.12.1: the copy of omega-nucleo-comune 0.5.0, beside this file)
+from ap2_nucleo import openssl as _nucleo_openssl  # noqa: E402  (1.13.0: the copy of omega-nucleo-comune 0.7.0, beside this file)
 try:   # SPEC §12, 1.8.0: the NIST Beacon pulse check. A copy of this file without it (cryptovalid-opencore vendors
     import ap2_nist_beacon as _nb  # noqa: E402  ap2_evidence.py alone) reads every pack but one with `not_before`
 except ImportError:   # which it refuses (format_unsupported), never verifies
@@ -2316,8 +2316,8 @@ def _ski_parts(token):
 
 
 def weak_token_signature(der):
-    """SPEC §3.2 (1.12.1): why the token's own signature is not taken, or None. `der` is a TimeStampResp or its token. The
-    rule and its DER reader are omega-nucleo-comune 0.5.0's weak_token_signature, the unmodified copy in ap2_nucleo/
+    """SPEC §3.2 (1.13.0): why the token's own signature is not taken, or None. `der` is a TimeStampResp or its token. The
+    rule and its DER reader are omega-nucleo-comune 0.7.0's weak_token_signature, the unmodified copy in ap2_nucleo/
     (rule 5: every SignerInfo read as DER, its digestAlgorithm one of the ten SHA-2 and SHA-3 identifiers; `-auth_level 1`
     looks at the certificates, not at this digest). Here the token is only put back in a reply, which is what it reads."""
     try:
@@ -2545,7 +2545,7 @@ def key_id_token_problem(der, digest_hex, ca_file, at, tmp, exe=None):
             return "the TSTInfo imprint is not the digest"
     except (ValueError, IndexError) as e:
         return "token not read: %s" % e
-    weak = weak_token_signature(der)   # 1.12.1 (SPEC §3.2): before `openssl cms -verify`, which takes SHA-1 and MD5
+    weak = weak_token_signature(der)   # 1.13.0 (SPEC §3.2): before `openssl cms -verify`, which takes SHA-1 and MD5
     if weak:
         return weak
     tp, sp = os.path.join(tmp, "ski_token.der"), os.path.join(tmp, "ski_signer.pem")
@@ -2688,7 +2688,7 @@ def _verify_rfc3161(tsr_b64: str, expected_digest_hex: str, timeout: int = 15, t
     """RFC 3161 token check (SPEC §3.2). `verified` = the token parses, its status is granted and the TSTInfo
     messageImprint equals the recomputed pack digest — BINDING, not TSA authenticity: the TSA signature and certificate
     chain are validated only when the relying party supplies the TSA certificate (`tsa_cert`, PEM), through
-    `openssl ts -verify -CAfile`; then `tsa_verified` is True/False (None when not requested or openssl is absent; 1.12.1:
+    `openssl ts -verify -CAfile`; then `tsa_verified` is True/False (None when not requested or openssl is absent; 1.13.0:
     False, openssl or not, when weak_token_signature gives a reason).
     1.1.0 r1: a self-forged TimeStampResp with status 0 and the right imprint used to pass the JS verifier and to
     fail this one only because `openssl ts -reply -text` refused the minimal DER — neither was a check of the TSA."""
@@ -2709,7 +2709,7 @@ def _verify_rfc3161(tsr_b64: str, expected_digest_hex: str, timeout: int = 15, t
     out = {"verified": bool(info["granted"] and imprint_ok is True), "granted": info["granted"], "imprint_ok": imprint_ok, "gen_time": info.get("gen_time"), "tsa_verified": None}
     if tsa_cert is None:
         return out
-    weak = weak_token_signature(tsr)   # 1.12.1 (SPEC §3.2): before openssl, for both forms of sid and every path below
+    weak = weak_token_signature(tsr)   # 1.13.0 (SPEC §3.2): before openssl, for both forms of sid and every path below
     if weak:
         out["tsa_verified"], out["tsa_note"] = False, weak
         return out

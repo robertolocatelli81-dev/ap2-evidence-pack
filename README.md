@@ -46,13 +46,13 @@ Mandate token of AP2's documentation (google-agentic-commerce/AP2 at `e1ea56d`, 
 `test_ap2_restriction.py`):
 
 ```bash
-pip install ap2-evidence-pack==1.12.0
+pip install ap2-evidence-pack==1.13.0
 git clone --depth 1 https://github.com/robertolocatelli81-dev/ap2-evidence-pack && cd ap2-evidence-pack/spec/vectors/beacon
 python3 -c "import json, ap2_nist_beacon as B; L=lambda f: json.load(open(f))['pulse']; c=open('cert_chain2.pem').read(); [print(B.verify_pair(L(a), L(b), c, B.PINNED)['reason'] or 'verified', a) for a, b in (('chain2_2030310.json', 'chain2_2030309.json'), ('chain2_2030309.json', 'chain2_2030310.json'))]"
 cd ../../.. && python3 -c "import base64, json, ap2_evidence as A, test_ap2_restriction as T; h = json.loads(base64.urlsafe_b64decode(T.AP2_PAY_OPEN.split('.')[0] + '==')); print(h); print(A.check_jose_header(h, 'example+sd-jwt', ['ES256'])); print(A.check_jose_profile(h, 'sd-jwt-vc', ['ES256']))"
 ```
 
-Output (measured on 2026-12-12 on the 1.12.0 tree, Python 3.11, network off; the same five lines as 1.10.0 gave on 2026-11-22):
+Output (measured on 2026-12-21 on the 1.13.0 tree, Python 3.11, network off; the same five lines as 1.10.0 gave on 2026-11-22):
 
 ```
 verified chain2_2030310.json
@@ -149,7 +149,7 @@ comes WITH the complete receipt on stdout — the subject of that check `not_eva
 evaluated — and one line `check not run here: <reason>` on stderr (1.5.2–1.5.4: no receipt); the library raises
 `Ap2WriteError` carrying that receipt in `.receipt`. A complete JSON on stdout is this case; nothing or a cut JSON is a
 receipt not written (SPEC §6.10). openssl absent is not this case and is unchanged: the field is `null` (not measured; since
-1.12.1 `tsa_verified` is `false` for a token signed over a digest outside SHA-2 and SHA-3, which is read without openssl),
+1.13.0 `tsa_verified` is `false` for a token signed over a digest outside SHA-2 and SHA-3, which is read without openssl),
 the subject `not_evaluated/instrument_failure`, and `--require-anchor` / `--min-anchors` do not count that anchor (exit 1
 when the policy needs it).
 What the JS verifier cannot see: with stdout or stderr closed (`>&-`, `2>&-`) Node reopens the descriptor on `/dev/null`
@@ -237,7 +237,7 @@ are currencies other than EUR, USD, GBP, CHF and JPY in a budget, line-item grap
 whose `vct` is not one of AP2's four; `met` does not look at the status of a mandate; a status is
 the one of the captured token, not of today; the status key is ES256 and vouched for by the builder.
 
-## Transaction context (prototype, SPEC §15 — on the branch `prototipo-20261219`, not released)
+## Transaction context (SPEC §15, 1.13.0)
 
 `verify` does not know the transaction a pack comes from, so by default it records `aud`, `nonce` and the times and does
 not judge them. A relying party that knows them can say so:
@@ -689,10 +689,11 @@ python3 test_ap2_status_list.py        # 1.12.0: SPEC §2.3, the sealed Token St
 python3 test_ap2_issuer_mldsa.py       # 1.12.0: SPEC §2.4, RFC 9964 Appendix A.1, both verifiers
 python3 test_ap2_receipt_reference.py  # 1.12.0: SPEC §4.1, the two definitions of a receipt's reference, both verifiers
 python3 test_ap2_payments.py           # 1.12.0: SPEC §14, every receipt of the reference compared with the JS verifier's
-python3 test_ap2_context.py            # prototype: SPEC §15, the transaction context, transaction_data, one transaction (red on 1.12.1)
+python3 test_ap2_context.py            # 1.13.0: SPEC §15, the transaction context, transaction_data, one transaction (red on commit 4daa063, before §15)
 python3 test_ap2_restriction.py        # 1.7.0: SPEC §11, the restriction record profile (the two open mandates of AP2's documentation, decoded verbatim)
 python3 test_ap2_chains.py             # 1.9.0: AP2 chains `~~`, receipts over the issuer JWT, --require-binding — goodmeta vectors, AP2 SDK chains, 400 generated chains, the hop rules in both verifiers, both verifiers (red on 1.8.x)
-python3 test_ap2_tsa_token_digest.py   # 1.12.1: SPEC §3.2, a TSA token signed over SHA-1, MD5 or any digest outside SHA-2/SHA-3 is tsa_verified false, both forms of sid (red on 1.12.0)
+python3 test_ap2_ed25519_order.py     # 1.13.0: SPEC §5, an Ed25519 key of mixed order or an R of small order is a FAIL in both verifiers
+python3 test_ap2_tsa_token_digest.py   # 1.13.0: SPEC §3.2, a TSA token signed over SHA-1, MD5 or any digest outside SHA-2/SHA-3 is tsa_verified false, both forms of sid (red on 1.12.0)
 python3 test_ap2_tsa_ess_ids.py        # 1.9.0: a TSA token whose ESS attribute lists more than one ESSCertID (RFC 2634 §5.4 / RFC 5035), with a local TSA (red on 1.8.x)
 python3 test_ap2_secrets.py            # 1.11.2: a canary in every input that takes a key or a URL, searched in every output of both verifiers and of build
 python3 test_ap2_depth.py              # 1.7.1: generated chains of nested disclosures around 512 and 1000 levels, up to 20000 — library, build, both verifiers; the 64 MiB bound at the byte for build, and stamp and sign_evidence on a pack 200 bytes under it (red on 1.7.0)

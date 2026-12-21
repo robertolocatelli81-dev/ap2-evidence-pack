@@ -568,19 +568,60 @@ function checkStatusSnapshot(snap, [uri, idx], capturedAt) {
 }
 // ---- producer signatures ----
 const MLDSA65_SPKI_PREFIX = Buffer.from("308207b2300b0609608648016503040312038207a100", "hex");   // SEQ{ SEQ{OID 2.16.840.1.101.3.4.3.18}, BIT STRING(0x00||1952 bytes) } — the wrapping measured in omega-evidence
-// small-order / non-canonical Ed25519 keys: with the identity key R=identity, S=0 verifies on every message and OpenSSL accepts it (measured 25/09/2026); with any small-order key a signature on any message can be built by choosing R, measured 26/09/2026; same list in verifiers/js/ap2-verify.mjs
-const WEAK_ED25519 = new Set(["0100000000000000000000000000000000000000000000000000000000000000", "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", "0000000000000000000000000000000000000000000000000000000000000000", "0000000000000000000000000000000000000000000000000000000000000080", "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05", "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a", "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85", "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa", "0100000000000000000000000000000000000000000000000000000000000080", "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"]);
-function weakEd25519(pk) {
-  if (WEAK_ED25519.has(pk.toString("hex"))) return true;
-  if ((pk[31] & 0x7f) !== 0x7f || pk[0] < 0xed) return false;
-  for (let i = 1; i < 31; i++) if (pk[i] !== 0xff) return false;
-  return true;
+// 1.13.0: Ed25519 keys and R values that Node's verify (OpenSSL, cofactorless RFC 8032 5.1.7) accepts: a key of small order
+// (with the identity key R=identity, S=0 verifies on every message, measured 25/09/2026), a key of mixed order, a key that does
+// not decode, an R of small order. The same checks as ed25519_order of the common core (ap2_nucleo/, used by
+// pqcrypto/sigsuite.py); the code below is copied from cryptovalid-opencore verifiers/js/cvverify.mjs (1493494, v0.32.0+),
+// relicensed by the copyright holder from its AGPL original. It replaces the fixed list of 10 keys of 1.2.1 (a subset).
+// BigInt, not constant time: public values only. One [L]A per distinct key (cached).
+const ED_P = (1n << 255n) - 19n, ED_L = (1n << 252n) + 27742317777372353535851937790883648493n;
+const edm = (a) => ((a % ED_P) + ED_P) % ED_P;
+const edPow = (b, e) => { let r = 1n; b = edm(b); while (e > 0n) { if (e & 1n) r = r * b % ED_P; b = b * b % ED_P; e >>= 1n; } return r; };
+const ED_D = edm(-121665n * edPow(121666n, ED_P - 2n)), ED_I = edPow(2n, (ED_P - 1n) / 4n);
+function edDecode(b) {   // RFC 8032 5.1.3; null when the 32 octets are not a point
+  if (!b || b.length !== 32) return null;
+  let n = 0n; for (let i = 31; i >= 0; i--) n = (n << 8n) | BigInt(b[i]);
+  const x0 = n >> 255n, y = n & ((1n << 255n) - 1n);
+  if (y >= ED_P) return null;
+  const u = edm(y * y - 1n), v = edm(ED_D * y * y + 1n);
+  let x = edm(u * edPow(v, 3n) % ED_P * edPow(u * edPow(v, 7n), (ED_P - 5n) / 8n));
+  const vxx = edm(v * x * x);
+  if (vxx === u) { /* root */ } else if (vxx === edm(-u)) x = edm(x * ED_I); else return null;
+  if (x === 0n && x0 === 1n) return null;
+  if ((x & 1n) !== x0) x = ED_P - x;
+  return [x, y, 1n, edm(x * y)];
+}
+function edAdd(P, Q) {   // RFC 8032 5.1.4
+  const a = edm((P[1] - P[0]) * (Q[1] - Q[0])), b = edm((P[1] + P[0]) * (Q[1] + Q[0]));
+  const c = edm(P[3] * 2n * ED_D * Q[3]), d = edm(P[2] * 2n * Q[2]);
+  const e = b - a, f = d - c, g = d + c, h = b + a;
+  return [edm(e * f), edm(g * h), edm(f * g), edm(e * h)];
+}
+function edMulPt(k, P) { let R = [0n, 1n, 1n, 0n]; for (let i = BigInt(k.toString(2).length) - 1n; i >= 0n; i--) { R = edAdd(R, R); if ((k >> i) & 1n) R = edAdd(R, P); } return R; }
+const edNeutral = (P) => P[0] === 0n && edm(P[1] - P[2]) === 0n;
+function ed25519KeyProblem(pk) {
+  const A = edDecode(pk);
+  if (A === null) return "key_not_decodable";
+  if (edNeutral(edMulPt(8n, A))) return "small_order_key";
+  if (!edNeutral(edMulPt(ED_L, A))) return "mixed_order_key";
+  return null;
+}
+function ed25519RProblem(sig) {
+  const R = sig && sig.length === 64 ? edDecode(sig.subarray(0, 32)) : null;
+  if (R === null) return "r_not_decodable";
+  return edNeutral(edMulPt(8n, R)) ? "small_order_r" : null;
+}
+const ED_KEY_CACHE = new Map();
+function weakEd25519(pk, sig) {
+  const hx = pk.toString("hex");
+  if (!ED_KEY_CACHE.has(hx)) ED_KEY_CACHE.set(hx, ed25519KeyProblem(pk));
+  return ED_KEY_CACHE.get(hx) !== null || ed25519RProblem(sig) !== null;
 }
 const HAVE_MLDSA = (() => { try { createPublicKey({ key: Buffer.concat([MLDSA65_SPKI_PREFIX, Buffer.alloc(1952)]), format: "der", type: "spki" }); return true; } catch { return false; } })();
 function verifyProducer(alg, pubB64, sigB64, message) {
   const pk = b64Strict(pubB64), sig = b64Strict(sigB64); if (!pk || !sig) return false;
   try {
-    if (alg === "ed25519") { if (pk.length !== 32 || sig.length !== 64 || weakEd25519(pk)) return false; const key = createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), pk]), format: "der", type: "spki" }); return cryptoVerify(null, message, key, sig); }
+    if (alg === "ed25519") { if (pk.length !== 32 || sig.length !== 64 || weakEd25519(pk, sig)) return false; const key = createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), pk]), format: "der", type: "spki" }); return cryptoVerify(null, message, key, sig); }
     if (alg === "ecdsa-p256") { if (sig.length !== 64 || pk.length !== 65 || pk[0] !== 4) return false; const key = createPublicKey({ key: { kty: "EC", crv: "P-256", x: pk.subarray(1, 33).toString("base64url"), y: pk.subarray(33).toString("base64url") }, format: "jwk" }); return cryptoVerify("sha256", message, { key, dsaEncoding: "ieee-p1363" }, sig); }
     if (alg === "ml-dsa-65") { if (!HAVE_MLDSA) return null; if (pk.length !== 1952 || sig.length !== 3309) return false;
       const key = createPublicKey({ key: Buffer.concat([MLDSA65_SPKI_PREFIX, pk]), format: "der", type: "spki" }); return cryptoVerify(null, message, key, sig); }

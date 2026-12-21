@@ -1,23 +1,8 @@
 # Changelog
 
-## prototype 2026-12-19 — branch prototipo-20261219, not a release
+## 1.13.0 — 2026-12-21
 
-- SPEC §15 (new), reference verifier only: `verify` can be told the transaction — `--at`, `--expect-aud`,
-  `--expect-nonce`, `--transaction-data` (library `context`). The receipt then carries `context`; an expectation not met
-  is `policy.unmet` `context`, not valid, exit 1. `transaction_data` is the OpenID4VP 1.0 (Final, Appendix B.3.3) and
-  IT-Wallet mechanism: the verified KB-JWT must carry the hashes of the strings the verifier sent, under an algorithm
-  the request allowed (`sha-256` when it named none). A claim of a KB-JWT
-  whose signature was not verified never meets an expectation.
-- SPEC §15.3 (new): `payments --merchant-key NAME=FILE` verifies the merchant's ES256 signature on a `checkout_jwt`;
-  `payments --one-transaction` checks each payment's `transaction_id` against the checkouts of the pack and reads each
-  AP2 receipt against AP2's receipt schemas (member `receipts`).
-- Without these options every answer is the one of 1.12.1; the format of the pack and every vector are unchanged. The
-  JavaScript verifier has none of them.
-- `verifiers/third_party_vectors.py` (SPEC §15.4): 104 third-party vectors with their authors' expected outcomes.
-- `SOURCES.json`: draft-ietf-oauth-status-list at -22 (2026-12-15; its one normative change, beside updated references, is in the CWT form, not read here).
-- `test_ap2_context.py` (22 tests; 21 fail on 1.12.1, the control without a context passes).
-
-## 1.12.1 — unreleased — security: a TSA token signed over SHA-1 or MD5
+Security: a TSA token signed over SHA-1 or MD5.
 
 - Security, `verify --tsa-cert` (SPEC §3.2): `-auth_level 1` (1.11.3) looks at the certificates of the chain, not at the
   digest the TSA signed the token with (SignerInfo digestAlgorithm, RFC 5652 §5.3). On 1.12.0 these tokens were
@@ -31,7 +16,7 @@
   digestAlgorithm)", "... over the algorithm <OID> ...", "the token's SignerInfo is not read"). A pack anchored by such
   a token and checked with `--tsa-cert` now has `time_anchor` `not_evaluated` (`tsa_invalid`), as for any token the TSA
   check refuses; without `--tsa-cert` nothing changes. The check is `weak_token_signature` (new, public): rule 5 of
-  omega-nucleo-comune 0.5.0, run from `ap2_nucleo/`, an unmodified copy of that core (commit 44eb09e, made by its
+  omega-nucleo-comune 0.7.0, run from `ap2_nucleo/`, an unmodified copy of that core (commit c4f8a55, made by its
   `nucleo_sync.py`; CI compares it with the tag, the wheel carries it with its LICENSE, NOTICE and manifest). A checkout
   used without installing needs `ap2_nucleo/` beside `ap2_evidence.py`, as it needs `pqcrypto/`. `key_id_token_problem`
   runs it too. It needs no openssl: with openssl absent such a token is `false` too, and a token inside the list stays
@@ -44,6 +29,38 @@
   `anchor_valid.json` with its digest renamed, openssl taken away from the verifier, and every file of `ap2_nucleo/`
   against its manifest). On 1.12.0 11 of the 12 fail (five of them because `weak_token_signature` or the copy is not
   there); the twelfth is the positive control, SHA-256, SHA-384, SHA-512 and SHA3-256 in both forms of `sid`.
+- Ed25519 producer signatures (SPEC §5, where the rule is now written): the check before OpenSSL's verify is now `ed25519_order` of the common core
+  (`ap2_nucleo/`), in `pqcrypto/sigsuite.py`, and the same code in the JavaScript verifier (copied from
+  cryptovalid-opencore `verifiers/js/cvverify.mjs`, relicensed by the copyright holder). Besides the 10 keys of the fixed
+  list of 1.2.1 (each of them is a key of small order or a key that does not decode), a key of mixed order and an R of
+  small order are now a FAIL. OpenSSL's cofactorless verify accepts both: with a key A + T (T of order 8) the holder of
+  A signs for it whenever 8 divides the hash, and R = identity with S = k·a verifies; neither is a forgery without the
+  secret, but one signature verified under more than one key. `test_ap2_ed25519_order.py` (4 tests, in both verifiers
+  when node is present; each case first checks that OpenSSL accepts the signature): with the two files of 1.12.0,
+  2 of the 4 fail (PASS where FAIL is expected); the other two are the must-pass twin and the identity key with an
+  ordinary R (S = r verifies on any message), which the fixed list already refused and the key check alone refuses now.
+  9 mutants of the new lines (Python and JavaScript): all 9 fail the tests.
+- Tests: `test_ap2_x5c_leaf_der.py` built the two certificates that `openssl verify` reads with the current clock from a
+  fixed date (2026-11-21) plus 30 days; from 2026-12-21 the test failed on 1.12.0 too (measured on a clean copy of
+  1.12.0 that day). They now start from the current clock. `pqcrypto/test_acvp_mldsa65.py` run from a checkout also puts
+  the folder above on the path, where `ap2_nucleo/` is.
+
+Transaction context (SPEC §15, new):
+
+- SPEC §15 (new), reference verifier only: `verify` can be told the transaction — `--at`, `--expect-aud`,
+  `--expect-nonce`, `--transaction-data` (library `context`). The receipt then carries `context`; an expectation not met
+  is `policy.unmet` `context`, not valid, exit 1. `transaction_data` is the OpenID4VP 1.0 (Final, Appendix B.3.3) and
+  IT-Wallet mechanism: the verified KB-JWT must carry the hashes of the strings the verifier sent, under an algorithm
+  the request allowed (`sha-256` when it named none). A claim of a KB-JWT
+  whose signature was not verified never meets an expectation.
+- SPEC §15.3 (new): `payments --merchant-key NAME=FILE` verifies the merchant's ES256 signature on a `checkout_jwt`;
+  `payments --one-transaction` checks each payment's `transaction_id` against the checkouts of the pack and reads each
+  AP2 receipt against AP2's receipt schemas (member `receipts`).
+- Without these options every answer is the one of commit 4daa063 (this release before §15); the format of the pack and every vector are unchanged. The
+  JavaScript verifier has none of them.
+- `verifiers/third_party_vectors.py` (SPEC §15.4): 104 third-party vectors with their authors' expected outcomes.
+- `SOURCES.json`: draft-ietf-oauth-status-list at -22 (2026-12-15; its one normative change, beside updated references, is in the CWT form, not read here).
+- `test_ap2_context.py` (22 tests; 21 fail on commit 4daa063, the control without a context passes).
 
 ## 1.12.0 — 2026-12-12
 
