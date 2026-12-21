@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Roberto Locatelli
-"""Prototype, SPEC §15: what the relying party tells the verifier about the transaction.
+"""SPEC §15 (1.13.0): what the relying party tells the verifier about the transaction.
 
 §15.1-§15.2 `verify` with a context: the expected `aud` and `nonce` of an artifact, the time of the transaction (`at`),
 and the `transaction_data` of an OpenID4VP request (OpenID4VP 1.0 Appendix B.3.3; IT-Wallet) whose hashes the verified

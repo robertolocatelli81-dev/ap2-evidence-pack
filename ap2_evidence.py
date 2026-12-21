@@ -3961,7 +3961,7 @@ def verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = Fa
                     trust_anchor: Optional[str] = None, min_anchors: Optional[int] = None,
                     trust_set_complete: bool = False, accept_integral_floats: bool = False,
                     require_bindings=None, context: Optional[Dict] = None) -> Dict:
-    """See `_verify_evidence`. Prototype (SPEC §15): `context`, {at, aud: {name: value}, nonce: {name: value}}, what the
+    """See `_verify_evidence`. 1.13.0 (SPEC §15): `context`, {at, aud: {name: value}, nonce: {name: value}}, what the
     relying party expects of the transaction; the receipt then carries `context` and an expectation not met is
     `policy.unmet` `context` (not valid). 1.9.0 (SPEC §6.9): `require_bindings`, a list of (in, commits_to) artifact-name pairs, each
     of which the recomputed binding set must hold (`policy.unmet` `require_binding` otherwise, `policy_ok` false). 1.7.2 (SPEC §3.1): `accept_integral_floats` (default False) reads a number literal of a token
@@ -5508,7 +5508,7 @@ def evaluate_payments(path: str, tsa_cert: Optional[str] = None, accept_integral
     """SPEC §14.2: verify the pack (§6, default policy), then judge every closed AP2 mandate of it against each open
     mandate of the same family it descends from (the chain of `key.chain_from`), and every closed payment against the
     budget and the recurrence of its open payment mandate, counted over the payments of the pack.
-    Prototype (SPEC §15.3): `merchant_keys` {name of a closed checkout mandate: the merchant's ES256 public JWK} verifies
+    1.13.0 (SPEC §15.3): `merchant_keys` {name of a closed checkout mandate: the merchant's ES256 public JWK} verifies
     the signature of its `checkout_jwt`; `one_transaction` states that the pack holds one transaction — each closed
     payment's `transaction_id` must then name a closed checkout of the pack, and every AP2 receipt is read against
     AP2's receipt schema (member `receipts`)."""

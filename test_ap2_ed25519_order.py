@@ -135,6 +135,21 @@ class TestEd25519Order(unittest.TestCase):
                 self.assertTrue(ap2._sigsuite.weak_ed25519_key(A2))
                 self.assertEqual(self._status(A2, sig), "FAIL")
 
+    def test_each_point_of_small_order_as_the_key(self):
+        # the eight points [i]T: with R = [r]B and S = r, [S]B = R + [k]A whenever the order of A divides k: no secret needed
+        for i in range(8):
+            order = 1 if i == 0 else 8 if i % 2 else (4 if i % 4 else 2)
+            with self.subTest(i=i, order=order):
+                pub = o.encode(o.scalar_mul(i, T8))
+                r = 1
+                while _h(o.encode(o.scalar_mul(r, B)), pub, self.msg) % order:
+                    r += 1
+                sig = o.encode(o.scalar_mul(r, B)) + r.to_bytes(32, "little")
+                self.assertTrue(self._openssl_accepts(pub, sig), "positive control: OpenSSL accepts it")
+                self.assertEqual(o.key_problem(pub), "small_order_key")
+                self.assertTrue(ap2._sigsuite.weak_ed25519_key(pub))
+                self.assertEqual(self._status(pub, sig), "FAIL")
+
     def test_key_that_does_not_decode_accepted_by_openssl_is_a_fail(self):
         # RFC 8032 5.1.7 step 1 refuses them; OpenSSL reads y mod p and ignores the sign bit of x = 0: the identity and a point of order 4
         for name, y, sign, order in (("identity, x = 0 with the sign bit set", 1, 1, 1), ("identity, y = p + 1", o.p + 1, 0, 1),
