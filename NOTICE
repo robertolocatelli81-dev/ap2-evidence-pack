@@ -33,9 +33,11 @@ Third-party material in this repository, not under the copyright above:
 ap2_nucleo/ (1.13.0) is an unmodified copy of omega-nucleo-comune 0.7.0 (commit c4f8a55, Apache-2.0, same author), made by its
 nucleo_sync.py; its LICENSE, NOTICE and NUCLEO_MANIFEST.json (every file by SHA-256) are in that directory. ap2_evidence.py
 uses its weak_token_signature; pqcrypto/sigsuite.py its ed25519_order.
+The Ed25519 point checks in verifiers/js/ap2-verify.mjs (edDecode to ed25519RProblem, 1.13.0) are copied from cryptovalid-opencore
+verifiers/js/cvverify.mjs (commit 1493494, AGPL-3.0-or-later there, same author), relicensed here by the copyright holder.
 The NIST beacon serialization in ap2_nist_beacon.py was cross-checked with clcert/beacon-verifier (MIT); no code of it
 is copied. Independent implementations used as oracles in tests and measurements are credited in README.md ("Credits").
-SPEC §15 (prototype) quotes sentences of OpenID for Verifiable Presentations 1.0 (OpenID Foundation, Final, 2025-07-09), of
+SPEC §15 quotes sentences of OpenID for Verifiable Presentations 1.0 (OpenID Foundation, Final, 2025-07-09), of
 AP2's schemas (google-agentic-commerce/AP2, Apache-2.0, commit e1ea56db…) and quotes and names rules of the IT-Wallet technical
 documentation (italia/eid-wallet-it-docs, CC0-1.0); no file of them is copied. verifiers/third_party_vectors.py reads, from a
 clone the user provides, the vectors lifst-coder/ap2-evidence (Apache-2.0) re-wraps from

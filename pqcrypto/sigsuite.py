@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import base64
+import functools
 import re
 import json
 import os
@@ -113,13 +114,17 @@ def sign(alg: str, private_key, message: bytes) -> str:
 
 
 
-# Ed25519 keys and R values that OpenSSL's cofactorless verify accepts and RFC 8032 5.1.7 does not exclude: with the
+# Ed25519 keys and R values that OpenSSL's cofactorless verify accepts (RFC 8032 5.1.7 does not exclude small order): with the
 # identity key R=identity, S=0 verifies on every message (measured 25/09/2026); with any small-order key a signature on any
 # message can be built by choosing R (26/09/2026). 1.13.0: the check is ed25519_order of the common core (ap2_nucleo/,
 # omega-nucleo-comune 0.7.0), which also refuses a key of mixed order and an R of small order; the fixed list of 10 keys it
 # replaces is a subset (each of them is small_order_key or key_not_decodable). Same checks in verifiers/js/ap2-verify.mjs.
 from ap2_nucleo import ed25519_order as _ed25519_order  # noqa: E402
-_ED25519_KEY_CACHE: Dict[bytes, Optional[str]] = {}   # one [L]A per distinct key; the keys of a process are few
+
+
+@functools.lru_cache(maxsize=4096)   # one [L]A per distinct key, and no more than 4096 kept: a process that lives long is given any number of keys
+def _ed25519_key_problem(pk: bytes) -> Optional[str]:
+    return _ed25519_order.key_problem(pk)
 
 
 def weak_ed25519_key(pk: bytes) -> bool:
@@ -136,7 +141,7 @@ def verify(alg: str, public_key_b64: str, signature_b64: str, message: bytes) ->
         return False
     try:
         if alg == "ed25519":
-            if _ed25519_order.strict_problem(pk, sig, _ED25519_KEY_CACHE) is not None:
+            if _ed25519_key_problem(pk) is not None or _ed25519_order.r_problem(sig) is not None:
                 return False
             ed25519.Ed25519PublicKey.from_public_bytes(pk).verify(sig, message)
             return True

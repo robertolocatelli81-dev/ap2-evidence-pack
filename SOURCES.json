@@ -76,7 +76,7 @@
       "kind": "github-commit",
       "ref": "italia/eid-wallet-it-docs@versione-corrente:docs/en/remote-flow.rst",
       "pinned": "b39b73335efb0be6bda052941225241d55d3c5f4",
-      "why": "IT-Wallet remote flow, transaction_data and transaction_data_hashes in the KB-JWT (SPEC §15.2; prototype)"
+      "why": "IT-Wallet remote flow, transaction_data and transaction_data_hashes in the KB-JWT (SPEC §15.2)"
     }
   ]
 }

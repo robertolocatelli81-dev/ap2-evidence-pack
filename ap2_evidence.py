@@ -3313,7 +3313,7 @@ STATES_VOCABULARY = "ap2-evidence-pack/states-1"   # 1.6.0 — SPEC §6.9: immut
 REFUSAL_CLASSES = ("format_unsupported", "unknown_member", "malformed")
 SUBJECTS = ("sealed_content", "holder_binding", "time_anchor", "producer_signature", "issuer_identity")
 POLICY_UNMET = ("require_producer", "require_pq", "require_anchor", "min_anchors", "require_binding", "trusted_producer_keys",
-                "trust_set_complete", "context")   # require_binding: 1.9.0; context: prototype (SPEC §15)
+                "trust_set_complete", "context")   # require_binding: 1.9.0; context: 1.13.0 (SPEC §15)
 CONTEXT_KEYS = ("at", "aud", "nonce", "transaction_data")   # SPEC §15.1: what a relying party may tell the verifier about the transaction
 TRANSACTION_DATA_HASHES = {"sha-256": "sha256", "sha-384": "sha384", "sha-512": "sha512"}   # IANA Named Information names -> hashlib
 
@@ -4327,7 +4327,7 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
     # meet it (`trusted_producer_keys` unmet, `policy_ok` false). Up to 1.9.0 only a PRESENT block was held to the set:
     # measured 2026-11-20, the block removed from a pack whose key was pinned gave `valid: true`, `unmet: []`, both verifiers.
     ctx_rep = None
-    if context is not None:   # prototype — SPEC §15.2
+    if context is not None:   # 1.13.0 — SPEC §15.2
         ctx_rep = check_context(context, art_results, verified_arts)
         if not ctx_rep["met"]:
             unmet.append("context")
@@ -4391,7 +4391,7 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
             "mldsa_backend": bool(_sigsuite.MLDSA_AVAILABLE)}
     if nb_rep is not None:   # 1.8.0 — SPEC §12.3: only when the pack carries the block
         receipt["not_before"] = nb_rep
-    if ctx_rep is not None:   # prototype — SPEC §15.2: only when the caller gave a context
+    if ctx_rep is not None:   # 1.13.0 — SPEC §15.2: only when the caller gave a context
         receipt["context"] = ctx_rep
     refs = receipt_references(verified_arts)   # 1.12.0 — SPEC §4.1: only when an artifact that verified carries `reference`
     if refs:
@@ -5351,7 +5351,7 @@ def _eval_checkout(o: Dict, c: Dict, res: List[Dict], hidden: set, merchant_key:
             co = None
         if not isinstance(co, dict):
             r("checkout_jwt", "checkout_jwt", "contradicted", "checkout_jwt_malformed"); co = None
-        elif merchant_key is not None:   # prototype — SPEC §15.3
+        elif merchant_key is not None:   # 1.13.0 — SPEC §15.3
             r("checkout_jwt", "checkout_jwt", *_merchant_signature(cj, merchant_key))
         else:
             r("checkout_jwt", "checkout_jwt", "verified", "merchant_signature_not_verified")
@@ -5632,7 +5632,7 @@ def _evaluate_payments(ev: Dict, out: Dict, one_transaction: bool, merchant_keys
             _eval_pair(o, x, res)
             if fam == "payment":
                 _eval_payment(o["content"], x["content"], arts, res, o["hidden"] | x["hidden"])
-                if one_transaction:   # prototype — SPEC §15.3: payment_mandate.json, "hash of the checkout_jwt field value"
+                if one_transaction:   # 1.13.0 — SPEC §15.3: payment_mandate.json, "hash of the checkout_jwt field value"
                     cjs = {a["name"]: a["content"]["checkout_jwt"] for a in arts if a["vct"] == "mandate.checkout.1"
                            and isinstance(a["content"].get("checkout_jwt"), str) and a["content"]["checkout_jwt"].isascii()}
                     tid = x["content"].get("transaction_id")
@@ -5676,7 +5676,7 @@ def _evaluate_payments(ev: Dict, out: Dict, one_transaction: bool, merchant_keys
     stray = sorted(n for n in merchant_keys if n not in by_name or by_name[n]["vct"] != "mandate.checkout.1")
     if stray:   # a key for something that is not a closed checkout of this pack is the caller's error, never a key not used in silence
         raise ValueError(f"merchant_keys: {_nameable(stray[0])} is not a closed checkout mandate of this pack (SPEC §15.3)")
-    if one_transaction:   # prototype — SPEC §15.3: every AP2 receipt (a verified artifact that is no mandate and carries `reference`)
+    if one_transaction:   # 1.13.0 — SPEC §15.3: every AP2 receipt (a verified artifact that is no mandate and carries `reference`)
         out["one_transaction"], out["receipts"] = True, []
         closed = [a for a in arts if a["vct"] in ("mandate.payment.1", "mandate.checkout.1")]
         for x in arts:
@@ -6032,8 +6032,8 @@ def _main(argv: Optional[List[str]] = None) -> int:
     pm = sub.add_parser("payments", allow_abbrev=False, add_help=False)   # SPEC §14 (1.12.0)
     pm.add_argument("evidence")
     pm.add_argument("--tsa-cert", help="PEM certificate (or chain) of the TSA, as for verify: without it `existed_by` is null")
-    pm.add_argument("--one-transaction", action="store_true", help="prototype (SPEC §15.3): the pack holds one transaction — each closed payment's transaction_id must name a closed checkout of the pack, and each AP2 receipt is read against AP2's receipt schema")
-    pm.add_argument("--merchant-key", action="append", default=None, metavar="NAME=FILE", help="prototype (SPEC §15.3): the merchant's ES256 public JWK for the checkout_jwt of the closed checkout mandate NAME; may repeat. Without it the merchant's signature is not verified (declared)")
+    pm.add_argument("--one-transaction", action="store_true", help="SPEC §15.3: the pack holds one transaction — each closed payment's transaction_id must name a closed checkout of the pack, and each AP2 receipt is read against AP2's receipt schema")
+    pm.add_argument("--merchant-key", action="append", default=None, metavar="NAME=FILE", help="SPEC §15.3: the merchant's ES256 public JWK for the checkout_jwt of the closed checkout mandate NAME; may repeat. Without it the merchant's signature is not verified (declared)")
     pm.add_argument("--accept-integral-floats", action="store_true", help="1.7.2 (SPEC §3.1): read a number of a token written with a fraction or an exponent whose value is an integer within +/-(2^53-1) (10.0, as the AP2 SDK writes a budget) as that integer, and say so in the result; without it such a token is refused")
     raw = list(sys.argv[1:] if argv is None else argv)
     # 1.9.0: `ap2-evidence -h` / `--help` ALONE prints the commands and their options (stdout, exit 0); no argument at all

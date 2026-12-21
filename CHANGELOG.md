@@ -33,13 +33,18 @@ Security: a TSA token signed over SHA-1 or MD5.
   (`ap2_nucleo/`), in `pqcrypto/sigsuite.py`, and the same code in the JavaScript verifier (copied from
   cryptovalid-opencore `verifiers/js/cvverify.mjs`, relicensed by the copyright holder). Besides the 10 keys of the fixed
   list of 1.2.1 (each of them is a key of small order or a key that does not decode), a key of mixed order and an R of
-  small order are now a FAIL. OpenSSL's cofactorless verify accepts both: with a key A + T (T of order 8) the holder of
-  A signs for it whenever 8 divides the hash, and R = identity with S = k·a verifies; neither is a forgery without the
-  secret, but one signature verified under more than one key. `test_ap2_ed25519_order.py` (4 tests, in both verifiers
-  when node is present; each case first checks that OpenSSL accepts the signature): with the two files of 1.12.0,
-  2 of the 4 fail (PASS where FAIL is expected); the other two are the must-pass twin and the identity key with an
-  ordinary R (S = r verifies on any message), which the fixed list already refused and the key check alone refuses now.
-  9 mutants of the new lines (Python and JavaScript): all 9 fail the tests.
+  small order are now a FAIL. OpenSSL's cofactorless verify accepts both: with a key A + T (T of small order: 2, 4 or 8)
+  the holder of A signs for it whenever the order of T divides the hash, and R = identity with S = k·a verifies; neither
+  is a forgery without the secret, but one secret then signs under eight keys (A + T for each T of small order). The
+  check costs one scalar multiplication for each distinct key (2000 keys in one pack: between 3 and 5 s in either
+  verifier, about 0.4 s and 0.5 s on 1.12.0; one machine, 2026-12-21); the reference keeps the answers of at most 4096 keys.
+  `test_ap2_ed25519_order.py` (8 tests; seven in both verifiers when node is present, the eighth is that bound; each
+  case first checks that OpenSSL accepts the signature): with the two files of 1.12.0, 5 of the 8 fail (four with PASS
+  where FAIL is expected, one because the bound is not there); the other three are the must-pass twin, the identity key
+  with an ordinary R (S = r verifies on any message) and four keys that do not decode, which the fixed list and the rule
+  `y` below p already refused and the key check alone refuses now. 26 mutants of the new lines (Python and JavaScript)
+  fail the tests; two more, in the JavaScript decoding (`y` not below p, `x` = 0 with the sign bit set), change no
+  verdict: such a key is of small order, or no signature under it is known.
 - Tests: `test_ap2_x5c_leaf_der.py` built the two certificates that `openssl verify` reads with the current clock from a
   fixed date (2026-11-21) plus 30 days; from 2026-12-21 the test failed on 1.12.0 too (measured on a clean copy of
   1.12.0 that day). They now start from the current clock. `pqcrypto/test_acvp_mldsa65.py` run from a checkout also puts
