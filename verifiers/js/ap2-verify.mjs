@@ -611,10 +611,14 @@ function ed25519RProblem(sig) {
   if (R === null) return "r_not_decodable";
   return edNeutral(edMulPt(8n, R)) ? "small_order_r" : null;
 }
-const ED_KEY_CACHE = new Map();
+const ED_KEY_CACHE = new Map();   // as the reference's lru_cache: verifyEvidence is exported, a process that lives long is given any number of keys
+export function ed25519KeysKept() { return ED_KEY_CACHE.size; }   // for the test of the bound
 function weakEd25519(pk, sig) {
   const hx = pk.toString("hex");
-  if (!ED_KEY_CACHE.has(hx)) ED_KEY_CACHE.set(hx, ed25519KeyProblem(pk));
+  if (!ED_KEY_CACHE.has(hx)) {
+    if (ED_KEY_CACHE.size >= 4096) ED_KEY_CACHE.delete(ED_KEY_CACHE.keys().next().value);   // the oldest answer goes
+    ED_KEY_CACHE.set(hx, ed25519KeyProblem(pk));
+  }
   return ED_KEY_CACHE.get(hx) !== null || ed25519RProblem(sig) !== null;
 }
 const HAVE_MLDSA = (() => { try { createPublicKey({ key: Buffer.concat([MLDSA65_SPKI_PREFIX, Buffer.alloc(1952)]), format: "der", type: "spki" }); return true; } catch { return false; } })();

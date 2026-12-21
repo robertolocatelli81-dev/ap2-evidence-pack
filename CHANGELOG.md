@@ -37,13 +37,14 @@ Security: a TSA token signed over SHA-1 or MD5.
   the holder of A signs for it whenever the order of T divides the hash, and R = identity with S = k·a verifies; neither
   is a forgery without the secret, but one secret then signs under eight keys (A + T for each T of small order). The
   check costs one scalar multiplication for each distinct key (2000 keys in one pack: about ten times the time of 1.12.0 in
-  either verifier, 3 to 7 s against 0.4 to 0.7 s; one machine under varying load, 2026-12-21); the reference keeps the answers of at most 4096 keys.
-  `test_ap2_ed25519_order.py` (9 tests; eight in both verifiers when node is present, the ninth is that bound; each
-  case first checks that OpenSSL accepts the signature): with the two files of 1.12.0, 5 of the 9 fail (four with PASS
-  where FAIL is expected, one because the bound is not there); the other four are the must-pass twin, the identity key
+  either verifier, 3 to 7 s against 0.4 to 0.7 s; one machine under varying load, 2026-12-21); each verifier keeps the answers of at most 4096 keys (`verifyEvidence` of the JavaScript
+  verifier is exported: a Node process that lives long is given any number of keys).
+  `test_ap2_ed25519_order.py` (10 tests; eight in both verifiers when node is present, the ninth and tenth are that bound in each; each of
+  the eight first checks that OpenSSL accepts the signature): with the two files of 1.12.0, 6 of the 10 fail (four with PASS
+  where FAIL is expected, two because the bound is not there); the other four are the must-pass twin, the identity key
   with an ordinary R (S = r verifies on any message), the eight points of small order as the key and four keys that do
   not decode, which the fixed list and the rule `y` below p already refused and the key check alone refuses now. 28 mutants of the new lines (Python and JavaScript)
-  fail the tests; two more, in the JavaScript decoding (`y` not below p, `x` = 0 with the sign bit set), change no
+  and one that takes the bound away in JavaScript fail the tests; two more, in the JavaScript decoding (`y` not below p, `x` = 0 with the sign bit set), change no
   verdict: such a key is of small order, or no signature under it is known.
 - Tests: `test_ap2_x5c_leaf_der.py` built the two certificates that `openssl verify` reads with the current clock from a
   fixed date (2026-11-21) plus 30 days; from 2026-12-21 the test failed on 1.12.0 too (measured on a clean copy of

@@ -9,6 +9,7 @@ import copy
 import hashlib
 import json
 import os
+import pathlib
 import shutil
 import subprocess
 import sys
@@ -191,6 +192,26 @@ class TestEd25519Order(unittest.TestCase):
         after = kept.cache_info()
         self.assertGreaterEqual(after.hits - before.hits, 1)   # the second time the answer for the key is not computed again
         self.assertLessEqual(after.currsize, 4096)
+
+
+    @unittest.skipUnless(HAVE_NODE, "node absent")
+    def test_the_key_answers_kept_by_the_javascript_verifier_are_bounded(self):
+        # verifyEvidence is exported: a Node process that lives long is given any number of keys; at most 4096 answers are kept
+        import base64
+        ev = copy.deepcopy(self.base)
+        ev["producer_signatures"] = {"scheme": "classical-only", "over": "evidence_digest_sha256", "signatures": [
+            {"sig_alg": "ed25519", "public_key_b64": base64.b64encode(hashlib.sha256(b"%d" % i).digest()).decode(),
+             "signature_b64": base64.b64encode(bytes(64)).decode(), "post_quantum": False} for i in range(4100)]}
+        p = os.path.join(self.d, "bound.json")
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(ev, f)
+        # the paths in the environment: in argv the module would see itself named and run as the command line
+        code = ("const m = await import(process.env.AP2_JS_URL); m.verifyEvidence(process.env.AP2_PACK); "
+                "console.log(m.ed25519KeysKept());")
+        out = subprocess.run(["node", "--input-type=module", "-e", code], capture_output=True, text=True, timeout=300,
+                             encoding="utf-8", env=dict(os.environ, AP2_JS_URL=pathlib.Path(JS).as_uri(), AP2_PACK=p))
+        self.assertEqual(out.returncode, 0, out.stderr[-500:])
+        self.assertEqual(out.stdout.strip(), "4096")
 
 
 if __name__ == "__main__":
