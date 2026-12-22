@@ -10,6 +10,11 @@ import os
 import subprocess
 import sys
 
+from ap2_nucleo.programs import which_absolute   # never the current folder (classes C95, C110)
+
+# Windows' own programs by their full path: CreateProcess looks in the current folder before System32 (class C94)
+_ICACLS = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "icacls.exe")
+
 
 def full_sink():
     if sys.platform.startswith("linux") and os.path.exists("/dev/full"):
@@ -167,9 +172,10 @@ def popen(cmd, close=(), fsize=None, nproc=None, **kw):
         return subprocess.Popen(cmd, preexec_fn=pre, **kw)
     if fsize is not None:
         raise ValueError("no per-process file size limit on Windows: write to full_sink() instead")
-    import shutil
     if close:
-        bash = shutil.which("bash")   # PATH's bash (Git's): System32's bash.exe is the WSL launcher
+        bash = which_absolute("bash")   # PATH's bash (Git's): System32's bash.exe is the WSL launcher
+        if bash is None:
+            raise FileNotFoundError("bash: not found on an absolute folder of PATH")
         redir = " ".join("%d>&-" % fd for fd in close)
         cmd = [bash, "-c", 'exec "$@" ' + redir, "_"] + [c.replace("\\", "/") for c in cmd]
     if nproc is None:
@@ -205,9 +211,12 @@ def cpu_seconds(pid):
     """User + system CPU time of a live process, all its threads: /proc on Linux; `ps -o time=` on macOS (to 1/100 s);
     GetProcessTimes on Windows. OSError when the process is gone."""
     if os.path.exists("/proc/self/stat"):
-        with open(f"/proc/{pid}/stat", "rb") as f:
-            fields = f.read().rsplit(b")", 1)[1].split()
-        return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+        try:   # the process can end between the check and open(), or between open() and read() (class C81)
+            with open(f"/proc/{pid}/stat", "rb") as f:
+                fields = f.read().rsplit(b")", 1)[1].split()
+            return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+        except (OSError, IndexError, ValueError) as e:
+            raise OSError("process gone") from e
     if os.name == "nt":
         import ctypes
         from ctypes import wintypes
@@ -223,7 +232,10 @@ def cpu_seconds(pid):
             return sum((x.dwHighDateTime << 32 | x.dwLowDateTime) for x in t[2:]) / 1e7
         finally:
             k32.CloseHandle(h)
-    out = subprocess.run(["ps", "-o", "time=", "-p", str(pid)], capture_output=True, text=True, encoding="utf-8")
+    ps = which_absolute("ps")
+    if ps is None:
+        raise OSError("ps: not found on an absolute folder of PATH")
+    out = subprocess.run([ps, "-o", "time=", "-p", str(pid)], capture_output=True, text=True, encoding="utf-8")
     v = out.stdout.strip()
     if out.returncode != 0 or not v:
         raise OSError("process gone")
@@ -257,8 +269,8 @@ def deny_writes_in(tc, d):
     (a mode does not stop a write into a directory)."""
     if os.name == "nt":
         who = os.environ["USERNAME"]
-        subprocess.run(["icacls", d, "/deny", "%s:(AD,WD)" % who], check=True, capture_output=True)
-        tc.addCleanup(subprocess.run, ["icacls", d, "/remove:d", who], capture_output=True)
+        subprocess.run([_ICACLS, d, "/deny", "%s:(AD,WD)" % who], check=True, capture_output=True)
+        tc.addCleanup(subprocess.run, [_ICACLS, d, "/remove:d", who], capture_output=True)
         return
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         tc.skipTest("root writes into a directory of mode 0555 (and Windows' deny ACE has no POSIX equivalent for root)")
@@ -300,7 +312,7 @@ def volume_root():
 
 def acl(path):
     """The access list of `path` as icacls prints it, the path itself left out (Windows)."""
-    out = subprocess.run(["icacls", path], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+    out = subprocess.run([_ICACLS, path], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
     return out.replace(path, "<p>").strip()
 
 

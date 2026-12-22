@@ -25,9 +25,12 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..", "..", "..")))
+from ap2_nucleo.programs import which_absolute  # noqa: E402
 
 REFUSAL = {"valid": False, "digest_ok": False, "bindings_ok": False, "policy_ok": False, "pq_protected": False,
            "producer_present": False, "producer_ok": None, "producer_trusted": None, "rfc3161_claimed": False,
@@ -54,8 +57,11 @@ class ProbeTSA:
 
     def __init__(self, d):
         self.d = d
+        self.openssl = which_absolute("openssl")   # never the current folder (Windows: shutil.which looks there first)
+        if self.openssl is None:
+            raise RuntimeError("openssl not found on an absolute folder of PATH")
         self.key, self.crt = os.path.join(d, "tsa.key"), os.path.join(d, "tsa.crt")
-        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+        subprocess.run([self.openssl, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
                         "-keyout", self.key, "-out", self.crt, "-days", "7300", "-subj", "/CN=probe TSA 2",
                         "-addext", "extendedKeyUsage=critical,timeStamping", "-addext", "basicConstraints=critical,CA:FALSE",
                         "-addext", "keyUsage=critical,digitalSignature"], check=True, capture_output=True)
@@ -63,14 +69,16 @@ class ProbeTSA:
             f.write("01\n")
         self.cnf = os.path.join(d, "tsa.cnf")
         with open(self.cnf, "w", encoding="utf-8", newline="\n") as f:
+            c = {n: p.replace(os.sep, "/") for n, p in (("dir", d), ("serial", os.path.join(d, "serial")), ("crt", self.crt),
+                                                         ("key", self.key))}   # openssl reads \\ in its config as an escape
             f.write(f"""[ tsa ]
 default_tsa = t
 [ t ]
-dir = {d}
-serial = {d}/serial
+dir = {c["dir"]}
+serial = {c["serial"]}
 crypto_device = builtin
-signer_cert = {self.crt}
-signer_key = {self.key}
+signer_cert = {c["crt"]}
+signer_key = {c["key"]}
 signer_digest = sha256
 default_policy = 1.2.3.4.1
 digests = sha256
@@ -83,8 +91,8 @@ ess_cert_id_alg = sha256
 
     def token_b64(self, digest_hex):
         q, r = os.path.join(self.d, "q.tsq"), os.path.join(self.d, "r.tsr")
-        subprocess.run(["openssl", "ts", "-query", "-digest", digest_hex, "-sha256", "-cert", "-out", q], check=True, capture_output=True)
-        subprocess.run(["openssl", "ts", "-reply", "-config", self.cnf, "-queryfile", q, "-out", r], check=True, capture_output=True)
+        subprocess.run([self.openssl, "ts", "-query", "-digest", digest_hex, "-sha256", "-cert", "-out", q], check=True, capture_output=True)
+        subprocess.run([self.openssl, "ts", "-reply", "-config", self.cnf, "-queryfile", q, "-out", r], check=True, capture_output=True)
         with open(r, "rb") as f:
             return base64.b64encode(f.read()).decode()
 

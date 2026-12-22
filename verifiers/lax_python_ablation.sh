@@ -7,7 +7,8 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd); rc_all=0
 PY=${PYTHON:-python3}   # 1.11.0: the interpreter by name where `python3` is not one (Windows: `python`)
 for L in file_json jwt_json b64url jwk_len; do
-  T=$(mktemp -d); cp -r "$ROOT"/. "$T"; cd "$T"
+  # never patch in place: without the copy (mktemp or cp failed) `cd ""` would stay in $ROOT and the ablation would edit it
+  T=$(mktemp -d) && cp -r "$ROOT"/. "$T" && cd "$T" || { echo "cannot make the copy to ablate"; exit 1; }
   "$PY" - "$L" <<'PY'
 import sys; L = sys.argv[1]
 with open("ap2_evidence.py", encoding="utf-8", newline="") as fh:
@@ -21,11 +22,11 @@ assert len(s) != n, "ablation anchor not found: " + L
 with open("ap2_evidence.py", "w", encoding="utf-8", newline="") as fh:
     fh.write(s)
 PY
-  if ! "$PY" -c "import ap2_evidence" 2>/dev/null; then echo "  -> $L: the patched module does not import — a botched ablation, not a measurement"; rc_all=1; cd "$ROOT"; rm -rf "$T"; continue; fi
+  if ! "$PY" -c "import ap2_evidence" 2>/dev/null; then echo "  -> $L: the patched module does not import — a botched ablation, not a measurement"; rc_all=1; cd "$ROOT"; rm -rf "${T:?}"; continue; fi
   "$PY" -B -m unittest test_ap2_conformance > "$T/ablation.log" 2>&1; rc=$?
   printf "%-10s %s  %s\n" "$L" "$(tail -1 "$T/ablation.log")" "$(grep -E '^(FAIL|ERROR):' "$T/ablation.log" | sed 's/ (.*//' | sort -u | tr '\n' ' ')"
   if [ $rc -eq 0 ]; then echo "  -> GREEN: layer $L is not measured by the suite"; rc_all=1; fi
-  cd "$ROOT"; rm -rf "$T"
+  cd "$ROOT"; rm -rf "${T:?}"
 done
 if [ $rc_all -eq 0 ]; then echo "ablation: every strict layer RED alone, as required"; else echo "ablation: a layer stayed GREEN"; fi
 exit $rc_all

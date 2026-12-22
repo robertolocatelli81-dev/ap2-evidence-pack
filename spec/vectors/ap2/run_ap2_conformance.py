@@ -27,13 +27,13 @@ import glob
 import json
 import os
 import re
-import shutil
 import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _OPENCORE = os.path.abspath(os.path.join(_HERE, "..", "..", ".."))
 sys.path.insert(0, _OPENCORE)
 import ap2_evidence as ap2  # noqa: E402
+from ap2_nucleo.programs import which_absolute  # noqa: E402
 
 if __name__ == "__main__" and not os.environ.get("PYTHONIOENCODING"):   # 1.11.0: UTF-8 output on every system, as the receipts (Windows
     for _s in (sys.stdout, sys.stderr):       # gives a pipe the ANSI code page: "§" was 0xA7, undecodable by the caller)
@@ -75,12 +75,25 @@ def _no_duplicate_keys(pairs):
     return dict(pairs)
 
 
+def _have_tool(name: str) -> bool:
+    """The tool is on an absolute folder of PATH (which_absolute: never the current folder, where Windows looks first);
+    a name that is not a bare program name is no tool there."""
+    try:
+        return which_absolute(name) is not None
+    except ValueError:
+        return False
+
+
+def _no_constant(name):
+    raise ValueError(f"non-JSON constant {name} (RFC 8259 has no NaN or Infinity)")
+
+
 def _load_expected(path: str, name: str):
     if not os.path.isfile(path):   # a FIFO would block, a directory would be a traceback
         raise VectorSetError(f"{name}: the expected file is not a regular file")
     try:
         with open(path, encoding="utf-8") as f:
-            return json.load(f, object_pairs_hook=_no_duplicate_keys)
+            return json.load(f, object_pairs_hook=_no_duplicate_keys, parse_constant=_no_constant)
     except (OSError, ValueError) as e:   # UnicodeDecodeError and JSONDecodeError are ValueErrors
         raise VectorSetError(f"{name}: unreadable expected file ({type(e).__name__}: {e}) (SPEC §7)") from None
 
@@ -236,7 +249,7 @@ def run(verify_fn=None, honour_requirements: bool = True, backends=None, vector_
             raise VectorSetError(f"{name}: the pack is not a regular file")
         # 1.6.0: `tools` ({name: bool}) states the tools the verifier under test can use when it is not the reference (the JS
         # verifier calls no openssl: its vectors that need openssl are SKIP, never a pass and never a disagreement)
-        missing = [t for t in exp.get("requires", []) if not (shutil.which(t) if tools is None else tools.get(t, False))]
+        missing = [t for t in exp.get("requires", []) if not (_have_tool(t) if tools is None else tools.get(t, False))]
         missing += [b for b in exp.get("requires_backend", []) if not have[b]]
         if "payments" in exp.get("report", {}) and payments_fn is None:
             results.append({"vector": name, "status": "SKIP", "note": "no payment evaluation (SPEC §14) in this verifier — NOT verified"})

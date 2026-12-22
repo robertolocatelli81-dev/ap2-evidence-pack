@@ -38,7 +38,11 @@ if __name__ == "__main__" and not os.environ.get("PYTHONIOENCODING"):   # 1.11.0
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VECTOR = os.path.join(ROOT, "spec", "vectors", "ap2", "valid_signed.json")
 PY = [sys.executable, os.path.join(ROOT, "ap2_evidence.py"), "verify"]
-JS = ["node", os.path.join(ROOT, "verifiers", "js", "ap2-verify.mjs")]
+sys.path.insert(0, ROOT)
+from ap2_nucleo.programs import which_absolute  # noqa: E402
+
+NODE = which_absolute("node")   # never the current folder (Windows: shutil.which looks there first); None: not measured
+JS = [NODE, os.path.join(ROOT, "verifiers", "js", "ap2-verify.mjs")]
 
 # Four of these are the shapes that actually crashed the third stack, measured on its ten uncaught errors: `null`
 # ('NoneType' object is not iterable), a string and a list ('str'/'list' object has no attribute 'get', plus the two
@@ -149,10 +153,9 @@ def main(argv):
                   "cannot be trusted to see a crash, so nothing is measured")
             return 2
 
-        import shutil    # noqa: PLC0415
         # 1.11.0: without node (the CI cell that removes it) the reference alone is measured and the output says so; before,
         # every node run there was counted as a crash ("the process did not finish", 695 of 1390, exit 1)
-        vs = [("python", PY)] + ([("node", JS)] if shutil.which("node") else [])
+        vs = [("python", PY)] + ([("node", JS)] if NODE is not None else [])
         n, bad, skipped, unchanged, usage = run(vs, base, types, tmp)
         print(f"{n} hostile mutations of {len(field_paths(base))} fields x {len(types)} types, "
               f"{'two verifiers each' if len(vs) == 2 else 'the reference alone (node absent)'} "

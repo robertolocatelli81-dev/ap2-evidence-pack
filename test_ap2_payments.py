@@ -396,8 +396,8 @@ class Payments(unittest.TestCase):
                            ([dict(ok, quantity="1")], "items[0]"), ([dict(ok, quantity=True)], "items[0]"), ([dict(ok, z=1)], "items[0].z")):
             r = self.ev({"vct": "mandate.checkout.open.1", "constraints": [{"type": "checkout.line_items", "items": items}]}, [(cc, 1700000000)], family="checkout")
             x = r["evaluations"][0]["results"][-1]
-            want = ("constraints[0]", "closed_malformed") if why is None else ("constraints[0]." + why, "unknown_name" if why.endswith(".z") else "constraint_malformed")
-            self.assertEqual((x["at"], x["reason"]), want, items)
+            want = ("constraints[0]", "contradicted", "closed_malformed") if why is None else ("constraints[0]." + why, *(("not_evaluated", "unknown_name") if why.endswith(".z") else ("contradicted", "constraint_malformed")))
+            self.assertEqual((x["at"], x["state"], x["reason"]), want, items)
 
     def test_a_hidden_closed_member_is_not_a_missing_one(self):
         usk, ujwk = _make_signer(); ask, ajwk = _make_signer()

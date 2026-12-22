@@ -39,6 +39,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 import ap2_evidence as ap2  # noqa: E402
+from ap2_nucleo.programs import which_absolute  # noqa: E402
 
 if __name__ == "__main__" and not os.environ.get("PYTHONIOENCODING"):   # 1.11.0: UTF-8 output on every system, as the receipts (Windows
     for _s in (sys.stdout, sys.stderr):       # gives a pipe the ANSI code page: "§" was 0xA7, undecodable by the caller)
@@ -60,7 +61,10 @@ def _sdk():
     except Exception:                                # noqa: BLE001
         globals()["SDJWT_VERSION"] = "unknown"
     repo = os.path.abspath(os.path.join(p, "..", "..", ".."))
-    r = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True, encoding="utf-8")
+    git = which_absolute("git")   # never the current folder (Windows: shutil.which looks there first)
+    if git is None:
+        sys.exit("git not found on an absolute folder of PATH: the SDK commit cannot be read")
+    r = subprocess.run([git, "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True, encoding="utf-8")
     return sdk_sdjwt, JWK, (r.stdout.strip()[:12] or "unknown")
 
 
@@ -170,6 +174,8 @@ DECLARED_WE_ACCEPT = {
 
 
 def _issuer_has_cnf_jwk(compact):
+    """True / False: the issuer payload carries cnf.jwk or not; None when the token is unreadable (never the declared case:
+    declared_we_accept asks for `is False`)."""
     try:
         cnf = ap2.parse_sd_jwt(compact)["payload"].get("cnf")
     except Exception:   # noqa: BLE001 — unreadable: not the declared case
@@ -305,8 +311,9 @@ def closed_layer_decision(under, under_src, their):
 def _verify_obj(ev):
     import tempfile    # noqa: PLC0415
     fd, path = tempfile.mkstemp(suffix=".json")
+    os.close(fd)   # reopened by name: no descriptor left open when the writer cannot be made
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
             json.dump(ev, fh)
         return ap2.verify_evidence(path)
     finally:
@@ -625,9 +632,10 @@ def interop_controls(sdk_sdjwt, JWK, base_pack):
         from differential_oracle import rehash   # noqa: PLC0415
         import tempfile     # noqa: PLC0415
         fd, path = tempfile.mkstemp(suffix=".json")
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(rehash(ev), fh)
+        os.close(fd)   # reopened by name: no descriptor left open when the writer cannot be made
         try:
+            with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                json.dump(rehash(ev), fh)
             r = ap2.verify_evidence(path)
         finally:
             os.unlink(path)

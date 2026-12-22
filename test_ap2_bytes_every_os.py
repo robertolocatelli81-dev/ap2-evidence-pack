@@ -301,6 +301,22 @@ class Bytes(unittest.TestCase):
         if os.name == "posix":   # on Windows a mode sets only the read-only attribute
             self.assertEqual((stat.S_IMODE(os.stat(p).st_mode), stat.S_IMODE(os.stat(t).st_mode)), (0o640, 0o700))
 
+    def test_three_writes_give_three_names(self):
+        """The test above fakes secrets.token_hex: a constant name or os.urandom(0) behind it would pass there. Here the
+        names are drawn for real: three files and three directories, three different names each, every one the prefix
+        and 16 lowercase hexadecimal digits (token_hex(8)), in the directory asked for."""
+        import re
+        files = []
+        for _ in range(3):
+            fd, p = A._create_exclusive(self.d, ".ap2-stamp-", 0o600)
+            os.close(fd)
+            files.append(p)
+        dirs = [A._private_tmpdir("ap2-x-", self.d) for _ in range(3)]
+        for got, pat in ((files, r"\.ap2-stamp-[0-9a-f]{16}\.tmp"), (dirs, r"ap2-x-[0-9a-f]{16}")):
+            self.assertEqual(len(set(got)), 3, got)
+            self.assertEqual([os.path.dirname(x) for x in got], [self.d] * 3)
+            self.assertEqual([x for x in got if not re.fullmatch(pat, os.path.basename(x))], [])
+
     def test_on_windows_a_name_where_anything_is_counts_as_taken_and_is_not_opened(self):
         """Windows has no O_NOFOLLOW: O_CREAT|O_EXCL at a link to a name that does not exist creates that name, and a
         folder at the name is PermissionError, not "taken" (measured on Windows by the common core's CI before the

@@ -617,7 +617,7 @@ class TestRules(PackCase):
         self.check(PAY, lambda r: r["constraints"].append(copy.deepcopy(EX_BUDGET)), [])
         self.check(PAY, lambda r: r["constraints"].append({"type": "payment.amount_range", "currency": "USD", "max": 100}), [])
         e = self.check(PAY, lambda r: r["constraints"].append({"type": "com.example.velocity", "per_day": 1}), [])
-        self.assertEqual([x["reason"] for x in e["reported"]], ["unknown_constraint_added"])   # AP2: unknown = failing evaluation
+        self.assertEqual((e["state"], [x["reason"] for x in e["reported"]]), ("verified", ["unknown_constraint_added"]))   # AP2: unknown = failing evaluation
         self.check(PAY, lambda r: r["constraints"].append(copy.deepcopy(EX_RECURRENCE)), [("not_evaluated", "recurrence_added")])
         self.check(PAY, lambda r: r["constraints"].append({"type": "payment.budget", "currency": "USD", "max": "1"}), [("contradicted", "malformed")])
         self.check(PAY, lambda r: r["constraints"].append({"type": "payment.budget", "currency": "USD", "max": 1, "per": "day"}), [("not_evaluated", "unknown_name")])

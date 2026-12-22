@@ -22,6 +22,7 @@ sys.path.insert(0, _HERE)
 import make_vectors_closed_schema as cs  # noqa: E402
 
 sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..", "..", "..")))
+from cryptography.exceptions import UnsupportedAlgorithm  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import mldsa  # noqa: E402
 from test_ap2_evidence import _disclosure  # noqa: E402
 from test_ap2_mandate_type import Mandates  # noqa: E402
@@ -263,6 +264,11 @@ def payment_vectors():
 
 
 def main() -> int:
+    try:   # before any file is written: a cryptography with the mldsa module but not the algorithm (47.0.0) cannot build them
+        mldsa.MLDSA65PrivateKey.generate()
+    except UnsupportedAlgorithm as e:
+        print(f"ML-DSA-65 is not available here ({e}): the 1.12.0 vectors are not rebuilt (nothing written)", file=sys.stderr)
+        return 2
     mandate_type_vectors()
     status_vectors()
     mldsa_vectors()

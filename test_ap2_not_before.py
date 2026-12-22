@@ -621,7 +621,8 @@ class TestPairRules(unittest.TestCase):
         self.check(lambda p: p.update(period=30000), "chain_inconsistent")
         ps = copy.deepcopy(self.ps)
         ps[0]["signatureValue"] = ("0" if ps[0]["signatureValue"][0] != "0" else "1") + ps[0]["signatureValue"][1:]
-        self.assertEqual(NB.verify_pair(ps[1], ps[0], self.pem, self.pin)["reason"], "previous_pulse_signature_invalid")
+        r = NB.verify_pair(ps[1], ps[0], self.pem, self.pin)
+        self.assertEqual((r["ok"], r["reason"]), (False, "previous_pulse_signature_invalid"))
 
 
 if __name__ == "__main__":

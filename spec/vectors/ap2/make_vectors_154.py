@@ -100,12 +100,12 @@ def write_vectors() -> None:
 def unmeasurable_here() -> list:
     """1.11.0: vectors whose `requires` names a tool absent on this machine (openssl): the reference cannot reproduce them
     here with or without the backend, so their dependence is not measured here (a machine with the tool measures it)."""
-    import shutil
+    from ap2_nucleo.programs import which_absolute   # never the current folder (Windows: shutil.which looks there first)
     out = []
     for f in sorted(os.listdir(_HERE)):
         if f.endswith(".expected.json"):
             with open(os.path.join(_HERE, f), encoding="utf-8") as fh:
-                if any(not shutil.which(t) for t in json.load(fh).get("requires", [])):
+                if any(which_absolute(t) is None for t in json.load(fh).get("requires", [])):
                     out.append(f[:-len(".expected.json")])
     return out
 

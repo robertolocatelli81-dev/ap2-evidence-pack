@@ -19,6 +19,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import ap2_evidence as ap2  # noqa: E402
+from ap2_nucleo.programs import which_absolute  # noqa: E402
 
 M1 = {"id": "m1", "name": "Merchant One", "website": "https://m1.example"}
 PI = {"id": "pi-1", "type": "card"}
@@ -97,11 +98,14 @@ def main(argv):
     n = int(argv[argv.index("--n") + 1]) if "--n" in argv else 400
     rnd = random.Random(1203)
     cases = [gen(rnd) for _ in range(n)]
+    node = which_absolute("node")   # never the current folder (Windows: shutil.which looks there first)
+    if node is None:
+        print("node absent: the rivals cannot be measured"); return 2
     with tempfile.TemporaryDirectory() as d:
         p = os.path.join(d, "cases.json")
         with open(p, "w", encoding="utf-8") as f:
             json.dump(cases, f)
-        out = subprocess.run(["node", os.path.join(HERE, "js", "payment_rivals.mjs"), nm, p], capture_output=True, text=True, timeout=600, encoding="utf-8")
+        out = subprocess.run([node, os.path.join(HERE, "js", "payment_rivals.mjs"), nm, p], capture_output=True, text=True, timeout=600, encoding="utf-8")
     if out.returncode:
         print(out.stderr[-2000:]); return 2
     rivals = json.loads(out.stdout)

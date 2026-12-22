@@ -17,11 +17,14 @@ try:
 except ImportError:   # non-POSIX: the file-object cases then run without a per-child memory bound
     resource = None
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from ap2_nucleo.programs import which_absolute  # noqa: E402
+
+NODE = which_absolute("node")   # never the current folder (Windows: shutil.which looks there first); None: main() stops
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 # positive control: point either verifier at an OLDER checkout (git worktree) — the cases must turn red there
 PY = [sys.executable, "-B", os.path.join(os.environ.get("AP2_ORACLE_PY_ROOT", ROOT), "ap2_evidence.py"), "verify"]
-JS = ["node", os.environ.get("AP2_ORACLE_JS", os.path.join(HERE, "js", "ap2-verify.mjs"))]
+JS = [NODE, os.environ.get("AP2_ORACLE_JS", os.path.join(HERE, "js", "ap2-verify.mjs"))]
 # r5: the ELEVEN normative fields of SPEC §6, not the seven of 1.1.0 r1 — `producer_present`, `producer_trusted`,
 # `rfc3161_claimed` and `self_asserted_only` were never compared on the hostile files, and one of them (the sorted
 # `provenance_classes` behind self_asserted_only) really did diverge (code point vs UTF-16 code unit).
@@ -193,7 +196,7 @@ def openssl_vector_divergence(policy, py, js):
     every other compared field must be equal. (The reference's own verdict on these vectors is checked by the conformance
     runner against the expected file.)"""
     if "trust_anchor" in policy:
-        return js == ("USAGE",) and py[0] in (True, False)
+        return js == ("USAGE",) and isinstance(py[0], bool)
     if "tsa_cert" not in policy or len(js) != len(py) or js[20] != py[20] or js[21] != py[21]:
         return False
     sj, sp = dict((k, (a, b)) for k, a, b in js[22]), dict((k, (a, b)) for k, a, b in py[22])
@@ -614,7 +617,7 @@ def payments_parity(d):
     man = os.path.join(d, "pay_manifest.json")
     with open(man, "w", encoding="utf-8") as fh:
         json.dump([{"name": n, "path": p, "flags": []} for n, p in entries], fh)
-    out = subprocess.run(["node", os.path.join(HERE, "js", "payments_many.mjs"), JS[1], man], capture_output=True, text=True, timeout=600, encoding="utf-8")
+    out = subprocess.run([NODE, os.path.join(HERE, "js", "payments_many.mjs"), JS[1], man], capture_output=True, text=True, timeout=600, encoding="utf-8")
     js = json.loads(out.stdout) if out.returncode == 0 else {}
     for n, p in entries:
         yield n, ap2.evaluate_payments(p), js.get(n, {"crash": out.stderr[-200:]})
@@ -668,14 +671,19 @@ def _v112_cases(d, w):
 
 
 def _mldsa_cases(d, w):
-    """1.12.0 — SPEC §2.4: ML-DSA-65 issuer signatures (RFC 9964), built and mutated; none without the backend here."""
+    """1.12.0 — SPEC §2.4: ML-DSA-65 issuer signatures (RFC 9964), built and mutated; none without the backend here: {}
+    when cryptography has no mldsa module, or has it without the algorithm (cryptography 47.0.0: UnsupportedAlgorithm)."""
     try:
         from cryptography.hazmat.primitives.asymmetric import mldsa
     except ImportError:
         return {}
+    from cryptography.exceptions import UnsupportedAlgorithm
     import ap2_evidence as ap2
     from test_ap2_evidence import _b64u
-    sk = mldsa.MLDSA65PrivateKey.generate()
+    try:
+        sk = mldsa.MLDSA65PrivateKey.generate()
+    except UnsupportedAlgorithm:
+        return {}
     jwk = {"kty": "AKP", "alg": "ML-DSA-65", "pub": _b64u(sk.public_key().public_bytes_raw())}
 
     def tok(header, payload):
@@ -1146,7 +1154,7 @@ def nb_function_parity(d):
         job = os.path.join(d, "nb_job.json")
         with open(job, "w", encoding="utf-8") as fh:
             json.dump({"pack": pth, "window": win, "disclosures": dl}, fh)
-        out = subprocess.run(["node", os.path.join(os.path.dirname(JS[1]), "nb_parity.mjs"), job], capture_output=True, text=True, timeout=120, encoding="utf-8")
+        out = subprocess.run([NODE, os.path.join(os.path.dirname(JS[1]), "nb_parity.mjs"), job], capture_output=True, text=True, timeout=120, encoding="utf-8")
         try:
             js = json.loads(out.stdout)
         except ValueError:
@@ -1173,7 +1181,7 @@ CLI = {"cli-no-path": [], "cli-unknown-flag": ["V", "--no-such"], "cli-two-posit
 
 
 def main():
-    if not shutil.which("node"):
+    if NODE is None:
         print("node absent: the JS verifier cannot be measured"); return 2
     tmp = tempfile.mkdtemp(); diffs = 0; n = 0
     try:

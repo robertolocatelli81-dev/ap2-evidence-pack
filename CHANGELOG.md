@@ -87,6 +87,20 @@ day, and a key of the path under which anyone signs is refused (rules 5 and 6 of
 - CI and tools: ruff 0.17.8 in the static job (0.15.12 was two minor versions behind and no entry of `SOURCES.json`
   watched it; now one of `kind: pypi` does). The generators of the vectors, of the samples and three tools open their
   text files with `newline="\n"` (17 places), so that Python's text mode does not write CRLF on Windows.
+- Tools and tests (not in the wheel), the findings of a check of repeated classes of defects, all closed:
+  - `verifiers/lax_python_ablation.sh`: when `mktemp` failed, `cd ""` stayed in the checkout and the ablation edited
+    the real `ap2_evidence.py`, then exited 0 (measured on 2915a92 with `TMPDIR=/nonexistent`: sha256 `6672bec3…` ->
+    `a09807a0…`, exit 0). Now exit 1 and the file untouched.
+  - `spec/vectors/ap2/make_vectors_1120.py`: with a `cryptography` that has `mldsa` but not the algorithm it rewrote
+    30 files and then failed; it now tries first and exits 2 having written nothing.
+  - `node`, `git`, `openssl`, `bash` and `ps` are found with the core's `which_absolute` in the tools and in
+    `_ap2_platform.py` (never the current folder); Windows' `icacls` by its full path in System32.
+  - `_ap2_platform.cpu_seconds`: a process that ends between open() and read() of `/proc/<pid>/stat` is the promised
+    `OSError`, not an `IndexError` (new `test_ap2_platform_helpers.py`, 4 tests; on 2915a92 two end in an error).
+  - `run_ap2_conformance.py` refuses NaN and Infinity in a vector set (`{"vector": NaN}` was read as `nan`); the
+    differential oracle reads a missing algorithm as no backend; a check of booleans no longer takes 1 or 1.0;
+    three test files assert the state with the reason; `test_three_writes_give_three_names` (new).
+  - `.classi_ok`: 18 findings that are not defects, each with its measured reason.
 - SPEC §15.2, sources: on 2026-12-21 IT-Wallet's `remote-flow.rst` changed at the head of `versione-corrente` (pull
   request #1245, commit 76d68bc, in no release on 2026-12-22): `transaction_data` an array of base64url strings as in
   OpenID4VP §5.1, `transaction_data_hashes_alg` in each object. That is the reading this check already makes; the check

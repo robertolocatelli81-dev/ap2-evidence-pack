@@ -490,11 +490,25 @@ def run_python(py_root, recs):
     return out
 
 
+def _node():
+    """node by which_absolute (never the current folder: on Windows shutil.which looks there first), from THIS checkout's
+    ap2_nucleo/programs.py loaded by its path: imported as a package it would be the one --py-root's ap2_evidence sees."""
+    import importlib.util  # noqa: PLC0415
+    spec = importlib.util.spec_from_file_location("_ap2_programs_of_this_checkout", os.path.join(ROOT, "ap2_nucleo", "programs.py"))
+    programs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(programs)
+    node = programs.which_absolute("node")
+    if node is None:
+        raise RuntimeError("node absent: not found on an absolute folder of PATH (use --no-js)")
+    return node
+
+
 def run_js(js_path, recs, d):
+    node = _node()
     manifest = os.path.join(d, "manifest.json")
     with open(manifest, "w", encoding="utf-8") as f:
         json.dump([{"name": r["name"], "path": r["path"], "flags": r["flags"]} for r in recs], f)
-    p = subprocess.run(["node", VERIFY_MANY, js_path, manifest], capture_output=True, text=True, timeout=1800, encoding="utf-8")
+    p = subprocess.run([node, VERIFY_MANY, js_path, manifest], capture_output=True, text=True, timeout=1800, encoding="utf-8")
     if p.returncode != 0:
         raise RuntimeError("verify_many failed: " + p.stderr[-800:])
     return json.loads(p.stdout)
