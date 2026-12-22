@@ -560,6 +560,32 @@ def _nested(n):
     return "[" * n + "]" * n
 
 
+class PrivateDirectory(unittest.TestCase):
+    def test_it_is_the_core_s_and_this_user_s_alone(self):
+        """1.14.0: _private_tmpdir is private_tmpdir of the core (ap2_nucleo/files.py). POSIX: mode 0700 under any umask.
+        Windows: one entry in the access list, this user's, none inherited (icacls marks an inherited one with "(I)");
+        up to 1.13.0 the directory took the list of the folder above on Python before 3.9.20, 3.11.10 and 3.12.4."""
+        import stat
+        with mock.patch.object(A._nucleo_files, "private_tmpdir", return_value="made") as core:
+            self.assertEqual(A._private_tmpdir("ap2-x-", "base"), "made")
+        core.assert_called_once_with("ap2-x-", "base")
+        with tempfile.TemporaryDirectory() as d:
+            old = os.umask(0) if os.name != "nt" else None
+            try:
+                t = A._private_tmpdir("ap2-x-", d)
+            finally:
+                if old is not None:
+                    os.umask(old)
+            self.assertEqual(os.path.dirname(t), d)
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(os.stat(t).st_mode), 0o700)
+            else:
+                import _ap2_platform as P
+                acl = P.acl(t)
+                self.assertNotIn("(I)", acl, acl)
+                self.assertEqual(len([line for line in acl.splitlines() if ":(" in line]), 1, acl)
+
+
 class Nesting(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp(prefix="ap2depth_")

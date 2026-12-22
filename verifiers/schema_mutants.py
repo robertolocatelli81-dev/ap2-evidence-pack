@@ -614,7 +614,7 @@ def run(quick=True, py_root=ROOT, js=JS_DEFAULT, keep=False, out_json=None, log=
         res = {"ok": ok, "quick": quick, "mutations": len(muts), "sources": len(recs) - len(muts), "per_class": per_class, "unmet": unmet, "silent": silent_n,
                "disagreements": len(diffs), "py_root": py_root, "js": js}
         if out_json:
-            with open(out_json, "w", encoding="utf-8") as f:
+            with open(out_json, "w", encoding="utf-8", newline="\n") as f:
                 json.dump({**res, "records": recs, "receipts": {"py": py, "js": jsr}, "diffs": [(n, list(map(str, p_)), list(map(str, j_))) for n, p_, j_ in diffs]}, f, indent=1, default=str)
         if keep:
             log("corpus kept in", d)

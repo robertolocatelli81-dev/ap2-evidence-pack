@@ -75,6 +75,7 @@ for _pqc in ("pqcrypto", "ap2_pqcrypto"):        # the clone has pqcrypto/; the 
         sys.path.insert(0, os.path.join(_HERE, _pqc))
         break
 import sigsuite as _sigsuite  # noqa: E402  (crypto-agile hybrid classical + ML-DSA-65 producer signatures)
+from ap2_nucleo import files as _nucleo_files  # noqa: E402  (1.14.0: private_tmpdir)
 from ap2_nucleo import openssl as _nucleo_openssl  # noqa: E402  (1.13.0: the copy of omega-nucleo-comune, 0.9.0 from 1.14.0, beside this file)
 try:   # SPEC §12, 1.8.0: the NIST Beacon pulse check. A copy of this file without it (cryptovalid-opencore vendors
     import ap2_nist_beacon as _nb  # noqa: E402  ap2_evidence.py alone) reads every pack but one with `not_before`
@@ -1538,13 +1539,14 @@ SECOND_RUN = ("weak_key",)   # rule 6 of omega-nucleo-comune 0.9.0, a closed lis
 
 
 def _refused_note(left: List[str]) -> str:
-    """the note for reasons left out that are not `weak_key`: on no day, and no second run. Each under 160 characters:
-    the key-id check keeps the last 160"""
+    """the note for reasons left out that are not `weak_key`, when the check on the certificates kept is refused: on no
+    day, and no second run, so "given" and not "of the path" (a certificate left out may be off it). Each under 160
+    characters: the key-id check keeps the last 160"""
     if "eddsa_point" in left:
-        return ("a certificate of the path holds an Ed25519 or Ed448 key under which anyone signs (eddsa_point; SPEC §3.2, "
+        return ("a certificate given holds an Ed25519 or Ed448 key under which anyone signs (eddsa_point; SPEC §3.2, "
                 "rule 6 of omega-nucleo-comune 0.9.0)")
     if "rsa_key" in left:
-        return ("a certificate of the path holds an RSA key that fails NIST SP 800-89 5.3.3 (rsa_key; SPEC §3.2, rule 6 of "
+        return ("a certificate given holds an RSA key that fails NIST SP 800-89 5.3.3 (rsa_key; SPEC §3.2, rule 6 of "
                 "omega-nucleo-comune 0.9.0)")
     other = sorted(set(left) - set(SECOND_RUN) - {"not_read"})
     if other:   # a reason of a later core
@@ -1788,11 +1790,11 @@ def _verify_x5c_chain(x5c: List[str], trust_anchor: str, at_time: Optional[str] 
         leaf_left = _admitted_ders(chain[:1], day)[1]
         anchors, out = _admitted_anchors(exe, trust_anchor, day, d)
         left += leaf_left + out
-        if set(left) - set(SECOND_RUN):   # nucleo 0.9.0: a second run only when every reason is weak_key
-            if diag is not None:
-                diag["weak"] = _refused_note(left)
-            return False
         r = check(anchors, kept) if anchors is not None and not leaf_left else None
+        if (r is None or not passed(r)) and set(left) - set(SECOND_RUN):   # nucleo 0.9.0: refused on what was kept, and a
+            if diag is not None:                                         # reason left out that is not weak_key: the answer,
+                diag["weak"] = _refused_note(left)                       # with no second run
+            return False
         if (r is None or not passed(r)) and left:   # the files as given: passing there = a key not admitted on the path
             r = check(trust_anchor, chain[1:])
             if passed(r):
@@ -2487,7 +2489,7 @@ def weak_token_signature(der, *, at):
     """SPEC §3.2 (1.13.0): why the token's own signature is not taken, or None. `der` is a TimeStampResp or its token. The
     rule and its DER reader are omega-nucleo-comune's weak_token_signature, the unmodified copy in ap2_nucleo/ (rule 5:
     every SignerInfo read as DER, its digestAlgorithm one of the ten SHA-2 and SHA-3 identifiers; `-auth_level 1` looks
-    at the certificates, not at this digest). 1.14.0 (core 0.8.0): `at`, "YYYY-MM-DD", the day of the check, required:
+    at the certificates, not at this digest). 1.14.0 (core 0.9.0; from its 0.8.0): `at`, "YYYY-MM-DD", the day of the check, required:
     SHA-224 is admitted before 2029-01-01, SHA-512/224 and SHA3-224 on no day. Here the token is only put back in a
     reply, which is what it reads."""
     try:
@@ -2848,9 +2850,9 @@ def key_id_token_problem(der, digest_hex, ca_file, at, tmp, exe=None, *, day=Non
     signer_left = _admitted_ders([signer], day)[1]
     anchors, out = _admitted_anchors(exe, ca_file, day, tmp)
     left += signer_left + out
-    if set(left) - set(SECOND_RUN):   # nucleo 0.9.0: the signer named by its key identifier, the same rule
-        return _refused_note(left)
     r = check(anchors, kept) if anchors is not None and not signer_left else None
+    if (r is None or r.returncode != 0) and set(left) - set(SECOND_RUN):   # nucleo 0.9.0: the signer named by its key
+        return _refused_note(left)                                         # identifier, the same rule
     if (r is None or r.returncode != 0) and left:   # the files as given: passing there = a key not admitted on the path
         r = check(ca_file, certs)
         if r.returncode == 0:
@@ -2975,10 +2977,10 @@ def _verify_rfc3161(tsr_b64: str, expected_digest_hex: str, timeout: int = 15, t
         left = ["not_read"] if kept is None else list(kept[1])
         anchors, more = _admitted_anchors(exe, tsa_cert, day, d)
         left += more
-        if set(left) - set(SECOND_RUN):   # nucleo 0.9.0: a second run only when every reason is weak_key
-            out["tsa_verified"], out["tsa_note"] = False, _refused_note(left)
-            return out
         r = check(anchors, kept[0]) if anchors is not None and kept is not None else None
+        if (r is None or not passed(r)) and set(left) - set(SECOND_RUN):   # nucleo 0.9.0: refused on what was kept, and a
+            out["tsa_verified"], out["tsa_note"] = False, _refused_note(left)   # reason left out that is not weak_key
+            return out
         if (r is None or not passed(r)) and left:   # the files as given: passing there = a key not admitted on the path
             r = check(tsa_cert, tsr)
             if passed(r):
@@ -3028,18 +3030,11 @@ def _create_exclusive(d: str, prefix: str, mode: int):
 
 def _private_tmpdir(prefix: str, base: Optional[str] = None) -> str:
     """tempfile.mkdtemp's job (a new directory, mode 0700, in the temporary directory) with the bound of _create_exclusive:
-    mkdtemp retries a PermissionError on Windows as mkstemp does (1.11.0)."""
-    import secrets
-    import tempfile
-    base = tempfile.gettempdir() if base is None else base
-    for _ in range(64):
-        p = os.path.join(base, prefix + secrets.token_hex(8))
-        try:
-            os.mkdir(p, 0o700)
-            return p
-        except FileExistsError:
-            continue
-    raise FileExistsError(errno.EEXIST, "64 unpredictable names in a row already taken", base)
+    mkdtemp retries a PermissionError on Windows as mkstemp does (1.11.0). 1.14.0: omega-nucleo-comune's private_tmpdir,
+    the unmodified copy in ap2_nucleo/, which on Windows also gives the directory an access list of this user alone:
+    os.mkdir applies mode 0700 there only from Python 3.9.20, 3.11.10, 3.12.4 and 3.13 (docs.python.org, os.mkdir, read
+    on 2026-12-22), and up to 1.13.0 the directory, with the anchors openssl is given, took the list of the folder above."""
+    return _nucleo_files.private_tmpdir(prefix, base)
 
 
 def _fchmod(fd: int, path: str, mode: int) -> None:
@@ -6313,11 +6308,11 @@ def _main(argv: Optional[List[str]] = None) -> int:
 
         def _read(flag, path, as_json=False):
             shown = repr(path) if flag == "artifact" else "the file given"   # 1.11.2: a key given in place of its file's name is not repeated
-            try:
-                with open(path, encoding="utf-8") as f:
-                    text = f.read(MAX_EVIDENCE_BYTES + 1)   # 1.12.0: bounded (a device read until memory ran out); no pack holds more
+            try:   # 1.14.0: a regular file only, opened without blocking (a FIFO was waited on for ever, and read(bound)
+                # reserved 64 MiB for a file of 7 bytes); at most 4 bytes a character, and the line ends open() gave
+                text = _read_option_file(path, 4 * MAX_EVIDENCE_BYTES).decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
             except OSError as e:
-                p.error(f"{flag}: cannot read {shown} ({type(e).__name__})")
+                p.error(f"{flag}: cannot read {shown} ({str(e) if type(e) is OSError else type(e).__name__})")
             except ValueError as e:
                 p.error(f"{flag}: {shown} is not valid JSON ({e})")
             if len(text) > MAX_EVIDENCE_BYTES:

@@ -74,9 +74,9 @@ def _make_sd_jwt(sk, claims_open: dict, claims_sd: dict, jwk: dict) -> str:
 
 
 def _write(name: str, pack: dict, expected: dict) -> None:
-    with open(os.path.join(_HERE, f"{name}.json"), "w", encoding="utf-8") as f:
+    with open(os.path.join(_HERE, f"{name}.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump(pack, f, ensure_ascii=False, indent=1, sort_keys=True)
-    with open(os.path.join(_HERE, f"{name}.expected.json"), "w", encoding="utf-8") as f:
+    with open(os.path.join(_HERE, f"{name}.expected.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump(expected, f, ensure_ascii=False, indent=1, sort_keys=True)
 
 
@@ -138,7 +138,7 @@ def main() -> int:
 
     unpinned = copy.deepcopy(stripped)
     tmp = os.path.join(_HERE, "_unpinned.json")
-    with open(tmp, "w", encoding="utf-8") as f:
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
         json.dump(unpinned, f, ensure_ascii=False, indent=1, sort_keys=True)
     ap2.sign_evidence(tmp, identity=identity_b)
     with open(tmp, encoding="utf-8") as f:

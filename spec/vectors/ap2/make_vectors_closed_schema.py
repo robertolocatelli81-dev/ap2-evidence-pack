@@ -71,9 +71,9 @@ def _load(name):
 
 
 def _write(name: str, pack: dict, expected: dict) -> None:
-    with open(os.path.join(_HERE, f"{name}.json"), "w", encoding="utf-8") as f:
+    with open(os.path.join(_HERE, f"{name}.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump(pack, f, ensure_ascii=False, indent=1, sort_keys=True)
-    with open(os.path.join(_HERE, f"{name}.expected.json"), "w", encoding="utf-8") as f:
+    with open(os.path.join(_HERE, f"{name}.expected.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump(expected, f, ensure_ascii=False, indent=1, sort_keys=True)
 
 

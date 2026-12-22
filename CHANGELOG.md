@@ -46,11 +46,14 @@ day, and a key of the path under which anyone signs is refused (rules 5 and 6 of
   a root of `--tsa-cert` whose Ed25519 or Ed448 key is set to a point of small order, under which a TSA certificate is
   "signed" with R of small order and S = 0, and a root whose RSA modulus is the prime 2^3217 - 1, under which a TSA
   certificate is signed with d = e^-1 mod (n - 1), each without the root's private key, gave `tsa_verified: true` in
-  both forms of `sid`. Now `tsa_verified: false`, `tsa_note` "a certificate of the path holds an Ed25519 or Ed448 key
+  both forms of `sid`. Now `tsa_verified: false`, `tsa_note` "a certificate given holds an Ed25519 or Ed448 key
   under which anyone signs (eddsa_point; ...)" or "... an RSA key that fails NIST SP 800-89 5.3.3 (rsa_key; ...)", and
-  for an x5c leaf under such a root `chain_verified: false` with the same text. The second run on the files as given
-  (above) is made only when every key left out is `weak_key` (`SECOND_RUN`, a closed list): a key not read
-  (`not_read`), `eddsa_point`, `rsa_key` and a reason a later core adds are the answer, with no second run.
+  for an x5c leaf under such a root `chain_verified: false` with the same text. When the check on the certificates
+  kept is refused, the second run on the files as given (above) is made only when every key left out is `weak_key`
+  (`SECOND_RUN`, a closed list): a key not read (`not_read`), `eddsa_point`, `rsa_key` and a reason a later core adds
+  are the answer, with no second run; the note says "given" and not "of the path", since without that run a
+  certificate left out is not known to be on it. Such a certificate off the path, beside a path of admitted keys,
+  changes nothing, as a weak one (rule 6 of the core: measured, `test_a_key_anyone_signs_under_off_the_path`).
 - For who verifies packs made earlier: the format and every vector are unchanged (every certificate of the vectors is
   on P-256). A TSA path of RSA keys of 2048 bits verifies as before up to 2028-12-31 and is `tsa_verified: false` from
   2029-01-01, also for packs anchored before; an x5c chain of such keys stays `chain_verified: true` after that day when
@@ -68,7 +71,22 @@ day, and a key of the path under which anyone signs is refused (rules 5 and 6 of
   without `CV_ISO4217_LIST`, and no job set it. The static job now downloads list one from SIX (Pblshd 2026-09-17; `SOURCES.json` pins its sha256,
   so the weekly check names a new list) and runs the file with it, red when a test is skipped; no copy of the list is
   kept (NOTICE). Measured on 2026-12-22: with the list the three tests pass; with JPY renamed in it two fail; without
-  the variable the step is red.
+  the variable the step is red, and with JPY renamed the step is red too (its shell has no `pipefail`: the exit of the
+  tests is read from `PIPESTATUS`).
+- `build`: a FIFO given as the file of an artifact or of `--key` was waited on for ever (measured on 2026-12-22 on
+  9def94d: `build ev.json a=FIFO` had not ended after 15 s), as `--transaction-data` and `--merchant-key` were up to
+  1.12.0, and the read asked for 64 MiB at once. The file is now read as those are: a regular file only, opened without
+  blocking, exit 2 `cannot read ... (not a regular file)`; a directory and a device give that reason too (they gave
+  `IsADirectoryError` and `exceeds 67108864 characters`). The text read is the same (15 forms of file compared).
+- Security, Windows: the directory of the files openssl is given (the token, the anchors kept) and of the private copy
+  of a pack is now made by the core's `private_tmpdir` (`ap2_nucleo/files.py`), which gives it an access list of this
+  user alone. It was made by `os.mkdir(path, 0o700)`, a mode Windows applies only from Python 3.9.20, 3.11.10, 3.12.4
+  and 3.13 (docs.python.org, `os.mkdir`, read on 2026-12-22): before those it took the list of the folder above, the
+  user's own `%TEMP%` by default. Not measured on Windows here: the CI cells of Windows run the test
+  (`PrivateDirectory` in `test_ap2_bytes_every_os.py`). On POSIX nothing changes (mode 0700).
+- CI and tools: ruff 0.17.8 in the static job (0.15.12 was two minor versions behind and no entry of `SOURCES.json`
+  watched it; now one of `kind: pypi` does). The generators of the vectors, of the samples and three tools open their
+  text files with `newline="\n"` (17 places), so that Python's text mode does not write CRLF on Windows.
 - SPEC §15.2, sources: on 2026-12-21 IT-Wallet's `remote-flow.rst` changed at the head of `versione-corrente` (pull
   request #1245, commit 76d68bc, in no release on 2026-12-22): `transaction_data` an array of base64url strings as in
   OpenID4VP §5.1, `transaction_data_hashes_alg` in each object. That is the reading this check already makes; the check
@@ -76,7 +94,7 @@ day, and a key of the path under which anyone signs is refused (rules 5 and 6 of
 - `openssl verify` of the x5c chain and of the signer of a subjectKeyIdentifier token now also passes `-propquery ""`
   (OpenSSL 1.1.1 accepts SHA-1 at level 1 and does not know the option; those checks already needed OpenSSL 3.0 for
   `-no-CAstore`).
-- Tests: `test_ap2_path_keys.py` (new, 16 tests: each kind of key in each place of a TSA path, both forms of
+- Tests: `test_ap2_path_keys.py` (new, 17 tests: each kind of key in each place of a TSA path, both forms of
   `sid`, and of an x5c chain on three days; RSA of 1023, 1024, 1899, 1900, 2999 and 3000 bits, P-224, P-384, P-521,
   brainpoolP384r1/P512r1 and Ed448 on the days 2019-09-30, 2019-10-01, 2019-10-02, 2028-12-31, 2029-01-01, 2029-01-02;
   the TSA path at 2028-12-30 to 2029-01-02 and 2019-09-30/2019-10-01; weak certificates off the path and a weak twin; a
@@ -84,11 +102,14 @@ day, and a key of the path under which anyone signs is refused (rules 5 and 6 of
   and two certificates up, in the token and in the file of anchors, and at a proven time for certificates that have
   ended; the digest of the token judged before the keys, on a path of P-256 keys and on one that both rules refuse;
   an Ed25519 and an Ed448 root of small order and an RSA root of prime modulus, each with a certificate signed under
-  it without its private key, in the TSA path (both forms of `sid`) and as the root of an x5c leaf; the second run as a
-  closed list;
+  it without its private key, in the TSA path (both forms of `sid`) and as the root of an x5c leaf; such a root off the
+  path, in the file of anchors, in the token and in the x5c, beside a path that verifies and beside one that is
+  refused; the second run as a closed list;
   files with openssl trust settings; a refusal that stands; end to end with `issuer_identity`). On d8e59fb, the
-  first form of this release with the core 0.8.0, the three tests of the core 0.9.0 do not pass (two fail, one ends in
-  an error, `SECOND_RUN` not being there) and the other 13 pass. On c186b6f 11 of those 13 fail (with `_check_day` given to that module so that the test can fix the day; without it every test of this
+  first form of this release with the core 0.8.0, the four tests of the core 0.9.0 do not pass (two fail, two end in
+  an error, `SECOND_RUN` and the reason `eddsa_point` not being there) and the other 13 pass, once "0.8.0" in the notes
+  of that commit is written "0.9.0", the word these tests expect (with that commit as it is, nine of the 13 fail too,
+  on that word alone). On c186b6f 11 of those 13 fail (with `_check_day` given to that module so that the test can fix the day; without it every test of this
   file and of the next fails or ends in an error, the function not being there); the two that pass there are the
   controls (a refusal that stands, the table against its oracle). `test_two_certificates_of_one_ca` of
   `test_ap2_chain_digests.py` has the second certificate in the x5c too, in both orders (red on c186b6f for the one

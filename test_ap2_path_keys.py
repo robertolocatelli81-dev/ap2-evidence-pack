@@ -78,7 +78,7 @@ def admitted(kind, day):
     return True
 
 
-# kind -> admitted on TODAY, on LAST, on FIRST (rule 6 of the core 0.8.0)
+# kind -> admitted on TODAY, on LAST, on FIRST (rule 6 of the core 0.9.0)
 KINDS = {"rsa1024": (False, False, False), "secp256k1": (False, False, False), "rsa3072_e3": (False, False, False),
          "rsa2048": (True, True, False), "p256": (True, True, True), "rsa3072": (True, True, True),
          "bp256": (True, True, True), "ed25519": (True, True, True)}
@@ -368,7 +368,7 @@ class PathKeys(unittest.TestCase):
         certificate "signed" by R of small order, S = 0, by one without the root's key. With the core of 0.8.0 each was
         taken (OpenSSL 3.0.22). The root is given as it is, with its outer length not in the shortest form (openssl reads
         it), and in a block X509 CERTIFICATE; refused in the three checks, by the reason eddsa_point and not weak_key"""
-        note = ("a certificate of the path holds an Ed25519 or Ed448 key under which anyone signs (eddsa_point; SPEC §3.2, "
+        note = ("a certificate given holds an Ed25519 or Ed448 key under which anyone signs (eddsa_point; SPEC §3.2, "
                 "rule 6 of omega-nucleo-comune 0.9.0)")
         self.assertLess(len(note), 160)
         for alg, point in (("ed25519", bytes([1]) + bytes(31)), ("ed448", (1 << 455).to_bytes(57, "little"))):
@@ -403,7 +403,7 @@ class PathKeys(unittest.TestCase):
         signed with the exponent anyone computes, d = e^-1 mod (n - 1). 1.13.0 took each (OpenSSL 3.0.22). Refused in the
         three checks, by the reason rsa_key and not weak_key; the real chain passes"""
         core = A._nucleo_openssl
-        note = ("a certificate of the path holds an RSA key that fails NIST SP 800-89 5.3.3 (rsa_key; SPEC §3.2, rule 6 of "
+        note = ("a certificate given holds an RSA key that fails NIST SP 800-89 5.3.3 (rsa_key; SPEC §3.2, rule 6 of "
                 "omega-nucleo-comune 0.9.0)")
         self.assertLess(len(note), 160)
         n, e = 2 ** 3217 - 1, 65537
@@ -458,6 +458,9 @@ class PathKeys(unittest.TestCase):
             self.assertIn("(" + word + ";", A._refused_note(left), left)
             self.assertLess(len(A._refused_note(left)), 160)
         self.assertLess(len(A._refused_note(["x" * 400])), 160)
+        self.assertIn("a key that is not read, which openssl may read (not_read;", A._refused_note(["not_read", "weak_key"]))
+        self.assertIn("is refused (a_later_reason;", A._refused_note(["not_read", "a_later_reason", "weak_key"]))
+        self.assertIn("(eddsa_point;", A._refused_note(["rsa_key", "eddsa_point"]))   # both: the first of the two
         root, sub, tsa = self.chain("p256", "secp256k1", "p256")   # weak_key alone: the second run is made, and says so
         replies = self.tokens(tsa, [sub])
         self.assertEqual(self.tsa(replies, pem(root)), [(False, self.weak(TODAY))] * 2)
@@ -479,6 +482,39 @@ class PathKeys(unittest.TestCase):
         for _, why in got + [x5c]:
             self.assertIn("(a_later_reason;", why)
         self.assertFalse(x5c[0])
+
+    def test_a_key_anyone_signs_under_off_the_path(self):
+        """nucleo 0.9.0, rule 6: "a certificate of another key off the path changes nothing". An Ed25519 root of small
+        order that issued nothing here, beside the root of a path of P-256 keys (in the file of anchors, in the token, in
+        the x5c): verified, in the three checks, as with a weak key off the path. When the path itself is refused (another
+        root of the same name) the reason left out is the answer, and it says "given", not "of the path" """
+        note = ("a certificate given holds an Ed25519 or Ed448 key under which anyone signs (eddsa_point; SPEC §3.2, "
+                "rule 6 of omega-nucleo-comune 0.9.0)")
+        KEYS.pop(("ed25519", "aside"), None)
+        aside = cert("aside", "aside", "ed25519", "ed25519", "ca")
+        raw = key("ed25519", "aside").public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        self.assertEqual(der(aside).count(raw), 1)
+        forged = der(aside).replace(raw, bytes([1]) + bytes(31))
+        self.assertEqual(A._nucleo_openssl.path_key_problem([forged], at=TODAY)[0], "eddsa_point")   # the control
+        block = b"-----BEGIN CERTIFICATE-----\n" + base64.encodebytes(forged) + b"-----END CERTIFICATE-----\n"
+        inside = x509.load_der_x509_certificate(forged)
+        root, sub, tsa = self.chain()
+        lroot, lsub, leaf = self.chain(role="leaf")
+        self.assertEqual(self.tsa(self.tokens(tsa, [sub]), pem(root) + block), [(True, None)] * 2)
+        self.assertEqual(self.tsa(self.tokens(tsa, [sub]), block + pem(root)), [(True, None)] * 2)
+        self.assertEqual(self.tsa(self.tokens(tsa, [inside, sub]), pem(root)), [(True, None)] * 2)
+        self.assertEqual(self.x5c([leaf, lsub], pem(lroot) + block), (True, None))
+        self.assertEqual(self.x5c([leaf, inside, lsub], pem(lroot)), (True, None))
+        KEYS.pop(("p256", "root"), None)   # another root of the same name: the path is refused
+        other = cert("root", "root", "p256", "p256", "ca")
+        self.assertNotEqual(der(other), der(root))
+        self.assertEqual(self.tsa(self.tokens(tsa, [sub]), pem(other) + block), [(False, note)] * 2)
+        self.assertEqual(self.tsa(self.tokens(tsa, [inside, sub]), pem(other)), [(False, note)] * 2)
+        self.assertEqual(self.x5c([leaf, lsub], pem(other) + block), (False, note))
+        self.assertEqual(self.x5c([leaf, inside, lsub], pem(other)), (False, note))
+        self.assertEqual(self.x5c([leaf, lsub], pem(other)), (False, None))   # and without it, the refusal alone
+        KEYS.pop(("p256", "root"), None)
+        KEYS.pop(("ed25519", "aside"), None)
 
     def test_a_refusal_stands(self):
         """a path that is not valid with the weak key either keeps its own refusal: another root, of the same name"""

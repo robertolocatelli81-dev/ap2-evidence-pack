@@ -22,7 +22,7 @@ jobs:
           persist-credentials: false
       - name: ruff - unused imports and names, undefined names, syntax errors
         run: |
-          python3 -m venv "$RUNNER_TEMP/ruff" && "$RUNNER_TEMP/ruff/bin/pip" install -q ruff==0.15.12
+          python3 -m venv "$RUNNER_TEMP/ruff" && "$RUNNER_TEMP/ruff/bin/pip" install -q ruff==0.17.8
           "$RUNNER_TEMP/ruff/bin/ruff" check --no-cache --select F,E9 .
       - name: ap2_nucleo/ is omega-nucleo-comune at its signed tag v0.9.0, unmodified (1.13.0; 0.9.0 from 1.14.0)
         run: |
@@ -35,6 +35,7 @@ jobs:
           sha256sum "$RUNNER_TEMP/list-one.xml"
           python3 -m venv "$RUNNER_TEMP/iso" && "$RUNNER_TEMP/iso/bin/pip" install -q --disable-pip-version-check cryptography
           CV_ISO4217_LIST="$RUNNER_TEMP/list-one.xml" "$RUNNER_TEMP/iso/bin/python" test_ap2_currency_table.py -v 2>&1 | tee "$RUNNER_TEMP/iso.log"
+          test "${PIPESTATUS[0]}" -eq 0   # this job's shell is `bash -e`, without pipefail: tee's exit hid a failing test
           if grep -q "skipped" "$RUNNER_TEMP/iso.log"; then echo "::error::a test of the ISO 4217 table was skipped"; exit 1; fi
   tests:
     name: tests (python ${{ matrix.python }}, ${{ matrix.os }}, ${{ matrix.tools }})

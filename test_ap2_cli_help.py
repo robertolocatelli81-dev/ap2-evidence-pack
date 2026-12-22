@@ -32,6 +32,26 @@ def _closed(cmd, fd, env):
     return subprocess.run([bash, "-c", 'exec "$@" %d>&-' % fd, "_"] + [c.replace("\\", "/") for c in cmd],
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
 
+class BuildFiles(unittest.TestCase):
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "no FIFO here (Windows: a named pipe is no path argparse is given)")
+    def test_a_fifo_given_to_build_is_refused_not_waited_on(self):
+        """1.14.0 (NEMESIS 2026-12-22): open() of a FIFO without a writer blocked `build NAME=FILE` and `--key NAME=FILE`
+        for ever, as it did --transaction-data and --merchant-key up to 1.12.0. On 9def94d this test ends on the timeout."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            fifo, ok, out = os.path.join(d, "fifo"), os.path.join(d, "a.sdjwt"), os.path.join(d, "ev.json")
+            os.mkfifo(fifo)
+            with open(ok, "w", encoding="utf-8", newline="\n") as f:
+                f.write("x")
+            for args in (["a=" + fifo], ["a=" + ok, "--key", "a=" + fifo], ["a=" + d]):
+                p = subprocess.run([sys.executable, "-B", os.path.join(ROOT, "ap2_evidence.py"), "build", out] + args,
+                                   capture_output=True, text=True, encoding="utf-8", timeout=60)
+                self.assertEqual((p.returncode, p.stdout), (2, ""), args)
+                self.assertIn("cannot read", p.stderr, args)
+                self.assertIn("(not a regular file)", p.stderr, args)
+                self.assertFalse(os.path.exists(out), args)
+
+
 class Help(unittest.TestCase):
     def test_help_alone(self):
         for flag in ("-h", "--help"):

@@ -913,10 +913,12 @@ cms -verify` finds is judged too. A key under which anyone signs is refused on e
 second run: an Ed25519 or Ed448 key that RFC 8032 does not decode or of small or mixed order (`eddsa_point`; under the
 Ed25519 key 01||0^31 the signature R = 01||0^31, S = 0 verifies on every message), and an RSA key that fails the
 partial public-key validation of NIST SP 800-89 §5.3.3 (`rsa_key`; a prime modulus, whose private exponent anyone
-computes, among others). The answer is `tsa_verified: false` with `tsa_note` "a certificate of the path holds an Ed25519
-or Ed448 key under which anyone signs (eddsa_point; ...)" or "... an RSA key that fails NIST SP 800-89 5.3.3 (rsa_key;
-...)". The second run on the token and the file as given is made only when every key left out is `weak_key`; a key not
-read (`not_read`) and any other reason are the answer. Up to the first form of 1.14.0 (commit d8e59fb, core 0.8.0) a
+computes, among others). Such a key is left out as a key not admitted is, and off the path it changes nothing. When the
+check on the certificates kept is refused, the second run on the token and the file as given is made only when every
+key left out is `weak_key`; a key not read (`not_read`) and any other reason are the answer: `tsa_verified: false` with
+`tsa_note` "a certificate given holds an Ed25519 or Ed448 key under which anyone signs (eddsa_point; ...)" or "... an
+RSA key that fails NIST SP 800-89 5.3.3 (rsa_key; ...)" ("given": without the second run a certificate left out is not
+known to be on the path). Up to the first form of 1.14.0 (commit d8e59fb, core 0.8.0) a
 root of either kind, with a TSA certificate signed under it without its private key, was `tsa_verified: true` in both
 forms of `sid` (measured with OpenSSL 3.0.22 on 2026-12-22). The digests of 224 bits (rule 5 of the core 0.9.0): SHA-224 is admitted on a day
 before 2029-01-01 and SHA-512/224 and SHA3-224 on no day, on the day of the check; up to 1.13.0 the three were taken on
@@ -2582,7 +2584,7 @@ takes ASCII digits with no sign and no leading zero.
   when the request carries `transaction_data`) names this mechanism, in 1.4.7, for "payment initiation or digital
   signing". On 2026-12-21 the pull request #1245 changed the file at the head of `versione-corrente` (commit `76d68bc`,
   sha256 `00faaf9c…`, read on 2026-12-22, in no release that day): the request member is an array of base64url strings
-  "as defined in Section 5.1 of OpenID4VP", each object names its own `transaction_data_hashes_alg`, and the KB-JWT's
+  "as defined in Section 5.1 of OpenID4VP", each object may name its own `transaction_data_hashes_alg`, and the KB-JWT's
   `transaction_data_hashes_alg` is "REQUIRED only when the corresponding `transaction_data` object includes
   `transaction_data_hashes_alg`", the reading of OpenID4VP this check already makes. The test plan of 1.4.7 (`docs/en/test-plans-remote-presentation.rst`, sha256 `9c1ecf89…`) checks the
   KB-JWT's signature, header, payload, `aud` and `nonce` (RPR-103 to RPR-107) and has no case for

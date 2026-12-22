@@ -115,7 +115,7 @@ def run(cmds, base, types, tmp):
                 unchanged += 1   # `True` where `true` already stood is a run on the valid pack, not a hostile mutation
                 continue
             f = os.path.join(tmp, "mutated.json")
-            with open(f, "w", encoding="utf-8") as fh:
+            with open(f, "w", encoding="utf-8", newline="\n") as fh:
                 fh.write(json.dumps(ev))
             n += 1
             for label, cmd in cmds:
@@ -134,7 +134,7 @@ def main(argv):
     tmp = tempfile.mkdtemp()
     try:
         crashy = os.path.join(tmp, "crashy.py")
-        with open(crashy, "w", encoding="utf-8") as fh:
+        with open(crashy, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(CRASHY)
         # The ablated verifier raises exactly when `subject` is not an object, so the control mutates that one field:
         # a control that also fires on 700 unrelated mutations would say less, not more.

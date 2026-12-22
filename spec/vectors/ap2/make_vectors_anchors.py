@@ -40,9 +40,9 @@ def _load(name):
 
 
 def _write(name, pack, desc, policy, normative, refused=None):
-    with open(os.path.join(_HERE, f"{name}.json"), "w", encoding="utf-8") as f:
+    with open(os.path.join(_HERE, f"{name}.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump(pack, f, ensure_ascii=False, indent=1, sort_keys=True)
-    with open(os.path.join(_HERE, f"{name}.expected.json"), "w", encoding="utf-8") as f:
+    with open(os.path.join(_HERE, f"{name}.expected.json"), "w", encoding="utf-8", newline="\n") as f:
         exp = {"vector": name, "description": desc, "policy": policy, "normative": normative}
         if refused is not None:   # SPEC §7: the exact refusal text — any refusal is not enough (a 1.4.x verifier refuses these too, for another reason)
             exp["report"] = {"refused": refused}
@@ -59,10 +59,10 @@ class ProbeTSA:
                         "-keyout", self.key, "-out", self.crt, "-days", "7300", "-subj", "/CN=probe TSA 2",
                         "-addext", "extendedKeyUsage=critical,timeStamping", "-addext", "basicConstraints=critical,CA:FALSE",
                         "-addext", "keyUsage=critical,digitalSignature"], check=True, capture_output=True)
-        with open(os.path.join(d, "serial"), "w", encoding="utf-8") as f:
+        with open(os.path.join(d, "serial"), "w", encoding="utf-8", newline="\n") as f:
             f.write("01\n")
         self.cnf = os.path.join(d, "tsa.cnf")
-        with open(self.cnf, "w", encoding="utf-8") as f:
+        with open(self.cnf, "w", encoding="utf-8", newline="\n") as f:
             f.write(f"""[ tsa ]
 default_tsa = t
 [ t ]

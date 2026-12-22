@@ -127,7 +127,7 @@ def main(argv):
         for reason, c in s["reasons"][:6]:
             print(f"      {c:4}  {reason}")
     if "--json" in argv:
-        with open(argv[argv.index("--json") + 1], "w", encoding="utf-8") as f:
+        with open(argv[argv.index("--json") + 1], "w", encoding="utf-8", newline="\n") as f:
             json.dump(summary, f, indent=1)
     return 0
 
