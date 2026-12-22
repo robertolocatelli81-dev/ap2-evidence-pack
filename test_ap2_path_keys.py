@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Roberto Locatelli
 """1.14.0, SPEC §3.2 "The keys of the path" and §6 step 7: every key of a TSA path and of an x5c chain is admitted on its
-day (rule 6 of omega-nucleo-comune 0.8.0, run from ap2_nucleo/). Generated: each kind of key in each position (the root
+day (rule 6 of omega-nucleo-comune 0.9.0, run from ap2_nucleo/). Generated: each kind of key in each position (the root
 the relying party supplies, the intermediate, the TSA's own or the x5c leaf), the other keys on P-256; the TSA token in
 both forms of `sid` (`openssl ts -verify`, and `key_id_token_problem` step by step). Weak certificates off the path, a
 weak twin of the intermediate, a weak anchor beside an admitted one, a second certificate of the intermediate that leads
@@ -69,7 +69,7 @@ def key(kind, name):
 
 
 def admitted(kind, day):
-    """rule 6 of omega-nucleo-comune 0.8.0 written out here, for the kinds of this file: the oracle of the generated tests"""
+    """rule 6 of omega-nucleo-comune 0.9.0 written out here, for the kinds of this file: the oracle of the generated tests"""
     if kind == "rsa3072_e3" or kind in ("p224", "secp256k1"):
         return False
     if kind.startswith("rsa"):
@@ -187,7 +187,7 @@ class PathKeys(unittest.TestCase):
         return ok, diag.get("weak")
 
     def weak(self, day):
-        return "a certificate of the path holds a key not admitted on %s (weak_key; SPEC §3.2, rule 6 of omega-nucleo-comune 0.8.0)" % day
+        return "a certificate of the path holds a key not admitted on %s (weak_key; SPEC §3.2, rule 6 of omega-nucleo-comune 0.9.0)" % day
 
     def test_every_kind_in_every_position_of_a_tsa_path(self):
         for kind, admitted in KINDS.items():
@@ -362,6 +362,123 @@ class PathKeys(unittest.TestCase):
             self.day = FIRST
             self.assertEqual(self.tsa(named, pem(root)), [(False, late)] * 2, kind)
             self.assertEqual(self.tsa(replies, pem(root)), [(True, None) if kind == "p256" else (False, self.weak(FIRST))] * 2, kind)
+
+    def test_an_eddsa_root_anyone_signs_under(self):
+        """nucleo 0.9.0 (NEMESIS 22/12): a root of Ed25519 or Ed448 whose key is put to a point of small order, and a
+        certificate "signed" by R of small order, S = 0, by one without the root's key. With the core of 0.8.0 each was
+        taken (OpenSSL 3.0.22). The root is given as it is, with its outer length not in the shortest form (openssl reads
+        it), and in a block X509 CERTIFICATE; refused in the three checks, by the reason eddsa_point and not weak_key"""
+        note = ("a certificate of the path holds an Ed25519 or Ed448 key under which anyone signs (eddsa_point; SPEC §3.2, "
+                "rule 6 of omega-nucleo-comune 0.9.0)")
+        self.assertLess(len(note), 160)
+        for alg, point in (("ed25519", bytes([1]) + bytes(31)), ("ed448", (1 << 455).to_bytes(57, "little"))):
+            sig = point + bytes(len(point))
+            KEYS.pop((alg, "root"), None)
+            root = cert("root", "root", alg, alg, "ca")
+            raw = key(alg, "root").public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+            self.assertEqual(der(root).count(raw), 1)
+            forged = der(root).replace(raw, point)[:-len(sig)] + sig
+            self.assertIn(forged[1], (0x81, 0x82))
+
+            def block(d, label=b"CERTIFICATE"):
+                return b"-----BEGIN " + label + b"-----\n" + base64.encodebytes(d) + b"-----END " + label + b"-----\n"
+            forms = {"as it is": block(forged), "a longer length": block(bytes([0x30, forged[1] + 1, 0]) + forged[2:]),
+                     "X509 CERTIFICATE": block(forged, b"X509 CERTIFICATE")}
+            for role in ("tsa", "leaf"):
+                end = cert("end", "root", "p256", alg, role)
+                fend = x509.load_der_x509_certificate(der(end)[:-len(sig)] + sig)
+                if role == "tsa":
+                    self.assertEqual(self.tsa(self.tokens(end, [root]), pem(root)), [(True, None)] * 2, alg)   # the real chain
+                    for name, anchors in forms.items():
+                        self.assertEqual(self.tsa(self.tokens(fend, [end]), anchors), [(False, note)] * 2, (alg, name))
+                else:
+                    self.assertEqual(self.x5c([end], pem(root)), (True, None), alg)
+                    for name, anchors in forms.items():
+                        self.assertEqual(self.x5c([fend], anchors), (False, note), (alg, name))
+        KEYS.pop(("ed25519", "root"), None)
+        KEYS.pop(("ed448", "root"), None)
+
+    def test_an_rsa_root_anyone_signs_under(self):
+        """nucleo 0.9.0 (NEMESIS 22/12): a root of RSA whose modulus is put to a prime (2^3217 - 1), and a certificate
+        signed with the exponent anyone computes, d = e^-1 mod (n - 1). 1.13.0 took each (OpenSSL 3.0.22). Refused in the
+        three checks, by the reason rsa_key and not weak_key; the real chain passes"""
+        core = A._nucleo_openssl
+        note = ("a certificate of the path holds an RSA key that fails NIST SP 800-89 5.3.3 (rsa_key; SPEC §3.2, rule 6 of "
+                "omega-nucleo-comune 0.9.0)")
+        self.assertLess(len(note), 160)
+        n, e = 2 ** 3217 - 1, 65537
+        d = pow(e, -1, n - 1)
+
+        def integer(x):
+            return _tlv(0x02, x.to_bytes(x.bit_length() // 8 + 1, "big"))
+
+        def signed(c):
+            """the certificate `c` signed sha256WithRSAEncryption with d mod n (RFC 8017 9.2)"""
+            tbs = _tlv(*core._der_items(core._der_items(der(c))[0][1])[0])
+            k = (n.bit_length() + 7) // 8
+            info = bytes.fromhex("3031300d060960864801650304020105000420") + hashlib.sha256(tbs).digest()
+            em = b"\x00\x01" + b"\xff" * (k - 3 - len(info)) + b"\x00" + info
+            alg = _tlv(0x30, _tlv(0x06, bytes.fromhex("2a864886f70d01010b")) + b"\x05\x00")
+            return x509.load_der_x509_certificate(
+                _tlv(0x30, tbs + alg + _tlv(0x03, b"\x00" + pow(int.from_bytes(em, "big"), d, n).to_bytes(k, "big"))))
+        KEYS.pop(("rsa3072", "root"), None)
+        root = cert("root", "root", "rsa3072", "rsa3072", "ca")
+        parts = core._der_items(core._der_items(der(root))[0][1])
+        tbs = core._der_items(parts[0][1])
+        spki = core._der_items(tbs[6][1])
+        tbs[6] = (0x30, _tlv(*spki[0]) + _tlv(0x03, b"\x00" + _tlv(0x30, integer(n) + integer(e))))
+        forged = _tlv(0x30, _tlv(0x30, b"".join(_tlv(*x) for x in tbs)) + b"".join(_tlv(*x) for x in parts[1:]))
+        anchors = b"-----BEGIN CERTIFICATE-----\n" + base64.encodebytes(forged) + b"-----END CERTIFICATE-----\n"
+        self.put("forged_root.pem", anchors)
+        for role in ("tsa", "leaf"):
+            end = cert("end", "root", "p256", "rsa3072", role)
+            fend = signed(end)
+            self.put("fend.pem", pem(fend))   # the control of the forgery: openssl alone takes it, and not one bit off
+            self.assertEqual(subprocess.run([OPENSSL, "verify", "-CAfile", self.j("forged_root.pem"), "-no-CApath",
+                                             "-no-CAstore", self.j("fend.pem")], capture_output=True).returncode, 0)
+            off = der(fend)[:-1] + bytes([der(fend)[-1] ^ 1])
+            self.put("off.pem", b"-----BEGIN CERTIFICATE-----\n" + base64.encodebytes(off) + b"-----END CERTIFICATE-----\n")
+            self.assertNotEqual(subprocess.run([OPENSSL, "verify", "-CAfile", self.j("forged_root.pem"), "-no-CApath",
+                                                "-no-CAstore", self.j("off.pem")], capture_output=True).returncode, 0)
+            if role == "tsa":
+                self.assertEqual(self.tsa(self.tokens(end, [root]), pem(root)), [(True, None)] * 2)   # the real chain
+                self.assertEqual(self.tsa(self.tokens(fend, [root]), anchors), [(False, note)] * 2)
+            else:
+                self.assertEqual(self.x5c([end], pem(root)), (True, None))
+                self.assertEqual(self.x5c([fend], anchors), (False, note))
+        KEYS.pop(("rsa3072", "root"), None)
+
+    def test_the_second_run_is_a_closed_list(self):
+        """nucleo 0.9.0: the second run with LOOSE only when every reason left out is weak_key; a reason a later core adds
+        is the answer, as not_read, eddsa_point and rsa_key are"""
+        self.assertEqual(A.SECOND_RUN, ("weak_key",))
+        for left, word in ((["weak_key", "eddsa_point"], "eddsa_point"), (["rsa_key", "weak_key"], "rsa_key"),
+                           (["not_read"], "not_read"), (["weak_key", "a_later_reason"], "a_later_reason"),
+                           (["not a file of certificates alone"], "not a file of certificates alone")):
+            self.assertIn("(" + word + ";", A._refused_note(left), left)
+            self.assertLess(len(A._refused_note(left)), 160)
+        self.assertLess(len(A._refused_note(["x" * 400])), 160)
+        root, sub, tsa = self.chain("p256", "secp256k1", "p256")   # weak_key alone: the second run is made, and says so
+        replies = self.tokens(tsa, [sub])
+        self.assertEqual(self.tsa(replies, pem(root)), [(False, self.weak(TODAY))] * 2)
+        core = A._nucleo_openssl
+        real = core.path_key_problem, core.admitted_certificates, core.token_with_admitted_certificates
+
+        def later(reasons):
+            return ["a_later_reason" if r == "weak_key" else r for r in reasons]
+        with mock.patch.object(core, "path_key_problem",   # the same path, the reason a later core gives it
+                               side_effect=lambda certs, at: (lambda r: r and ("a_later_reason", r[1]))(real[0](certs, at=at))), \
+             mock.patch.object(core, "admitted_certificates",
+                               side_effect=lambda pem, at: (lambda r: (r[0], later(r[1])))(real[1](pem, at=at))), \
+             mock.patch.object(core, "token_with_admitted_certificates",
+                               side_effect=lambda reply, at: (lambda r: r and (r[0], later(r[1])))(real[2](reply, at=at))):
+            got = self.tsa(replies, pem(root))
+            leaf = self.chain("p256", "secp256k1", "p256", "leaf")
+            x5c = self.x5c([leaf[2], leaf[1]], pem(leaf[0]))
+        self.assertEqual([ok for ok, _ in got], [False] * 2)
+        for _, why in got + [x5c]:
+            self.assertIn("(a_later_reason;", why)
+        self.assertFalse(x5c[0])
 
     def test_a_refusal_stands(self):
         """a path that is not valid with the weak key either keeps its own refusal: another root, of the same name"""

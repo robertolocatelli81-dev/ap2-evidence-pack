@@ -3,9 +3,10 @@
 
 # ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.14.0 (2026-12-22)
 
-> Revision 1.14.0 (2026-12-22; the rules are rules 5 and 6 of omega-nucleo-comune 0.8.0, whose sources are read and dated
+> Revision 1.14.0 (2026-12-22; the rules are rules 5 and 6 of omega-nucleo-comune 0.9.0, whose sources are read and dated
 > there): §3.2, every certificate of the TSA path (the TSA's own, each intermediate, the root of `--tsa-cert`) holds a
-> key admitted on the day of the check, else `tsa_verified: false`; the digests of 224 bits of a token's signature have
+> key admitted on the day of the check, else `tsa_verified: false`, and a key under which anyone signs (`eddsa_point`,
+> `rsa_key`) is refused on every day with no second run; the digests of 224 bits of a token's signature have
 > a day (SHA-224 before 2029-01-01, SHA-512/224 and SHA3-224 on no day). §6 step 7, the same rule for the x5c chain,
 > on the day of the time it is validated at. The format and every vector are unchanged.
 
@@ -821,7 +822,7 @@ absent such a token is `false` too, and a token inside the list is `null` there 
 signature identifier written there is no digest: openssl reads sha1WithRSAEncryption (1.2.840.113549.1.1.5) as SHA-1
 and md5WithRSAEncryption as MD5. Up to 1.12.0 a token signed over SHA-1 or MD5 under a SHA-256 chain, in either form,
 and one whose digestAlgorithm is sha1WithRSAEncryption or md5WithRSAEncryption, was `tsa_verified: true` (measured
-with OpenSSL 3.0.22 on 2026-12-17). The rule is omega-nucleo-comune's rule 5 (`weak_token_signature`; 0.7.0, and 0.8.0 from 1.14.0, below), and the reference runs that code: `ap2_nucleo/` is
+with OpenSSL 3.0.22 on 2026-12-17). The rule is omega-nucleo-comune's rule 5 (`weak_token_signature`; 0.7.0, and 0.9.0 from 1.14.0, below), and the reference runs that code: `ap2_nucleo/` is
 an unmodified copy of it.
 A system policy that allows SHA-1 (Red Hat's `update-crypto-policies`) prevails for SHA-1, not for MD5. When a
 chain is refused and the file holds more than one certificate, the same check is made again with one path
@@ -881,7 +882,7 @@ Revocation is not checked (declared).
 **The keys of the path (1.14.0, 2026-12-22).** Every certificate of the TSA path, in both forms of `sid` — the TSA's
 own, each intermediate and the root of `--tsa-cert` it ends at — MUST hold a key admitted on the day of the check (the
 UTC day of the verifier's clock: the token proves when the evidence existed, not that its own keys were reliable later,
-and this format carries no time-stamp over the token). The rule is rule 6 of omega-nucleo-comune 0.8.0
+and this format carries no time-stamp over the token). The rule is rule 6 of omega-nucleo-comune 0.9.0
 (`path_key_problem`, run from `ap2_nucleo/`), after ECCG Agreed Cryptographic Mechanisms v3.0, ETSI TS 119 312 V2.1.1
 and EU DSS 6.5.2 as that core cites them: admitted on every day RSA (rsaEncryption or RSASSA-PSS) of 3000 bits or more,
 ECDSA on P-256, P-384, P-521, brainpoolP256r1, brainpoolP384r1 or brainpoolP512r1, Ed25519, Ed448, ML-DSA-44/65/87 and
@@ -908,7 +909,16 @@ and the file as given pass. Three cases are not filtered: a `--tsa-cert` file wi
 CERTIFICATE` block (openssl's trust settings, which a subset would drop) and a certificate not admitted, a file none of
 whose certificates is admitted, and a file openssl does not read; nothing is then given to openssl in its filtered form, and the check on the file as given
 decides as above (passing = the key not admitted). In the subjectKeyIdentifier form the signer certificate that `openssl
-cms -verify` finds is judged too. The digests of 224 bits (rule 5 of the core 0.8.0): SHA-224 is admitted on a day
+cms -verify` finds is judged too. A key under which anyone signs is refused on every day, by its own reason and with no
+second run: an Ed25519 or Ed448 key that RFC 8032 does not decode or of small or mixed order (`eddsa_point`; under the
+Ed25519 key 01||0^31 the signature R = 01||0^31, S = 0 verifies on every message), and an RSA key that fails the
+partial public-key validation of NIST SP 800-89 §5.3.3 (`rsa_key`; a prime modulus, whose private exponent anyone
+computes, among others). The answer is `tsa_verified: false` with `tsa_note` "a certificate of the path holds an Ed25519
+or Ed448 key under which anyone signs (eddsa_point; ...)" or "... an RSA key that fails NIST SP 800-89 5.3.3 (rsa_key;
+...)". The second run on the token and the file as given is made only when every key left out is `weak_key`; a key not
+read (`not_read`) and any other reason are the answer. Up to the first form of 1.14.0 (commit d8e59fb, core 0.8.0) a
+root of either kind, with a TSA certificate signed under it without its private key, was `tsa_verified: true` in both
+forms of `sid` (measured with OpenSSL 3.0.22 on 2026-12-22). The digests of 224 bits (rule 5 of the core 0.9.0): SHA-224 is admitted on a day
 before 2029-01-01 and SHA-512/224 and SHA3-224 on no day, on the day of the check; up to 1.13.0 the three were taken on
 every day. The digest is judged first, before the keys and before openssl: a token that both rules refuse carries the
 reason of its digest in `tsa_note`, on every openssl. Up to 1.13.0 a TSA path with an RSA key of 1024 bits, a key on secp256k1 or an RSA key of 3072 bits with
@@ -2570,7 +2580,11 @@ takes ASCII digits with no sign and no leading zero.
   latest that is not a pre-release, whose file is byte for byte the one at the head of its branch `versione-corrente`,
   `8440b8d` (sha256 `6523adf9…`), and at the pre-release 1.5.0; both require `transaction_data_hashes` in the KB-JWT
   when the request carries `transaction_data`) names this mechanism, in 1.4.7, for "payment initiation or digital
-  signing". The test plan of 1.4.7 (`docs/en/test-plans-remote-presentation.rst`, sha256 `9c1ecf89…`) checks the
+  signing". On 2026-12-21 the pull request #1245 changed the file at the head of `versione-corrente` (commit `76d68bc`,
+  sha256 `00faaf9c…`, read on 2026-12-22, in no release that day): the request member is an array of base64url strings
+  "as defined in Section 5.1 of OpenID4VP", each object names its own `transaction_data_hashes_alg`, and the KB-JWT's
+  `transaction_data_hashes_alg` is "REQUIRED only when the corresponding `transaction_data` object includes
+  `transaction_data_hashes_alg`", the reading of OpenID4VP this check already makes. The test plan of 1.4.7 (`docs/en/test-plans-remote-presentation.rst`, sha256 `9c1ecf89…`) checks the
   KB-JWT's signature, header, payload, `aud` and `nonce` (RPR-103 to RPR-107) and has no case for
   `transaction_data_hashes`. The check: the KB-JWT is present and verified; `transaction_data_hashes` is a
   non-empty array of strings; the KB-JWT names its algorithm when an object of the request named one; the algorithm

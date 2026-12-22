@@ -29,8 +29,10 @@ Third-party material in this repository, not under the copyright above:
   (trustee.ietf.org/documents/trust-legal-provisions/tlp-5/, read on 2026-11-25); sources and sha256 in the README.md of
   each directory.
 - The minor units in ap2_evidence.py (MINOR_UNITS) and verifiers/js/ap2-verify.mjs are the ISO 4217 minor units of five
-  currencies (EUR, USD, GBP, CHF 2; JPY 0), facts; no currency list is distributed here.
-ap2_nucleo/ (1.13.0) is an unmodified copy of omega-nucleo-comune 0.8.0 (commit 10fe509, tag v0.8.0, Apache-2.0, same
+  currencies (EUR, USD, GBP, CHF 2; JPY 0), facts; no currency list is distributed here. From 1.14.0 the CI downloads
+ISO 4217 list one from SIX (www.six-group.com, the maintenance agency, which makes the lists "available online and free
+of charge") to compare them, and keeps no copy.
+ap2_nucleo/ (1.13.0) is an unmodified copy of omega-nucleo-comune 0.9.0 (commit ff5f0e4, tag v0.9.0, Apache-2.0, same
 author; 0.7.0, commit c4f8a55, in 1.13.0), made by its nucleo_sync.py; its LICENSE, NOTICE and NUCLEO_MANIFEST.json (every
 file by SHA-256) are in that directory. ap2_evidence.py uses its weak_token_signature, and from 1.14.0 its LOOSE,
 path_key_problem, admitted_certificates and token_with_admitted_certificates (rules 5 and 6); pqcrypto/sigsuite.py its
