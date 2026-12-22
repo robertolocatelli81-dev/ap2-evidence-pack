@@ -35,6 +35,9 @@ class ChainDigestsAndOrder(unittest.TestCase):
         self.d = td.name
         with open(self.p("ext.cnf"), "w", encoding="utf-8") as f:
             f.write(NO_KEY_ID)
+        day = mock.patch.object(A, "_check_day", return_value="2026-12-22")   # 1.14.0: RSA-2048 is admitted up to 2028-12-31
+        day.start()
+        self.addCleanup(day.stop)
 
     def p(self, n):
         return os.path.join(self.d, n)

@@ -75,7 +75,7 @@ for _pqc in ("pqcrypto", "ap2_pqcrypto"):        # the clone has pqcrypto/; the 
         sys.path.insert(0, os.path.join(_HERE, _pqc))
         break
 import sigsuite as _sigsuite  # noqa: E402  (crypto-agile hybrid classical + ML-DSA-65 producer signatures)
-from ap2_nucleo import openssl as _nucleo_openssl  # noqa: E402  (1.13.0: the copy of omega-nucleo-comune 0.7.0, beside this file)
+from ap2_nucleo import openssl as _nucleo_openssl  # noqa: E402  (1.13.0: the copy of omega-nucleo-comune, 0.8.0 from 1.14.0, beside this file)
 try:   # SPEC §12, 1.8.0: the NIST Beacon pulse check. A copy of this file without it (cryptovalid-opencore vendors
     import ap2_nist_beacon as _nb  # noqa: E402  ap2_evidence.py alone) reads every pack but one with `not_before`
 except ImportError:   # which it refuses (format_unsupported), never verifies
@@ -1418,6 +1418,8 @@ def _check_provenance(pc, parsed: Dict, key: Dict, trust_anchor: Optional[str] =
         chain_ok = _verify_x5c_chain(x5c, trust_anchor, at_time=at_time, diag=diag)
         if diag.get("broken"):
             ident["_broken"] = diag["broken"]
+        if diag.get("weak"):   # 1.14.0 (SPEC §6 step 7): chain_unresolved, with the key not admitted as its detail
+            ident["_weak"] = diag["weak"]
     except Ap2WriteError as e:   # 1.6.0 (SPEC §6.10): not run here = not measured (None); the receipt goes on
         chain_ok = None
         ident["_not_run"] = str(e)
@@ -1507,6 +1509,76 @@ def _no_verdict(args: List[str], rc: int, out, err) -> Optional[str]:
     return None if answered else f"`{args[0]}` ended (exit {rc}) without saying so"
 
 
+LOOSE = list(_nucleo_openssl.LOOSE)   # 1.14.0 (SPEC §3.2): -auth_level 1 -propquery "", on certificates whose keys are judged
+
+
+def _check_day() -> str:
+    """1.14.0 (SPEC §3.2): the day of the check, "YYYY-MM-DD" in UTC, on which the keys of a TSA path and the digest of a
+    token's signature are judged (rules 5 and 6 of omega-nucleo-comune 0.8.0)"""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def _day_of(gen_time: Optional[str]) -> str:
+    """1.14.0 (SPEC §3.2, §6 step 7): the UTC day of a GeneralizedTime `YYYYMMDDHHMMSS[.f]Z` (a TSA-verified genTime, a
+    proof of existence), not before 1970-01-01 (no rule admits a key from a day on, so an earlier day changes nothing);
+    the day of the check when there is none or it is not read as -attime reads it"""
+    try:
+        t = datetime.strptime(gen_time.split(".")[0].rstrip("Z"), "%Y%m%d%H%M%S")
+    except (AttributeError, ValueError):
+        return _check_day()
+    return max("%04d-%02d-%02d" % (t.year, t.month, t.day), "1970-01-01")
+
+
+def _weak_note(day: str, left: List[str]) -> str:
+    return ("a certificate of the path holds a key not admitted on %s (%s; SPEC §3.2, rule 6 of omega-nucleo-comune 0.8.0)"
+            % (day, ", ".join(sorted(set(left)))))
+
+
+def _admitted_ders(ders: List[bytes], day: str) -> Tuple[List[bytes], List[str]]:
+    """the certificates (DER) of `ders` whose key is admitted on `day`, and the reasons of the others (rule 6)"""
+    kept, left = [], []
+    for c in ders:
+        p = _nucleo_openssl.path_key_problem([c], at=day)
+        if p:
+            left.append(p[0])
+        else:
+            kept.append(c)
+    return kept, left
+
+
+def _admitted_anchors(exe: str, ca_file: str, day: str, d: str) -> Tuple[Optional[str], List[str]]:
+    """1.14.0 (SPEC §3.2, rule 6 of omega-nucleo-comune 0.8.0): (the file of anchors to give openssl, the reasons of the
+    certificates left out). `ca_file` itself when every certificate in it has a key admitted on `day`; else a file of
+    those that have, as openssl reads them (`crl2pkcs7`); None when nothing is given in a filtered form: a file openssl
+    does not read, or one with openssl's trust settings (a subset would drop a refusal) and a certificate not admitted."""
+    try:
+        with open(ca_file, "rb") as fh:
+            pem = fh.read()
+    except OSError:
+        return ca_file, []   # openssl reads it, and says so
+    if not _nucleo_openssl.admitted_certificates(pem, at=day)[1]:
+        return ca_file, []   # every block read by the core, every key admitted
+    r = _run_openssl([exe, "crl2pkcs7", "-nocrl", "-certfile", ca_file, "-outform", "DER"], 30)
+    try:
+        if r.returncode != 0:
+            raise ValueError("not read")
+        ci = _ski_items(_ski_one(r.stdout, "ContentInfo", 0x30), "ContentInfo")
+        sd = _ski_items(_ski_one(ci[1][1], "SignedData", 0x30), "SignedData")
+        ders = [_ski_tlv(t, v) for tag, val in sd[3:] if tag == 0xA0 for t, v in _ski_items(val, "certificates")]
+    except (ValueError, IndexError):
+        return None, ["not_read"]
+    kept, left = _admitted_ders(ders, day)
+    if not left:
+        return ca_file, []
+    if re.search(rb"-----BEGIN TRUSTED CERTIFICATE-----", pem):
+        return None, left
+    if not kept:
+        return None, left
+    path = os.path.join(d, "admitted_anchors.pem")
+    _tmp_write(path, b"".join(_ski_pem(c) for c in kept))
+    return path, left
+
+
 ANCHOR_PATHS = 256   # the paths _anchors_above tries, at most: cross-signed CAs multiply them
 
 
@@ -1525,7 +1597,7 @@ def _anchors_above(exe: str, cert: str, ca_file: str, untrusted: List[str], at: 
         return None   # openssl's trust settings (x509 -addreject) are read with the whole file: a subset would drop a refusal
 
     def verify(anchors: str, leaf: str, options: List[str]) -> int:
-        return _run_openssl([exe, "verify", "-auth_level", "1", "-CAfile", anchors, "-no-CApath", "-no-CAstore"] + options
+        return _run_openssl([exe, "verify", *LOOSE, "-CAfile", anchors, "-no-CApath", "-no-CAstore"] + options
                             + [leaf], 30).returncode
     partial, opts = ["-partial_chain"], at + untrusted
     # above an anchor openssl reads anchors alone, never again the -untrusted certificates
@@ -1619,19 +1691,40 @@ def _verify_x5c_chain(x5c: List[str], trust_anchor: str, at_time: Optional[str] 
                 opts += ["-attime", str(calendar.timegm(_t.strptime(at_time.split(".")[0].rstrip("Z"), "%Y%m%d%H%M%S")))]
             except ValueError:
                 pass
-        if len(chain) > 1:
-            unt = os.path.join(d, "untrusted.pem")
-            _tmp_write(unt, b"".join(pem(c) for c in chain[1:]))
-            opts += ["-untrusted", unt]
 
-        def run(anchors: str):
-            return _run_openssl([exe, "verify", "-auth_level", "1", "-CAfile", anchors, "-no-CApath", "-no-CAstore"]
-                                + opts + [leaf_path], timeout, text=True)
-        r = run(trust_anchor)
-        if r.returncode != 0:
-            some = _anchors_above(exe, leaf_path, trust_anchor, [], opts, d)
-            r = run(some) if some else r
-        ok = r.returncode == 0 and ": OK" in (r.stdout or "")
+        def check(anchors: str, untrusted: List[bytes]):
+            o = list(opts)
+            if untrusted:
+                unt = os.path.join(d, "untrusted.pem")
+                _tmp_write(unt, b"".join(pem(c) for c in untrusted))
+                o += ["-untrusted", unt]
+
+            def run(a: str):   # LOOSE: -auth_level 1 (1.11.3, no link signed with MD5 or SHA-1) -propquery "" (1.14.0)
+                return _run_openssl([exe, "verify", *LOOSE, "-CAfile", a, "-no-CApath", "-no-CAstore"]
+                                    + o + [leaf_path], timeout, text=True)
+            r = run(anchors)
+            if r.returncode != 0:
+                some = _anchors_above(exe, leaf_path, anchors, [], o, d)
+                r = run(some) if some else r
+            return r
+
+        def passed(r) -> bool:
+            return r.returncode == 0 and ": OK" in (r.stdout or "")
+        # 1.14.0 (SPEC §6 step 7, rule 6 of omega-nucleo-comune 0.8.0): openssl gets only the certificates whose key is
+        # admitted on the day of the proven time (else of the check), the leaf's key judged too
+        day = _day_of(at_time)
+        kept, left = _admitted_ders(chain[1:], day)
+        leaf_left = _admitted_ders(chain[:1], day)[1]
+        anchors, out = _admitted_anchors(exe, trust_anchor, day, d)
+        left += leaf_left + out
+        r = check(anchors, kept) if anchors is not None and not leaf_left else None
+        if (r is None or not passed(r)) and left:   # the files as given: passing there = a key not admitted on the path
+            r = check(trust_anchor, chain[1:])
+            if passed(r):
+                if diag is not None:
+                    diag["weak"] = _weak_note(day, left)
+                return False
+        ok = passed(r)
         if not ok and diag is not None and "certificate signature failure" in ((r.stdout or "") + (r.stderr or "")):
             diag["broken"] = "certificate signature failure"   # 1.6.0 (SPEC §6.9): a signature inside the chain does not verify
         return ok
@@ -2315,16 +2408,18 @@ def _ski_parts(token):
     return si, tst, certs
 
 
-def weak_token_signature(der):
+def weak_token_signature(der, *, at):
     """SPEC §3.2 (1.13.0): why the token's own signature is not taken, or None. `der` is a TimeStampResp or its token. The
-    rule and its DER reader are omega-nucleo-comune 0.7.0's weak_token_signature, the unmodified copy in ap2_nucleo/
-    (rule 5: every SignerInfo read as DER, its digestAlgorithm one of the ten SHA-2 and SHA-3 identifiers; `-auth_level 1`
-    looks at the certificates, not at this digest). Here the token is only put back in a reply, which is what it reads."""
+    rule and its DER reader are omega-nucleo-comune's weak_token_signature, the unmodified copy in ap2_nucleo/ (rule 5:
+    every SignerInfo read as DER, its digestAlgorithm one of the ten SHA-2 and SHA-3 identifiers; `-auth_level 1` looks
+    at the certificates, not at this digest). 1.14.0 (core 0.8.0): `at`, "YYYY-MM-DD", the day of the check, required:
+    SHA-224 is admitted before 2029-01-01, SHA-512/224 and SHA3-224 on no day. Here the token is only put back in a
+    reply, which is what it reads."""
     try:
         token = _ski_token(der)
     except (ValueError, IndexError):
         return "the token's SignerInfo is not read"
-    return _nucleo_openssl.weak_token_signature(_ski_tlv(0x30, _ski_tlv(0x30, b"\x02\x01\x00") + token))
+    return _nucleo_openssl.weak_token_signature(_ski_tlv(0x30, _ski_tlv(0x30, b"\x02\x01\x00") + token), at=at)
 
 
 def tsa_signer_certificate_absent(der, pinned_pem=None):
@@ -2519,13 +2614,14 @@ def _which_absolute(name: str) -> Optional[str]:
     return None
 
 
-def key_id_token_problem(der, digest_hex, ca_file, at, tmp, exe=None):
+def key_id_token_problem(der, digest_hex, ca_file, at, tmp, exe=None, *, day=None):
     """the checks of `openssl ts -verify -digest D -CAfile CA -attime T`, made one by one for a token whose signer is
     named by subjectKeyIdentifier: None when they hold, else why not. `tmp` is an empty private directory. Raises
     Ap2WriteError when openssl could not run a step here, or a temporary file it needs could
     not be written: never a "why not". `exe` (1.11.0): the openssl to run, by default the one _which_absolute finds; a
     bare name is looked up the same way (a bare "openssl" given to the system would be looked up in the current folder
-    first on Windows)."""
+    first on Windows). `day` (1.14.0, SPEC §3.2), "YYYY-MM-DD": the day the token's digest and the keys of its path are
+    judged on (rules 5 and 6 of omega-nucleo-comune 0.8.0); None, the day of the check."""
     import hashlib
     import os
     if exe is None or not (isinstance(exe, str) and _is_absolute(exe)):
@@ -2545,7 +2641,8 @@ def key_id_token_problem(der, digest_hex, ca_file, at, tmp, exe=None):
             return "the TSTInfo imprint is not the digest"
     except (ValueError, IndexError) as e:
         return "token not read: %s" % e
-    weak = weak_token_signature(der)   # 1.13.0 (SPEC §3.2): before `openssl cms -verify`, which takes SHA-1 and MD5
+    day = _check_day() if day is None else day
+    weak = weak_token_signature(der, at=day)   # 1.13.0 (SPEC §3.2): before `openssl cms -verify`, which takes SHA-1 and MD5
     if weak:
         return weak
     tp, sp = os.path.join(tmp, "ski_token.der"), os.path.join(tmp, "ski_signer.pem")
@@ -2651,17 +2748,31 @@ def key_id_token_problem(der, digest_hex, ca_file, at, tmp, exe=None):
         return "signer certificate or attributes not read: %s" % e
     if allowed is not None:   # 1.9.0 (SPEC §3.2, RFC 5035 §5.4.1): only these may build the path below the pins
         certs = [c for c in certs if c in allowed]
-    up = os.path.join(tmp, "ski_untrusted.pem")
-    _tmp_write(up, b"".join(_ski_pem(c) for c in certs))   # 1.10.0 (SPEC §6.10), as ski_token.der above
-    opts = ["-attime", str(int(at))] + (["-untrusted", up] if certs else [])
 
-    def run(anchors):   # -auth_level 1 (1.11.3): no certificate of the chain signed with MD5 or SHA-1
-        return _run_openssl([exe, "verify", "-auth_level", "1", "-purpose", "timestampsign", "-CAfile", anchors, "-no-CApath",
-                             "-no-CAstore"] + opts + [sp], 30)
-    r = run(ca_file)
-    if r.returncode != 0:
-        some = _anchors_above(exe, sp, ca_file, [], opts, tmp)
-        r = run(some) if some else r
+    def check(anchors, untrusted):
+        up = os.path.join(tmp, "ski_untrusted.pem")
+        _tmp_write(up, b"".join(_ski_pem(c) for c in untrusted))   # 1.10.0 (SPEC §6.10), as ski_token.der above
+        opts = ["-attime", str(int(at))] + (["-untrusted", up] if untrusted else [])
+
+        def run(a):   # LOOSE: -auth_level 1 (1.11.3, no link signed with MD5 or SHA-1) -propquery "" (1.14.0)
+            return _run_openssl([exe, "verify", *LOOSE, "-purpose", "timestampsign", "-CAfile", a, "-no-CApath",
+                                 "-no-CAstore"] + opts + [sp], 30)
+        r = run(anchors)
+        if r.returncode != 0:
+            some = _anchors_above(exe, sp, anchors, [], opts, tmp)
+            r = run(some) if some else r
+        return r
+    # 1.14.0 (SPEC §3.2, rule 6 of omega-nucleo-comune 0.8.0): openssl gets only the certificates whose key is admitted
+    # on `day`; the signer's key is judged too
+    kept, left = _admitted_ders(certs, day)
+    signer_left = _admitted_ders([signer], day)[1]
+    anchors, out = _admitted_anchors(exe, ca_file, day, tmp)
+    left += signer_left + out
+    r = check(anchors, kept) if anchors is not None and not signer_left else None
+    if (r is None or r.returncode != 0) and left:   # the files as given: passing there = a key not admitted on the path
+        r = check(ca_file, certs)
+        if r.returncode == 0:
+            return _weak_note(day, left)
     if r.returncode != 0:
         return "openssl verify: " + ((r.stderr or r.stdout or b"").decode(errors="replace").strip().splitlines() or ["refused"])[-1][:160]
     return None
@@ -2709,7 +2820,8 @@ def _verify_rfc3161(tsr_b64: str, expected_digest_hex: str, timeout: int = 15, t
     out = {"verified": bool(info["granted"] and imprint_ok is True), "granted": info["granted"], "imprint_ok": imprint_ok, "gen_time": info.get("gen_time"), "tsa_verified": None}
     if tsa_cert is None:
         return out
-    weak = weak_token_signature(tsr)   # 1.13.0 (SPEC §3.2): before openssl, for both forms of sid and every path below
+    day = _check_day()   # 1.14.0 (SPEC §3.2): the token's digest and the keys of its path, on the day of the check
+    weak = weak_token_signature(tsr, at=day)   # 1.13.0 (SPEC §3.2): before openssl, for both forms of sid and every path below
     if weak:
         out["tsa_verified"], out["tsa_note"] = False, weak
         return out
@@ -2739,7 +2851,7 @@ def _verify_rfc3161(tsr_b64: str, expected_digest_hex: str, timeout: int = 15, t
             import calendar, time as _t
             at = calendar.timegm(_t.strptime(info["gen_time"].split(".")[0].rstrip("Z"), "%Y%m%d%H%M%S")) \
                 if info.get("gen_time") else int(_t.time())
-            why = key_id_token_problem(tsr, expected_digest_hex, tsa_cert, at, d, exe)
+            why = key_id_token_problem(tsr, expected_digest_hex, tsa_cert, at, d, exe, day=day)
             out["tsa_verified"] = why is None
             if why:
                 out["tsa_note"] = why[-160:]
@@ -2750,15 +2862,34 @@ def _verify_rfc3161(tsr_b64: str, expected_digest_hex: str, timeout: int = 15, t
             import calendar, time as _t
             at = ["-attime", str(calendar.timegm(_t.strptime(info["gen_time"].split(".")[0].rstrip("Z"), "%Y%m%d%H%M%S")))]
 
-        def run(anchors: str):   # -auth_level 1 (1.11.3): no certificate of the chain signed with MD5 or SHA-1
-            # -propquery "": OpenSSL 1.1.1 accepts SHA-1 at level 1 and does not know this option
-            return _run_openssl([exe, "ts", "-verify", "-auth_level", "1", "-propquery", "", "-digest", expected_digest_hex, "-sha256",
-                                 "-in", path, "-CAfile", anchors] + at, timeout, text=True)
-        r = run(tsa_cert)
-        if r.returncode != 0:
-            some = _tsa_anchors(exe, tsr, tsa_cert, at, d)
-            r = run(some) if some else r
-        out["tsa_verified"] = r.returncode == 0 and "Verification: OK" in (r.stdout or "")
+        def check(anchors: str, reply: bytes):
+            _tmp_write(path, reply)
+
+            def run(a: str):   # -auth_level 1 (1.11.3): no certificate of the chain signed with MD5 or SHA-1
+                # -propquery "": OpenSSL 1.1.1 accepts SHA-1 at level 1 and does not know this option (LOOSE of the core)
+                return _run_openssl([exe, "ts", "-verify", *LOOSE, "-digest", expected_digest_hex, "-sha256",
+                                     "-in", path, "-CAfile", a] + at, timeout, text=True)
+            r = run(anchors)
+            if r.returncode != 0:
+                some = _tsa_anchors(exe, reply, anchors, at, d)
+                r = run(some) if some else r
+            return r
+
+        def passed(r) -> bool:
+            return r.returncode == 0 and "Verification: OK" in (r.stdout or "")
+        # 1.14.0 (SPEC §3.2, rule 6 of omega-nucleo-comune 0.8.0): openssl gets only the certificates whose key is admitted
+        # on the day of the check, those of the token and those of the --tsa-cert file
+        kept = _nucleo_openssl.token_with_admitted_certificates(tsr, at=day)
+        left = ["not_read"] if kept is None else list(kept[1])
+        anchors, more = _admitted_anchors(exe, tsa_cert, day, d)
+        left += more
+        r = check(anchors, kept[0]) if anchors is not None and kept is not None else None
+        if (r is None or not passed(r)) and left:   # the files as given: passing there = a key not admitted on the path
+            r = check(tsa_cert, tsr)
+            if passed(r):
+                out["tsa_verified"], out["tsa_note"] = False, _weak_note(day, left)
+                return out
+        out["tsa_verified"] = passed(r)
         if not out["tsa_verified"]:   # `verified` keeps its §3.2 meaning (binding); the TSA outcome is its own field, in both verifiers
             out["tsa_note"] = (r.stderr or r.stdout).strip()[-160:]
     except Ap2WriteError as e:   # 1.6.0 (SPEC §6.10): not run here = not measured (None), never a failed TSA
@@ -3563,7 +3694,8 @@ def derive_states(*, digest_ok, art_results, binding_set_match, ts_block, rfc_bl
             elif cv is True:
                 issuer.append(("verified", "ca_certified"))
             elif cv is False:
-                issuer.append(("contradicted", "chain_broken", leaf.get("_broken")) if leaf.get("_broken") else ("not_evaluated", "chain_unresolved"))
+                issuer.append(("contradicted", "chain_broken", leaf.get("_broken")) if leaf.get("_broken")
+                              else ("not_evaluated", "chain_unresolved", leaf.get("_weak")))
             else:
                 issuer.append(("not_evaluated", "instrument_failure", f"check not run here: {leaf['_not_run']}" if leaf.get("_not_run")
                               else "openssl absent — x5c chain NOT verified"))
@@ -4351,6 +4483,7 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
         leaf = r_.get("x5c_leaf")
         if leaf:
             leaf.pop("_broken", None)
+            leaf.pop("_weak", None)
             if "_not_run" in leaf:
                 not_run.append(leaf.pop("_not_run"))
     if rfc is not rfc_block:

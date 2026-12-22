@@ -30,9 +30,11 @@ Third-party material in this repository, not under the copyright above:
   each directory.
 - The minor units in ap2_evidence.py (MINOR_UNITS) and verifiers/js/ap2-verify.mjs are the ISO 4217 minor units of five
   currencies (EUR, USD, GBP, CHF 2; JPY 0), facts; no currency list is distributed here.
-ap2_nucleo/ (1.13.0) is an unmodified copy of omega-nucleo-comune 0.7.0 (commit c4f8a55, Apache-2.0, same author), made by its
-nucleo_sync.py; its LICENSE, NOTICE and NUCLEO_MANIFEST.json (every file by SHA-256) are in that directory. ap2_evidence.py
-uses its weak_token_signature; pqcrypto/sigsuite.py its ed25519_order.
+ap2_nucleo/ (1.13.0) is an unmodified copy of omega-nucleo-comune 0.8.0 (commit 10fe509, tag v0.8.0, Apache-2.0, same
+author; 0.7.0, commit c4f8a55, in 1.13.0), made by its nucleo_sync.py; its LICENSE, NOTICE and NUCLEO_MANIFEST.json (every
+file by SHA-256) are in that directory. ap2_evidence.py uses its weak_token_signature, and from 1.14.0 its LOOSE,
+path_key_problem, admitted_certificates and token_with_admitted_certificates (rules 5 and 6); pqcrypto/sigsuite.py its
+ed25519_order.
 The Ed25519 point checks in verifiers/js/ap2-verify.mjs (edDecode to ed25519RProblem, 1.13.0) are copied from cryptovalid-opencore
 verifiers/js/cvverify.mjs (commit 1493494, AGPL-3.0-or-later there, same author), relicensed here by the copyright holder.
 The NIST beacon serialization in ap2_nist_beacon.py was cross-checked with clcert/beacon-verifier (MIT); no code of it

@@ -1,7 +1,13 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright 2026 Roberto Locatelli -->
 
-# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.13.0 (2026-12-21)
+# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.14.0 (2026-12-22)
+
+> Revision 1.14.0 (2026-12-22; the rules are rules 5 and 6 of omega-nucleo-comune 0.8.0, whose sources are read and dated
+> there): §3.2, every certificate of the TSA path (the TSA's own, each intermediate, the root of `--tsa-cert`) holds a
+> key admitted on the day of the check, else `tsa_verified: false`; the digests of 224 bits of a token's signature have
+> a day (SHA-224 before 2029-01-01, SHA-512/224 and SHA3-224 on no day). §6 step 7, the same rule for the x5c chain,
+> on the day of the time it is validated at. The format and every vector are unchanged.
 
 > Revision 1.13.0 (2026-12-21; RFC 3161, RFC 5816 and RFC 5652 status read on rfc-editor.org on 2026-12-17): §3.2, the TSA
 > token's own signature. A token whose SignerInfo digestAlgorithm is not one of the ten SHA-2 and SHA-3 identifiers
@@ -815,7 +821,7 @@ absent such a token is `false` too, and a token inside the list is `null` there 
 signature identifier written there is no digest: openssl reads sha1WithRSAEncryption (1.2.840.113549.1.1.5) as SHA-1
 and md5WithRSAEncryption as MD5. Up to 1.12.0 a token signed over SHA-1 or MD5 under a SHA-256 chain, in either form,
 and one whose digestAlgorithm is sha1WithRSAEncryption or md5WithRSAEncryption, was `tsa_verified: true` (measured
-with OpenSSL 3.0.22 on 2026-12-17). The rule is omega-nucleo-comune 0.7.0's rule 5 (`weak_token_signature`), and the reference runs that code: `ap2_nucleo/` is
+with OpenSSL 3.0.22 on 2026-12-17). The rule is omega-nucleo-comune's rule 5 (`weak_token_signature`; 0.7.0, and 0.8.0 from 1.14.0, below), and the reference runs that code: `ap2_nucleo/` is
 an unmodified copy of it.
 A system policy that allows SHA-1 (Red Hat's `update-crypto-policies`) prevails for SHA-1, not for MD5. When a
 chain is refused and the file holds more than one certificate, the same check is made again with one path
@@ -871,6 +877,38 @@ when the token carries a well-formed `genTime`, so a TSA certificate that expire
 issuing the token does not turn `tsa_verified` false years later; with no usable `genTime`
 the chain is validated at the current time instead (an expired certificate then fails).
 Revocation is not checked (declared).
+
+**The keys of the path (1.14.0, 2026-12-22).** Every certificate of the TSA path, in both forms of `sid` — the TSA's
+own, each intermediate and the root of `--tsa-cert` it ends at — MUST hold a key admitted on the day of the check (the
+UTC day of the verifier's clock: the token proves when the evidence existed, not that its own keys were reliable later,
+and this format carries no time-stamp over the token). The rule is rule 6 of omega-nucleo-comune 0.8.0
+(`path_key_problem`, run from `ap2_nucleo/`), after ECCG Agreed Cryptographic Mechanisms v3.0, ETSI TS 119 312 V2.1.1
+and EU DSS 6.5.2 as that core cites them: admitted on every day RSA (rsaEncryption or RSASSA-PSS) of 3000 bits or more,
+ECDSA on P-256, P-384, P-521, brainpoolP256r1, brainpoolP384r1 or brainpoolP512r1, Ed25519, Ed448, ML-DSA-44/65/87 and
+pure SLH-DSA of 192 or 256 bits; RSA of 1900 to 2999 bits on a day before 2029-01-01 (an RSA key of 2048 bits up to
+2028-12-31); RSA of 1024 to 1899 bits on a day before 2019-10-01; every RSA exponent odd, 2^16 < e < 2^256; anything
+else on no day (secp256k1, P-224, explicit curve parameters, DSA, a key that is not read). A key not admitted is the
+answer INDETERMINATE / CRYPTO_CONSTRAINTS_FAILURE_NO_POE of ETSI EN 319 102-1 V1.4.1 §5.2.8.4.1: here `tsa_verified:
+false`, with `tsa_note` "a certificate of the path holds a key not admitted on <YYYY-MM-DD> (weak_key; ...)" (`not_read`
+for a key that is not read), and `time_anchor` `not_evaluated` (`tsa_invalid`). How: openssl is given only the
+certificates whose key is admitted, those of the token (the field `certificates` of SignedData is under no signature,
+RFC 5652 §5.1) and those of the `--tsa-cert` file, read when one is left out as openssl itself reads the file (`openssl
+crl2pkcs7 -nocrl -certfile`); a file whose certificates are all admitted is given unchanged. The
+checks of this section and of §6 step 7 run with `-auth_level 1 -propquery ""` (the core's `LOOSE`: rule 2, no link
+signed with MD5 or SHA-1), the keys being judged already. When that check is refused and a certificate was left out,
+it is made again on the token and the file as given: if that passes, the answer is the key not admitted; else the first
+refusal stands. So a certificate of a weak key off the path changes nothing, and a weak certificate of the name of one
+on the path (its twin) is not chosen in its place. Three cases are not filtered: a `--tsa-cert` file with a `TRUSTED
+CERTIFICATE` block (openssl's trust settings, which a subset would drop) and a certificate not admitted, a file none of
+whose certificates is admitted, and a file openssl does not read; nothing is then given to openssl in its filtered form, and the check on the file as given
+decides as above (passing = the key not admitted). In the subjectKeyIdentifier form the signer certificate that `openssl
+cms -verify` finds is judged too. The digests of 224 bits (rule 5 of the core 0.8.0): SHA-224 is admitted on a day
+before 2029-01-01 and SHA-512/224 and SHA3-224 on no day, on the day of the check; up to 1.13.0 the three were taken on
+every day. Up to 1.13.0 a TSA path with an RSA key of 1024 bits, a key on secp256k1 or an RSA key of 3072 bits with
+e = 3, as the root, an intermediate or the TSA's own, was `tsa_verified: true` in both forms of `sid`, and an x5c chain
+with such a key as the root, the intermediate or the leaf was `chain_verified: true` (measured on 2026-12-22 with
+OpenSSL 3.0.22 on 1.13.0, commit c186b6f); an RSA key of 2048 bits stays admitted until 2028-12-31 and is `weak_key`
+from 2029-01-01.
 
 **Signer certificate absent (1.8.1, 2026-11-18).** Before openssl runs, the reference looks for the certificate the
 SignerInfo's `sid` names (RFC 5652 §5.3: issuerAndSerialNumber, the issuer compared as `X509_NAME_cmp` and the serial as
@@ -935,6 +973,8 @@ refusal (§9.1). `anchors` is the place for them.
   decision; the pack never states it.
 - The time at which §6 step 7 validates x5c chains is the EARLIEST `gen_time` among the counting anchors that are
   TSA-verified (the strongest existence bound the pack proves); with none, the current time, as before.
+  1.14.0: the keys of that chain are judged on the UTC day of that time (a proof of existence, ETSI EN 319 102-1 V1.4.1
+  §5.2.8.4.1), and on the day of the check without one (§3.2, "The keys of the path").
 
 ## 4. Bindings (NORMATIVE)
 
@@ -1219,14 +1259,17 @@ flags: `require_producer`, `require_pq`, `require_anchor`, and `min_anchors` (1.
    reported in `chain_verified`: `true`/`false`, or `null` when no anchor was given, the verifier
    cannot validate chains, or the check was not measurable — openssl absent). That anchor and nothing
    else (1.8.1): no default certificate store of the platform (system CAs, `SSL_CERT_FILE`, `SSL_CERT_DIR`) takes part —
-   the reference runs `openssl verify -auth_level 1 -CAfile <anchor> -no-CApath -no-CAstore` (§3.2, 1.11.3), and an openssl that does not know those
+   the reference runs `openssl verify -auth_level 1 -CAfile <anchor> -no-CApath -no-CAstore` (§3.2, 1.11.3; 1.14.0: with `-propquery ""` too, on the certificates whose key is admitted), and an openssl that does not know those
    options (before 3.0) is a check not run here, `null` (§6.10). Up to 1.8.0 the default store was added: measured on
    2026-11-18, a leaf of a CA in that store was `ca_certified` under an unrelated anchor. 1.6.0: a verifier that cannot validate
    chains refuses `--trust-anchor` as a usage error instead of accepting a flag that does nothing (the JS verifier). The chain is validated
    at the `genTime` of a TSA-VERIFIED RFC 3161 token when the pack carries one, and at the current
    time otherwise (1.1.0 r9: a signing certificate lives 1-3 years, so at today's clock a leaf valid
    2020-2021 could never clear the flag — the one mechanism that clears it was unusable in the very
-   scenario this format exists for). A cleared flag states that **a CA under YOUR anchor certified
+   scenario this format exists for). 1.14.0: every key of the chain, the leaf's included, is admitted on the UTC day of
+   that time (§3.2, "The keys of the path"; the day of the check without a TSA-verified token); a chain that validates
+   only through a key not admitted is `chain_verified: false`, and `issuer_identity` `not_evaluated` `chain_unresolved`
+   with a detail that names the day and `weak_key` (up to 1.13.0 such a chain was `chain_verified: true`). A cleared flag states that **a CA under YOUR anchor certified
    this key at that time** — never that the key belongs to the mandate's issuer: that binding is
    outside what an offline verifier can establish. For this reason a verifier MUST report the
    validated leaf's identity (`x5c_leaf`: subject and issuer DN, serial, validity, SHA-256 of the
@@ -1379,7 +1422,7 @@ element is `not_evaluated` with `not_present`.
 | `holder_binding` | each artifact that is not an error and carries a KB-JWT; since 1.9.0 also each `chain_cnf` artifact that is not an error (§2.1: `verified`) | its KB-JWT verifies under `cnf.jwk` | `kb_signature_invalid` (the signature does not verify, whatever `sd_hash`); `sd_hash_mismatch` (the signature verifies, `sd_hash` does not) | `holder_key_unknown` (no `cnf.jwk`: recorded, never fails the pack, §6 step 2 — except an `sd_hash` that does not match, an artifact error since 1.8.1); `not_present` |
 | `time_anchor` | the `rfc3161_timestamp` token when `anchored`; each `anchors` entry | binding verified (§3.2) AND, under `--tsa-cert`, the TSA signature verified | `binding_mismatch` (an imprint was read and is another digest, whatever else fails); `token_invalid` (otherwise: not a parseable, granted token); `token_missing` (`anchored` with no `tsr_b64`, §6 step 4) | `tsa_not_checked` (binding verified, no TSA certificate given: a self-issued token satisfies the binding, §3.2); `tsa_invalid` (the TSA signature does not verify under the certificate given: not counted, §3.3); `signer_certificate_absent` (1.8.1, §3.2: the signer certificate is not found, the signature not evaluated: not counted); `instrument_failure`; `not_present` |
 | `producer_signature` | each signature entry; the block itself | `PASS` with a key in the pinned set | `signature_invalid` (a `FAIL` entry; also a block with no entry, or whose `scheme` does not match its entries, §5, with a `detail`) | `self_asserted` (`PASS`, no pinned set: the key is carried by the pack — `valid` can be true without pins, a policy of this format, never a trust statement; krausz §5.4.2(a) has no resolved result without the relying party's trust material); `key_unresolved` (`PASS`, a pinned set that does not hold the key — not a failed signature); `backend_missing` (`SKIP`: no ML-DSA-65 backend, or a `sig_alg` this format does not define); `not_present` |
-| `issuer_identity` | the key of each artifact that is not an error | an `x5c_header` key whose chain validates to the relying party's trust anchor and whose leaf is issued for signing (§6 step 7, 1.10.0) — qualifier `ca_certified`: a CA under YOUR anchor certified the key, never "this is the issuer" | `chain_broken` (openssl reports a certificate signature failure inside the chain, or an `x5c` entry is not strict base64); `key_purpose_not_signing` (1.10.0: the chain validates, the leaf's keyUsage or extendedKeyUsage does not allow signing or cannot be read as §6 step 7 requires — `x5c_leaf.key_purpose.reason` says which) | `self_asserted` (`jwk_header`, `supplied`, `jwks_fetched`, and since 1.9.0 `chain_cnf`, §2.1); `no_trust_anchor` (`x5c_header`, no anchor given); `chain_unresolved` (the chain does not reach the anchor given: not resolved in the relying party's material, not a defect of the input); `instrument_failure`; `not_present` |
+| `issuer_identity` | the key of each artifact that is not an error | an `x5c_header` key whose chain validates to the relying party's trust anchor and whose leaf is issued for signing (§6 step 7, 1.10.0) — qualifier `ca_certified`: a CA under YOUR anchor certified the key, never "this is the issuer" | `chain_broken` (openssl reports a certificate signature failure inside the chain, or an `x5c` entry is not strict base64); `key_purpose_not_signing` (1.10.0: the chain validates, the leaf's keyUsage or extendedKeyUsage does not allow signing or cannot be read as §6 step 7 requires — `x5c_leaf.key_purpose.reason` says which) | `self_asserted` (`jwk_header`, `supplied`, `jwks_fetched`, and since 1.9.0 `chain_cnf`, §2.1); `no_trust_anchor` (`x5c_header`, no anchor given); `chain_unresolved` (the chain does not reach the anchor given: not resolved in the relying party's material, not a defect of the input; 1.14.0: or it reaches it only through a key not admitted on its day, §3.2, named in the detail); `instrument_failure`; `not_present` |
 
 An artifact that is an error is stated once, in `sealed_content` (`artifact_invalid`); `holder_binding` and
 `issuer_identity` are stated over the artifacts that are not errors, and say `not_present` with a `detail` when none is.

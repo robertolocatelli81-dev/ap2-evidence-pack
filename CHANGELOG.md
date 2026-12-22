@@ -1,5 +1,63 @@
 # Changelog
 
+## 1.14.0 — 2026-12-22
+
+Security: every key of a TSA path and of an x5c chain, and the digests of 224 bits of a TSA token's signature, have a
+day (rules 5 and 6 of omega-nucleo-comune 0.8.0).
+
+- Security, `verify --tsa-cert` and `--trust-anchor` (SPEC §3.2 "The keys of the path", §6 step 7): up to 1.13.0 no key
+  of a certificate was judged, and `-auth_level 1` takes an RSA key of 1024 bits, a key on secp256k1 and an RSA key
+  with e = 3. Measured on 2026-12-22 with OpenSSL 3.0.22 on 1.13.0 (commit c186b6f), each of these keys in each place:
+  a TSA path with it as the root of `--tsa-cert`, the intermediate in the token or the TSA's own key was
+  `tsa_verified: true` in both forms of `sid`; an x5c chain with it as the root of `--trust-anchor`, the intermediate
+  or the leaf was `chain_verified: true` (end to end, a secp256k1 intermediate: `issuer_identity` `verified`,
+  `ca_certified`). Now every key of the path, anchor and signer included, is admitted on its day, by
+  `path_key_problem` of the core: RSA (rsaEncryption, RSASSA-PSS) of 3000 bits or more, ECDSA on P-256, P-384, P-521,
+  brainpoolP256r1, brainpoolP384r1, brainpoolP512r1, Ed25519, Ed448, ML-DSA-44/65/87 and pure SLH-DSA of 192 and 256
+  bits on every day; RSA of 1900 to 2999 bits before 2029-01-01; RSA of 1024 to 1899 bits before 2019-10-01; every RSA
+  exponent odd, 2^16 < e < 2^256; anything else on no day. The day: for the TSA path, the UTC day of the check (the
+  token proves when the evidence existed, not that its own keys were reliable later); for an x5c chain, the UTC day of
+  the earliest TSA-verified `genTime` of the pack, at which the chain is already validated (a proof of existence, ETSI
+  EN 319 102-1 V1.4.1 §5.2.8.4.1), else the day of the check. openssl is given only the certificates whose key is
+  admitted (the token's, those of `--tsa-cert` and `--trust-anchor`, the x5c intermediates; the TSA's and the x5c
+  leaf's own key judged too) and runs at `-auth_level 1 -propquery ""` (the core's `LOOSE`); when that check is refused
+  and something was left out, it runs again on the files as given: passing there is `tsa_verified: false` with
+  `tsa_note` "a certificate of the path holds a key not admitted on YYYY-MM-DD (weak_key; ...)", or `chain_verified:
+  false` with `issuer_identity` `not_evaluated` `chain_unresolved` and that text as its detail; else the first refusal
+  stands. So a weak certificate off the path changes nothing, and a weak twin of an intermediate (its name, another
+  key, signed by the same root) is no longer chosen in its place: on c186b6f such a twin before the intermediate made a
+  valid token `tsa_verified: false` in both forms of `sid` (after it, in the subjectKeyIdentifier form), and a valid x5c
+  chain `chain_verified: false`.
+- For who verifies packs made earlier: the format and every vector are unchanged (every certificate of the vectors is
+  on P-256). A TSA path of RSA keys of 2048 bits verifies as before up to 2028-12-31 and is `tsa_verified: false` from
+  2029-01-01, also for packs anchored before; an x5c chain of such keys stays `chain_verified: true` after that day when
+  the pack has a TSA-verified token from before it.
+- Security, rule 5 (SPEC §3.2): a token signed over SHA-224 is `tsa_verified: false` from 2029-01-01, one over
+  SHA-512/224 or SHA3-224 on every day; up to 1.13.0 all three were taken (measured on c186b6f: a token of `openssl ts
+  -reply` signed over SHA-224, and one re-signed with `openssl cms -sign -keyid -md sha224`, were `tsa_verified: true`
+  / no reason). `weak_token_signature(der, *, at)` now requires `at`, "YYYY-MM-DD", as the core does (a call without it
+  is a TypeError); `key_id_token_problem` takes `day=` (by default the day of the check).
+- `ap2_nucleo/` is omega-nucleo-comune 0.8.0 (tag v0.8.0, commit 10fe509), copied by its `nucleo_sync.py`; ci.yml
+  checks the copy against that tag; `SOURCES.json` pins v0.8.0. Its `ed25519_order` gives the same answers.
+- `openssl verify` of the x5c chain and of the signer of a subjectKeyIdentifier token now also passes `-propquery ""`
+  (OpenSSL 1.1.1 accepts SHA-1 at level 1 and does not know the option; those checks already needed OpenSSL 3.0 for
+  `-no-CAstore`).
+- Tests: `test_ap2_path_keys.py` (new, 11 tests: each kind of key in each place of a TSA path, both forms of
+  `sid`, and of an x5c chain on three days; RSA of 1023, 1024, 1899, 1900, 2999 and 3000 bits, P-224, P-384, P-521,
+  brainpoolP384r1/P512r1 and Ed448 on the days 2019-09-30, 2019-10-01, 2019-10-02, 2028-12-31, 2029-01-01, 2029-01-02;
+  the TSA path at 2028-12-30 to 2029-01-02 and 2019-09-30/2019-10-01; weak certificates off the path and a weak twin; a
+  weak anchor beside an admitted one; files with openssl trust settings; a refusal that stands; end to end with
+  `issuer_identity`). On c186b6f 9 of them fail (with `_check_day` given to that module so that the test can fix the
+  day); the two that pass there are the controls (a refusal that stands, the table against its oracle).
+  `test_ap2_tsa_token_digest.py` (13 tests; on c186b6f 7 fail, six through `at`, which that version does not take): `test_the_closed_list` and `test_generated` expect SHA-512/224 and SHA3-224 refused
+  (1.13.0 took them, as the list it closed); new `test_the_digests_of_224_bits_have_a_day` (both forms of `sid`, the
+  days around 2029-01-01); `test_ap2_chain_digests.py` and `test_ap2_tsa_token_digest.py` fix the day of the check at
+  2026-12-22, since their chains are of RSA keys of 2048 bits. Mechanical mutants of the new lines of ap2_evidence.py,
+  one at a time (26, each run on the three files above): all fail a test; one of them, the
+  file of anchors written whole instead of its admitted certificates, passed the first round and fails
+  `test_a_weak_anchor_beside_an_admitted_one`, added for it. With the day of the check moved to 2029-01-01 in a copy,
+  every test file of the suite passes: no other test depends on the day.
+
 ## 1.13.0 — 2026-12-21
 
 Security: a TSA token signed over SHA-1 or MD5.

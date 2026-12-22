@@ -36,6 +36,12 @@ def reason(name):
 
 
 NOT_READ = "the token's SignerInfo is not read"
+DAY = "2026-12-22"   # 1.14.0: the day the digest is judged on (rule 5 of omega-nucleo-comune 0.8.0), fixed here
+NO_DAY = {5: "SHA-512/224", 7: "SHA3-224"}   # 1.14.0: admitted on no day; SHA-224 (4) before 2029-01-01
+
+
+def no_day(name):
+    return reason(name)[:-1] + "), admitted on no day"
 
 
 def _tlv(tag, v):
@@ -123,6 +129,11 @@ class TokenDigest(unittest.TestCase):
             with open(out, "rb") as fh:
                 self.replies[md] = fh.read()
         return self.replies[md]
+
+    def setUp(self):   # 1.14.0: RSA keys of 2048 bits, admitted up to 2028-12-31: the day of the check is fixed here
+        day = mock.patch.object(A, "_check_day", return_value=DAY)
+        day.start()
+        self.addCleanup(day.stop)
 
     def key_id_reply(self, md):
         """the TSTInfo of the SHA-256 reply signed again by the TSA key over `md`, the signer named by subjectKeyIdentifier"""
@@ -221,16 +232,50 @@ class TokenDigest(unittest.TestCase):
         self.refused(_rebuild(base, lambda sis, sd: sis.clear()), NOT_READ)                # no SignerInfo at all
         self.refused(_rebuild(base, lambda sis, sd: None, si_tag=0x31), NOT_READ)        # a SignerInfo that is not a SEQUENCE
         two = _rebuild(base, lambda sis, sd: sis.append(list(sis[0])))
-        self.assertIsNone(A.weak_token_signature(two))                                   # the twin: two SEQUENCEs are read
+        self.assertIsNone(A.weak_token_signature(two, at=DAY))                           # the twin: two SEQUENCEs are read
 
     def test_the_closed_list(self):
-        """exactly the ten SHA-2 and SHA-3 identifiers of 2.16.840.1.101.3.4.2 pass; the arcs next to them do not"""
+        """the ten SHA-2 and SHA-3 identifiers of 2.16.840.1.101.3.4.2 are the list; the arcs next to them are not. 1.14.0:
+        SHA-512/224 and SHA3-224 are refused on every day (up to 1.13.0 they passed)"""
         base = self.reply("sha256")
         for n in range(1, 11):
-            self.assertIsNone(A.weak_token_signature(with_digest_oid(base, "6086480165030402%02x" % n)), n)
+            got = A.weak_token_signature(with_digest_oid(base, "6086480165030402%02x" % n), at=DAY)
+            self.assertEqual(got, no_day(NO_DAY[n]) if n in NO_DAY else None, n)
         for n in (0, 11, 12, 17):   # 12: SHAKE128, 17: SHAKE128-LEN
-            self.assertEqual(A.weak_token_signature(with_digest_oid(base, "6086480165030402%02x" % n)),
+            self.assertEqual(A.weak_token_signature(with_digest_oid(base, "6086480165030402%02x" % n), at=DAY),
                              reason("the algorithm 2.16.840.1.101.3.4.2.%d" % n))
+
+    def test_the_digests_of_224_bits_have_a_day(self):
+        """1.14.0 (SPEC §3.2, rule 5 of omega-nucleo-comune 0.8.0): SHA-224 up to 2028-12-31, SHA-512/224 and SHA3-224 on
+        no day, SHA-256 on every day (the control); `at` is required, as in the core. On 1.13.0 the three passed on
+        every day and `at` was not taken"""
+        base = self.reply("sha256")
+        sha224 = with_digest_oid(base, "608648016503040204")
+        late = reason("SHA-224")[:-1] + "), admitted before 2029-01-01"
+        for day, want in (("1970-01-01", None), ("2028-12-30", None), ("2028-12-31", None), ("2029-01-01", late),
+                          ("2029-01-02", late), ("9999-12-31", late)):
+            self.assertEqual(A.weak_token_signature(sha224, at=day), want, day)
+            self.assertIsNone(A.weak_token_signature(base, at=day), day)
+            for n, name in NO_DAY.items():
+                self.assertEqual(A.weak_token_signature(with_digest_oid(base, "6086480165030402%02x" % n), at=day), no_day(name))
+        with self.assertRaises(TypeError):
+            A.weak_token_signature(base)
+        for bad in ("2026-13-01", "26-12-22", "1969-12-31", ""):
+            with self.assertRaises(ValueError):
+                A.weak_token_signature(base, at=bad)
+        signed = self.reply("sha224")   # a token openssl signed over SHA-224, checked on the day of the check
+        for day, want in (("2028-12-31", (True, None)), ("2029-01-01", (False, reason("SHA-224")[:-1] + "), admitted before 2029-01-01"))):
+            with mock.patch.object(A, "_check_day", return_value=day):
+                r = self.verify(signed)
+            self.assertEqual((r["tsa_verified"], r.get("tsa_note")), want, day)
+        # the subjectKeyIdentifier form asked directly: its `day`, else the day of the check
+        d = tempfile.mkdtemp(dir=self.td)
+        ski = self.key_id_reply("sha224")   # signed over SHA-224 by `openssl cms -sign -keyid -md sha224`
+        self.assertEqual(digest_oid(ski), "608648016503040204")
+        self.assertIsNone(A.key_id_token_problem(ski, DIGEST, self.p("root.crt"), time.time(), d, day="2028-12-31"))
+        self.assertEqual(A.key_id_token_problem(ski, DIGEST, self.p("root.crt"), time.time(), d, day="2029-01-01"), late)
+        with mock.patch.object(A, "_check_day", return_value="2029-01-01"):
+            self.assertEqual(A.key_id_token_problem(ski, DIGEST, self.p("root.crt"), time.time(), d), late)
 
     def test_generated(self):
         """generated: 1 to 3 SignerInfos, each with an identifier of the list, a named weak one or random arcs, against
@@ -270,12 +315,14 @@ class TokenDigest(unittest.TestCase):
                     si = list(first)
                     si[2] = (0x30, _tlv(0x06, bytes.fromhex(enc([int(a) for a in o.split(".")]))))
                     sis.append(si)
-            bad = [o for o in oids if not o.startswith("2.16.840.1.101.3.4.2.") or not 1 <= int(o.rsplit(".", 1)[1]) <= 10]
-            want = None if not bad else reason(names.get(bad[0], "the algorithm " + bad[0]))
-            self.assertEqual(A.weak_token_signature(_rebuild(base, change)), want, oids)
+            bad = [o for o in oids if not o.startswith("2.16.840.1.101.3.4.2.") or not 1 <= int(o.rsplit(".", 1)[1]) <= 10
+                   or int(o.rsplit(".", 1)[1]) in NO_DAY]
+            want = None if not bad else (no_day(NO_DAY[int(bad[0].rsplit(".", 1)[1])]) if bad[0].startswith("2.16.840.1.101.3.4.2.")
+                                         and int(bad[0].rsplit(".", 1)[1]) in NO_DAY else reason(names.get(bad[0], "the algorithm " + bad[0])))
+            self.assertEqual(A.weak_token_signature(_rebuild(base, change), at=DAY), want, oids)
         for i in range(len(base)):
             for x in (0x01, 0x80, 0xFF):
-                got = A.weak_token_signature(base[:i] + bytes([base[i] ^ x]) + base[i + 1:])
+                got = A.weak_token_signature(base[:i] + bytes([base[i] ^ x]) + base[i + 1:], at=DAY)
                 self.assertTrue(got is None or got.startswith("the token's "), (i, got))
 
 
@@ -299,14 +346,14 @@ class WithoutOpenssl(unittest.TestCase):
     def test_the_vector_token_is_not_judged_without_openssl(self):
         """the twin that passes the new check: its digest is in the list, so without openssl nothing is said (null)"""
         self.assertIn(digest_oid(self.base), ["6086480165030402%02x" % n for n in range(1, 11)])
-        self.assertIsNone(A.weak_token_signature(self.base))
+        self.assertIsNone(A.weak_token_signature(self.base, at=DAY))
         self.assertEqual(self.verify(self.base), (None, "openssl absent — TSA signature/chain NOT verified"))
 
     def test_a_named_digest_outside_the_list_is_refused_without_openssl(self):
         for oid, name in ((SHA1, "SHA-1"), (MD5, "MD5"), (SHA1_RSA, "the algorithm 1.2.840.113549.1.1.5"),
                           (MD5_RSA, "the algorithm 1.2.840.113549.1.1.4"), ("2b24030201", "the algorithm 1.3.36.3.2.1")):
             der = with_digest_oid(self.base, oid)
-            self.assertEqual(A.weak_token_signature(der), reason(name))
+            self.assertEqual(A.weak_token_signature(der, at=DAY), reason(name))
             self.assertEqual(self.verify(der), (False, reason(name)))
         self.assertEqual(self.verify(self.base + b"\x00"), (False, NOT_READ))
 
@@ -317,7 +364,7 @@ class WithoutOpenssl(unittest.TestCase):
         self.assertEqual(os.path.basename(d), "ap2_nucleo")
         with open(os.path.join(d, "NUCLEO_MANIFEST.json"), encoding="utf-8") as fh:
             man = json.load(fh)
-        self.assertEqual(man["nucleo_version"], "0.7.0")
+        self.assertEqual(man["nucleo_version"], "0.8.0")   # 1.14.0
         self.assertEqual(sorted(n for n in os.listdir(d) if n not in ("NUCLEO_MANIFEST.json", "__pycache__")), sorted(man["files"]))
         for name, want in man["files"].items():
             with open(os.path.join(d, name), "rb") as fh:

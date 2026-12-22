@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Roberto Locatelli
+"""1.14.0, SPEC §3.2 "The keys of the path" and §6 step 7: every key of a TSA path and of an x5c chain is admitted on its
+day (rule 6 of omega-nucleo-comune 0.8.0, run from ap2_nucleo/). Generated: each kind of key in each position (the root
+the relying party supplies, the intermediate, the TSA's own or the x5c leaf), the other keys on P-256; the TSA token in
+both forms of `sid` (`openssl ts -verify`, and `key_id_token_problem` step by step). Weak certificates off the path, a
+weak twin of the intermediate, a weak anchor beside an admitted one, and files with openssl trust settings. RSA sizes and
+curves on the days around 2019-10-01 and 2029-01-01, against `admitted`, the rule written out here. Positive control: on
+1.13.0 (c186b6f), with `_check_day` given to that module, 9 of the 11 tests fail (RSA-1024, secp256k1 and RSA e = 3 in
+every position were accepted, tsa_verified and chain_verified true); the two that pass are controls."""
+import base64
+import datetime
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.dont_write_bytecode = True
+ROOT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, ROOT)
+import ap2_evidence as A  # noqa: E402
+from cryptography import x509  # noqa: E402
+from cryptography.hazmat.primitives import hashes, serialization  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, rsa  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature  # noqa: E402
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID  # noqa: E402
+
+OPENSSL = shutil.which("openssl")
+DIGEST = hashlib.sha256(b"a payment ledger head").hexdigest()
+TODAY, LAST, FIRST = "2026-12-22", "2028-12-31", "2029-01-01"   # the days of the check used here
+OID_TSTINFO = "1.2.840.113549.1.9.16.1.4"
+KEYS = {}   # one key of each kind for each name, made once
+
+
+CURVES = {"p256": ec.SECP256R1, "p384": ec.SECP384R1, "p521": ec.SECP521R1, "p224": ec.SECP224R1, "secp256k1": ec.SECP256K1,
+          "bp256": ec.BrainpoolP256R1, "bp384": ec.BrainpoolP384R1, "bp512": ec.BrainpoolP512R1}
+
+
+def _rsa(bits, e=65537):
+    if bits >= 1024:
+        return rsa.generate_private_key(e, bits)
+    pk = subprocess.run([OPENSSL, "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:%d" % bits],
+                        check=True, capture_output=True, timeout=120).stdout   # pyca makes no RSA key under 1024 bits
+    return serialization.load_pem_private_key(pk, None)
+
+
+def key(kind, name):
+    """kind: rsa<bits>, rsa3072_e3, a name of CURVES, ed25519 or ed448"""
+    if (kind, name) not in KEYS:
+        if kind == "rsa3072_e3":
+            KEYS[kind, name] = _rsa(3072, 3)
+        elif kind.startswith("rsa"):
+            KEYS[kind, name] = _rsa(int(kind[3:]))
+        elif kind == "ed25519":
+            KEYS[kind, name] = ed25519.Ed25519PrivateKey.generate()
+        elif kind == "ed448":
+            KEYS[kind, name] = ed448.Ed448PrivateKey.generate()
+        else:
+            KEYS[kind, name] = ec.generate_private_key(CURVES[kind]())
+    return KEYS[kind, name]
+
+
+def admitted(kind, day):
+    """rule 6 of omega-nucleo-comune 0.8.0 written out here, for the kinds of this file: the oracle of the generated tests"""
+    if kind == "rsa3072_e3" or kind in ("p224", "secp256k1"):
+        return False
+    if kind.startswith("rsa"):
+        bits = int(kind[3:])
+        return bits >= 3000 or (1900 <= bits and day < "2029-01-01") or (1024 <= bits and day < "2019-10-01")
+    return True
+
+
+# kind -> admitted on TODAY, on LAST, on FIRST (rule 6 of the core 0.8.0)
+KINDS = {"rsa1024": (False, False, False), "secp256k1": (False, False, False), "rsa3072_e3": (False, False, False),
+         "rsa2048": (True, True, False), "p256": (True, True, True), "rsa3072": (True, True, True),
+         "bp256": (True, True, True), "ed25519": (True, True, True)}
+
+
+def cert(cn, issuer_cn, kind, signer_kind, role, serial=None):
+    """a certificate of `cn` with the key of `kind`, signed by the key of `signer_kind`; role: ca, tsa or leaf. Valid
+    2018-01-01 to 2032-01-01, so that a proven time of 2019 or of 2028 is inside it"""
+    pub = key(kind, cn).public_key()
+    b = (x509.CertificateBuilder()
+         .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)]))
+         .issuer_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, issuer_cn)]))
+         .public_key(pub).serial_number(serial or x509.random_serial_number())
+         .not_valid_before(datetime.datetime(2018, 1, 1)).not_valid_after(datetime.datetime(2032, 1, 1))
+         .add_extension(x509.BasicConstraints(ca=role == "ca", path_length=None), critical=True)
+         .add_extension(x509.SubjectKeyIdentifier.from_public_key(pub), critical=False))
+    usage = dict(digital_signature=role != "ca", content_commitment=False, key_encipherment=False, data_encipherment=False,
+                 key_agreement=False, key_cert_sign=role == "ca", crl_sign=role == "ca", encipher_only=False,
+                 decipher_only=False)
+    b = b.add_extension(x509.KeyUsage(**usage), critical=True)
+    if role == "tsa":
+        b = b.add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.TIME_STAMPING]), critical=True)
+    sk = key(signer_kind, issuer_cn)
+    return b.sign(sk, None if isinstance(sk, (ed25519.Ed25519PrivateKey, ed448.Ed448PrivateKey)) else hashes.SHA256())
+
+
+def pem(*certs):
+    return b"".join(c.public_bytes(serialization.Encoding.PEM) for c in certs)
+
+
+def der(c):
+    return c.public_bytes(serialization.Encoding.DER)
+
+
+def _tlv(tag, v):
+    n = len(v)
+    ln = bytes([n]) if n < 0x80 else bytes([0x80 | ((n.bit_length() + 7) // 8)]) + n.to_bytes((n.bit_length() + 7) // 8, "big")
+    return bytes([tag]) + ln + v
+
+
+@unittest.skipUnless(OPENSSL, "needs openssl")
+class PathKeys(unittest.TestCase):
+    def test_the_table_is_the_oracle(self):
+        for kind, want in KINDS.items():
+            self.assertEqual(tuple(admitted(kind, d) for d in (TODAY, LAST, FIRST)), want, kind)
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="ap2keys_")
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.day = TODAY
+        p = mock.patch.object(A, "_check_day", side_effect=lambda: self.day)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def j(self, n):
+        return os.path.join(self.d, n)
+
+    def put(self, n, data):
+        with open(self.j(n), "wb") as f:
+            f.write(data)
+        return self.j(n)
+
+    def run_(self, *a):
+        return subprocess.run([OPENSSL] + list(a), check=True, capture_output=True, timeout=120)
+
+    def chain(self, root="p256", sub="p256", end="p256", role="tsa"):
+        """root -> sub -> the TSA (role tsa) or the x5c leaf (role leaf)"""
+        return (cert("root", "root", root, root, "ca"), cert("sub", "root", sub, root, "ca"),
+                cert("end", "sub", end, sub, role))
+
+    def tokens(self, tsa, extra=(), end_kind="p256"):
+        """the reply of `openssl ts -reply` by `tsa` with `extra` in its certificates, and the same TSTInfo signed again
+        with the signer named by subjectKeyIdentifier (`openssl cms -sign -keyid -cades`)"""
+        self.put("tsa.crt", pem(tsa))
+        self.put("tsa.key", key(end_kind, "end").private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                         serialization.NoEncryption()))
+        self.put("certs.pem", pem(*extra))
+        self.put("serial", b"01\n")
+        c = {n: self.j(n).replace(os.sep, "/") for n in ("serial", "tsa.crt", "tsa.key", "certs.pem")}
+        self.put("tsa.cnf", ("[ t1 ]\nserial = %s\ncrypto_device = builtin\nsigner_cert = %s\nsigner_key = %s\ncerts = %s\n"
+                             "signer_digest = sha256\ndefault_policy = 1.2.3.4.1\ndigests = sha256\ness_cert_id_alg = sha256\n"
+                             % (c["serial"], c["tsa.crt"], c["tsa.key"], c["certs.pem"])).encode())
+        self.run_("ts", "-query", "-digest", DIGEST, "-sha256", "-cert", "-out", self.j("q.tsq"))
+        self.run_("ts", "-reply", "-queryfile", self.j("q.tsq"), "-config", self.j("tsa.cnf"), "-section", "t1",
+                  "-token_out", "-out", self.j("tok.der"))
+        self.run_("cms", "-verify", "-noverify", "-binary", "-inform", "DER", "-in", self.j("tok.der"), "-out", self.j("tst.der"))
+        self.run_("cms", "-sign", "-binary", "-nodetach", "-econtent_type", OID_TSTINFO, "-keyid", "-cades", "-md", "sha256",
+                  "-nosmimecap", "-signer", self.j("tsa.crt"), "-inkey", self.j("tsa.key"), "-certfile", self.j("certs.pem"),
+                  "-in", self.j("tst.der"), "-outform", "DER", "-out", self.j("re.der"))
+        out = []
+        for n in ("tok.der", "re.der"):
+            with open(self.j(n), "rb") as f:
+                out.append(_tlv(0x30, _tlv(0x30, b"\x02\x01\x00") + f.read()))
+        return out
+
+    def tsa(self, replies, anchors):
+        """(tsa_verified, tsa_note) of each reply under the file `anchors` (PEM bytes)"""
+        path = self.put("anchors.pem", anchors)
+        got = [A._verify_rfc3161(base64.b64encode(r).decode(), DIGEST, tsa_cert=path) for r in replies]
+        return [(g["tsa_verified"], g.get("tsa_note")) for g in got]
+
+    def x5c(self, certs, anchors, at_time=None):
+        diag = {}
+        ok = A._verify_x5c_chain([base64.b64encode(der(c)).decode() for c in certs], self.put("anchors.pem", anchors),
+                                 at_time=at_time, diag=diag)
+        return ok, diag.get("weak")
+
+    def weak(self, day):
+        return "a certificate of the path holds a key not admitted on %s (weak_key; SPEC §3.2, rule 6 of omega-nucleo-comune 0.8.0)" % day
+
+    def test_every_kind_in_every_position_of_a_tsa_path(self):
+        for kind, admitted in KINDS.items():
+            for pos in ("root", "sub", "tsa"):
+                if kind == "ed25519" and pos == "tsa":
+                    continue   # a TSA key of the TSA's signature: openssl ts -reply signs with ECDSA or RSA here
+                ks = {"root": "p256", "sub": "p256", "tsa": "p256", pos: kind}
+                root, sub, tsa = self.chain(ks["root"], ks["sub"], ks["tsa"])
+                replies = self.tokens(tsa, [sub], ks["tsa"])
+                for day, ok in zip((TODAY, LAST, FIRST), admitted):
+                    self.day = day
+                    want = (True, None) if ok else (False, self.weak(day))
+                    self.assertEqual(self.tsa(replies, pem(root)), [want, want], (kind, pos, day))
+
+    def test_every_kind_in_every_position_of_an_x5c_chain(self):
+        for kind, admitted in KINDS.items():
+            for pos in ("root", "sub", "end"):
+                ks = {"root": "p256", "sub": "p256", "end": "p256", pos: kind}
+                root, sub, leaf = self.chain(ks["root"], ks["sub"], ks["end"], role="leaf")
+                for day, ok in zip((TODAY, LAST, FIRST), admitted):
+                    self.day = day
+                    self.assertEqual(self.x5c([leaf, sub], pem(root)), (True, None) if ok else (False, self.weak(day)),
+                                     (kind, pos, day))
+
+    def test_the_x5c_keys_are_judged_on_the_day_of_the_proven_time(self):
+        """with a TSA-verified genTime the chain's keys are judged on its day (a proof of existence), the clock's day
+        without one: RSA-2048 in 2030 passes with a time of 2028-12-31, RSA-1024 with a time of 2019-09-30"""
+        self.day = "2030-06-01"
+        for kind, at, want in (("rsa2048", "20281231235959Z", True), ("rsa2048", "20290101000000Z", False),
+                               ("rsa1024", "20190930120000Z", True), ("rsa1024", "20191001000000Z", False),
+                               ("secp256k1", "20190930120000Z", False), ("rsa2048", None, False), ("p256", None, True)):
+            root, sub, leaf = self.chain("p256", kind, "p256", role="leaf")
+            ok, why = self.x5c([leaf, sub], pem(root), at_time=at)
+            self.assertIs(ok, want, (kind, at, why))
+        self.assertEqual(A._day_of("20281231235959.5Z"), "2028-12-31")
+        self.assertEqual(A._day_of("00010101000000Z"), "1970-01-01")
+        for bad in (None, "", "2028", "20281332000000Z", 20281231):
+            self.assertEqual(A._day_of(bad), "2030-06-01", bad)
+
+    def test_sizes_and_curves_on_the_days_at_the_bounds(self):
+        """generated: RSA of 1023, 1024, 1899, 1900, 2999 and 3000 bits, P-224, P-384, P-521, brainpoolP384r1/P512r1 and
+        Ed448 as the intermediate of an x5c chain, judged on the day of a proven time one day before, on and after
+        2019-10-01 and 2029-01-01, against `admitted` above; a refused key that openssl takes under LOOSE is named"""
+        days = ("2019-09-30", "2019-10-01", "2019-10-02", "2028-12-31", "2029-01-01", "2029-01-02")
+        self.day = "2030-06-01"
+        for kind in ("rsa1023", "rsa1024", "rsa1899", "rsa1900", "rsa2999", "rsa3000", "p224", "p384", "p521", "bp384",
+                     "bp512", "ed448"):
+            root, sub, leaf = self.chain("p256", kind, "p256", role="leaf")
+            for day in days:
+                ok, why = self.x5c([leaf, sub], pem(root), at_time=day.replace("-", "") + "120000Z")
+                want = admitted(kind, day)
+                self.assertIs(ok, want, (kind, day, why))
+                if kind == "rsa1023" and why is None:   # an openssl whose level 1 refuses it by itself: that refusal stands
+                    continue
+                self.assertEqual(why, None if want else self.weak(day), (kind, day))   # OpenSSL 3.0.22 takes RSA-1023 at level 1
+
+    def test_the_tsa_path_on_the_days_of_the_check_at_the_bounds(self):
+        """the TSA path is judged on the day of the check: RSA-2048 as the intermediate one day before, on and after
+        2029-01-01, RSA-1024 one day before and on 2019-10-01 (both forms of sid)"""
+        for kind, days in (("rsa2048", ("2028-12-30", "2028-12-31", "2029-01-01", "2029-01-02")),
+                           ("rsa1024", ("2019-09-30", "2019-10-01"))):
+            root, sub, tsa = self.chain("p256", kind, "p256")
+            replies = self.tokens(tsa, [sub])
+            for day in days:
+                self.day = day
+                want = (True, None) if admitted(kind, day) else (False, self.weak(day))
+                self.assertEqual(self.tsa(replies, pem(root)), [want, want], (kind, day))
+
+    def test_weak_certificates_off_the_path_change_nothing(self):
+        """a secp256k1 and an RSA-1024 certificate in the token and in the anchors file, and a weak twin of the
+        intermediate (its name, a secp256k1 key, signed by the root) before it: the valid path is found and taken"""
+        root, sub, tsa = self.chain()
+        far = cert("far", "far", "secp256k1", "secp256k1", "ca")
+        old = cert("old", "old", "rsa1024", "rsa1024", "ca")
+        twin = cert("sub", "root", "secp256k1", "p256", "ca")
+        replies = self.tokens(tsa, [twin, far, old, sub])
+        self.assertEqual(self.tsa(replies, pem(far, old, root)), [(True, None), (True, None)])
+        root2, sub2, leaf = self.chain(role="leaf")
+        twin2 = cert("sub", "root", "secp256k1", "p256", "ca")
+        self.assertEqual(self.x5c([leaf, twin2, far, sub2], pem(old, root2, far)), (True, None))
+
+    def test_a_weak_anchor_beside_an_admitted_one(self):
+        """the anchors file holds the weak root of the path and an admitted root of another name: only the admitted one is
+        given to openssl, so the path is refused for the key, in the TSA check and in the x5c check"""
+        other = cert("other", "other", "p256", "p256", "ca")
+        root, sub, tsa = self.chain("secp256k1")
+        self.assertEqual(self.tsa(self.tokens(tsa, [sub]), pem(root, other)), [(False, self.weak(TODAY))] * 2)
+        root, sub, leaf = self.chain("secp256k1", role="leaf")
+        self.assertEqual(self.x5c([leaf, sub], pem(other, root)), (False, self.weak(TODAY)))
+
+    def test_a_refusal_stands(self):
+        """a path that is not valid with the weak key either keeps its own refusal: another root, of the same name"""
+        root, sub, tsa = self.chain("p256", "secp256k1", "p256")
+        other = cert("root", "root", "rsa3072", "rsa3072", "ca")   # the name of the root, another key
+        for verified, note in self.tsa(self.tokens(tsa, [sub]), pem(other)):
+            self.assertIs(verified, False)
+            self.assertNotIn("not admitted", note)
+        root, sub, leaf = self.chain("p256", "secp256k1", "p256", role="leaf")
+        self.assertEqual(self.x5c([leaf, sub], pem(other)), (False, None))
+
+    def test_a_file_of_trust_settings(self):
+        """a --tsa-cert file with a TRUSTED CERTIFICATE block is given to openssl as it is: all keys admitted, the check
+        passes as before; a weak key in it, nothing filtered: refused for the key when the file as given passes"""
+        root, sub, tsa = self.chain()
+        replies = self.tokens(tsa, [sub])
+        self.put("root.pem", pem(root))
+        self.run_("x509", "-in", self.j("root.pem"), "-trustout", "-addtrust", "timeStamping", "-out", self.j("t.pem"))
+        with open(self.j("t.pem"), "rb") as f:
+            trusted = f.read()
+        self.assertIn(b"TRUSTED CERTIFICATE", trusted)
+        self.assertEqual(self.tsa(replies, trusted), [(True, None)] * 2)
+        far = cert("far", "far", "secp256k1", "secp256k1", "ca")
+        self.assertEqual(self.tsa(replies, trusted + pem(far)), [(False, self.weak(TODAY))] * 2)
+        # the root with openssl's trust settings itself on secp256k1: crl2pkcs7 reads the block, the key is judged
+        root, sub, tsa = self.chain("secp256k1")
+        replies = self.tokens(tsa, [sub])
+        self.put("root.pem", pem(root))
+        self.run_("x509", "-in", self.j("root.pem"), "-trustout", "-addtrust", "timeStamping", "-out", self.j("t.pem"))
+        with open(self.j("t.pem"), "rb") as f:
+            self.assertEqual(self.tsa(replies, f.read()), [(False, self.weak(TODAY))] * 2)
+
+    def test_the_issuer_identity_names_the_key(self):
+        """end to end: an ES256 artifact whose x5c leaf is issued under a secp256k1 intermediate, --trust-anchor the
+        root: chain_verified false and issuer_identity not_evaluated chain_unresolved with the key named; P-256 there
+        verifies (the control)"""
+        for kind, want in (("p256", ("verified", ["ca_certified"], None)),
+                           ("secp256k1", ("not_evaluated", ["chain_unresolved"], self.weak(TODAY)))):
+            root, sub, leaf = self.chain("p256", kind, "p256", role="leaf")
+            hdr = {"alg": "ES256", "typ": "example+sd-jwt", "x5c": [base64.b64encode(der(c)).decode() for c in (leaf, sub)]}
+            claims = {"vct": "mandate.payment.1", "transaction_id": "dGVzdC10cmFuc2FjdGlvbg",
+                      "payee": {"id": "m", "name": "M"}, "payment_amount": {"amount": 1250, "currency": "EUR"},
+                      "payment_instrument": {"id": "i", "type": "card"}}
+
+            def b64u(b):
+                return base64.urlsafe_b64encode(b).decode().rstrip("=")
+            si = b64u(json.dumps(hdr).encode()) + "." + b64u(json.dumps(claims).encode())
+            r, s = decode_dss_signature(key("p256", "end").sign(si.encode(), ec.ECDSA(hashes.SHA256())))
+            tok = si + "." + b64u(r.to_bytes(32, "big") + s.to_bytes(32, "big")) + "~"
+            pack = self.j("pack.json")
+            A.build_evidence([{"name": "payment", "sd_jwt": tok}], pack, tsa_url=None)
+            rec = A.verify_evidence(pack, trust_anchor=self.put("root.pem", pem(root)))
+            st = rec["states"]["issuer_identity"]
+            self.assertEqual((st["state"], st["reasons"], st.get("detail")), want, kind)
+            self.assertIs(rec["artifacts"][0]["x5c_leaf"]["chain_verified"], kind == "p256")
+            self.assertNotIn("_weak", rec["artifacts"][0]["x5c_leaf"])
+
+
+if __name__ == "__main__":
+    unittest.main()
