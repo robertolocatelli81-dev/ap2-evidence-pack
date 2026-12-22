@@ -263,11 +263,15 @@ class TokenDigest(unittest.TestCase):
         for bad in ("2026-13-01", "26-12-22", "1969-12-31", ""):
             with self.assertRaises(ValueError):
                 A.weak_token_signature(base, at=bad)
-        signed = self.reply("sha224")   # a token openssl signed over SHA-224, checked on the day of the check
-        for day, want in (("2028-12-31", (True, None)), ("2029-01-01", (False, reason("SHA-224")[:-1] + "), admitted before 2029-01-01"))):
-            with mock.patch.object(A, "_check_day", return_value=day):
-                r = self.verify(signed)
-            self.assertEqual((r["tsa_verified"], r.get("tsa_note")), want, day)
+        # the name alone, on every openssl (OpenSSL 4.1.0 on Windows writes another digest for sha224: run 51002576656).
+        # The keys here are RSA of 2048 bits, not admitted from 2029-01-01 either: the digest is judged first (SPEC §3.2),
+        # and the SHA-256 token of the same path carries the reason of the key
+        key = "a certificate of the path holds a key not admitted on 2029-01-01 (weak_key; SPEC §3.2, rule 6 of omega-nucleo-comune 0.8.0)"
+        with mock.patch.object(A, "_check_day", return_value="2029-01-01"):
+            for token, want in ((sha224, late), (with_digest_oid(self.key_id_reply("sha256"), "608648016503040204"), late),
+                                (base, key), (self.key_id_reply("sha256"), key)):
+                r = self.verify(token)
+                self.assertEqual((r["tsa_verified"], r.get("tsa_note")), (False, want))
         # the subjectKeyIdentifier form asked directly: its `day`, else the day of the check
         d = tempfile.mkdtemp(dir=self.td)
         ski = self.key_id_reply("sha224")   # signed over SHA-224 by `openssl cms -sign -keyid -md sha224`
@@ -276,6 +280,20 @@ class TokenDigest(unittest.TestCase):
         self.assertEqual(A.key_id_token_problem(ski, DIGEST, self.p("root.crt"), time.time(), d, day="2029-01-01"), late)
         with mock.patch.object(A, "_check_day", return_value="2029-01-01"):
             self.assertEqual(A.key_id_token_problem(ski, DIGEST, self.p("root.crt"), time.time(), d), late)
+
+    def test_a_token_signed_over_sha224(self):
+        """1.14.0: a token openssl signed over SHA-224 verifies up to 2028-12-31 and is refused for its digest from
+        2029-01-01; skipped where the openssl here writes another digest in the token (the name alone: the test above)"""
+        try:
+            signed = self.reply("sha224")
+        except subprocess.CalledProcessError:
+            self.skipTest("openssl here does not sign a token over SHA-224")
+        if digest_oid(signed) != "608648016503040204":
+            self.skipTest("openssl here did not sign the token over SHA-224")
+        for day, want in (("2028-12-31", (True, None)), ("2029-01-01", (False, reason("SHA-224")[:-1] + "), admitted before 2029-01-01"))):
+            with mock.patch.object(A, "_check_day", return_value=day):
+                r = self.verify(signed)
+            self.assertEqual((r["tsa_verified"], r.get("tsa_note")), want, day)
 
     def test_generated(self):
         """generated: 1 to 3 SignerInfos, each with an identifier of the list, a named weak one or random arcs, against

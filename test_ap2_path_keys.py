@@ -5,15 +5,17 @@
 day (rule 6 of omega-nucleo-comune 0.8.0, run from ap2_nucleo/). Generated: each kind of key in each position (the root
 the relying party supplies, the intermediate, the TSA's own or the x5c leaf), the other keys on P-256; the TSA token in
 both forms of `sid` (`openssl ts -verify`, and `key_id_token_problem` step by step). Weak certificates off the path, a
-weak twin of the intermediate, a weak anchor beside an admitted one, and files with openssl trust settings. RSA sizes and
-curves on the days around 2019-10-01 and 2029-01-01, against `admitted`, the rule written out here. Positive control: on
-1.13.0 (c186b6f), with `_check_day` given to that module, 9 of the 11 tests fail (RSA-1024, secp256k1 and RSA e = 3 in
-every position were accepted, tsa_verified and chain_verified true); the two that pass are controls."""
+weak twin of the intermediate, a weak anchor beside an admitted one, a second certificate of the intermediate that leads
+nowhere, and files with openssl trust settings. RSA sizes and curves on the days around 2019-10-01 and 2029-01-01,
+against `admitted`, the rule written out here. Positive control: on 1.13.0 (c186b6f), with `_check_day` given to that
+module, 11 of the 13 tests fail (RSA-1024, secp256k1 and RSA e = 3 in every position were accepted, tsa_verified and
+chain_verified true; a cross-certificate under a root not given hid the path beside it); the two that pass are controls."""
 import base64
 import datetime
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -82,15 +84,15 @@ KINDS = {"rsa1024": (False, False, False), "secp256k1": (False, False, False), "
          "bp256": (True, True, True), "ed25519": (True, True, True)}
 
 
-def cert(cn, issuer_cn, kind, signer_kind, role, serial=None):
+def cert(cn, issuer_cn, kind, signer_kind, role, serial=None, until=2032):
     """a certificate of `cn` with the key of `kind`, signed by the key of `signer_kind`; role: ca, tsa or leaf. Valid
-    2018-01-01 to 2032-01-01, so that a proven time of 2019 or of 2028 is inside it"""
+    2018-01-01 to 2032-01-01, so that a proven time of 2019 or of 2028 is inside it (`until`: to the first day of another year)"""
     pub = key(kind, cn).public_key()
     b = (x509.CertificateBuilder()
          .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)]))
          .issuer_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, issuer_cn)]))
          .public_key(pub).serial_number(serial or x509.random_serial_number())
-         .not_valid_before(datetime.datetime(2018, 1, 1)).not_valid_after(datetime.datetime(2032, 1, 1))
+         .not_valid_before(datetime.datetime(2018, 1, 1)).not_valid_after(datetime.datetime(until, 1, 1))
          .add_extension(x509.BasicConstraints(ca=role == "ca", path_length=None), critical=True)
          .add_extension(x509.SubjectKeyIdentifier.from_public_key(pub), critical=False))
     usage = dict(digital_signature=role != "ca", content_commitment=False, key_encipherment=False, data_encipherment=False,
@@ -275,6 +277,91 @@ class PathKeys(unittest.TestCase):
         self.assertEqual(self.tsa(self.tokens(tsa, [sub]), pem(root, other)), [(False, self.weak(TODAY))] * 2)
         root, sub, leaf = self.chain("secp256k1", role="leaf")
         self.assertEqual(self.x5c([leaf, sub], pem(other, root)), (False, self.weak(TODAY)))
+
+    def test_a_cross_certificate_that_leads_nowhere(self):
+        """the intermediate has a second certificate (its name and key) under another root, before or after the one under
+        the root of the path: a weak root that is in the file too, or an admitted root that is not given. openssl builds
+        on the first and does not go back; the valid path over admitted keys is found in both orders, in the TSA check
+        (both forms of sid) and in the x5c check, also when the other root is two certificates up, and when the second
+        certificate is in the file of anchors itself. With the weak root alone in the file the path is refused for the
+        key. On 304b5b0 "the other first" was tsa_verified / chain_verified false, for the key when the root was weak."""
+        root, sub, tsa = self.chain()
+        leaf = cert("end", "sub", "p256", "p256", "leaf")
+        for kind, given in (("secp256k1", True), ("rsa1024", True), ("p256", False)):
+            far = cert("far", "far", kind, kind, "ca")
+            cross = cert("sub", "far", "p256", kind, "ca")
+            mid = cert("mid", "far", "p256", kind, "ca")
+            cross2 = cert("sub", "mid", "p256", "p256", "ca")
+            anchors = pem(far, root) if given else pem(root)
+            for order in ([cross, sub], [sub, cross], [cross2, mid, sub]):
+                self.assertEqual(self.tsa(self.tokens(tsa, order), anchors), [(True, None)] * 2, (kind, len(order), order[0] is sub))
+                self.assertEqual(self.x5c([leaf] + order, anchors), (True, None), (kind, len(order), order[0] is sub))
+            if given:
+                self.assertEqual(self.tsa(self.tokens(tsa, [cross, sub]), pem(far))[0], (False, self.weak(TODAY)), kind)
+                self.assertEqual(self.x5c([leaf, cross, sub], pem(far)), (False, self.weak(TODAY)), kind)
+                # the second certificate in the file of anchors, where openssl looks first; with its weak root alone, nothing is left
+                self.assertEqual(self.tsa(self.tokens(tsa, [sub]), pem(cross, far, root)), [(True, None)] * 2, kind)
+                self.assertEqual(self.x5c([leaf, sub], pem(cross, far, root)), (True, None), kind)
+                self.assertEqual(self.tsa(self.tokens(tsa, [sub]), pem(cross, far)), [(False, self.weak(TODAY))] * 2, kind)
+                self.assertEqual(self.x5c([leaf], pem(cross, far)), (False, self.weak(TODAY)), kind)
+                # and both in the token and in the file, before the certificate of the path
+                self.assertEqual(self.tsa(self.tokens(tsa, [cross, sub]), pem(cross, far, root)), [(True, None)] * 2, kind)
+                self.assertEqual(self.x5c([leaf, cross, sub], pem(cross, far, root)), (True, None), kind)
+        # a refusal keeps the reason of the certificates as given: the run without those that lead nowhere only finds a path
+        token = self.tokens(tsa, [cert("sub", "far", "p256", "p256", "ca")])
+
+        def reasons(notes):   # without the thread id and the folder of the run
+            return [re.sub(r"(?m)^[0-9A-F]+:|ap2-openssl-[0-9a-f]+", "", n or "") for _, n in notes]
+        got = self.tsa(token, pem(root))
+        with mock.patch.object(A, "_issued_ones", side_effect=lambda exe, ders, *a: list(dict.fromkeys(ders))):
+            as_given = self.tsa(token, pem(root))
+        self.assertEqual([v for v, _ in got], [False, False])
+        self.assertEqual(reasons(got), reasons(as_given))
+        self.assertTrue(all(reasons(got)))
+        # certificates that ended in 2020, at a proven time of 2019: which lead somewhere is asked at that time, and
+        # which certificates of the file reach a root of it without the clock
+        old = {n: cert(n, i, k, s, r, until=2020) for n, i, k, s, r in (
+            ("root", "root", "p256", "p256", "ca"), ("far", "far", "secp256k1", "secp256k1", "ca"),
+            ("cross", "far", "p256", "secp256k1", "ca"), ("sub", "root", "p256", "p256", "ca"), ("end", "sub", "p256", "p256", "leaf"))}
+        old["cross"] = cert("sub", "far", "p256", "secp256k1", "ca", until=2020)
+        for anchors in (pem(old["far"], old["root"]), pem(old["cross"], old["far"], old["root"])):
+            self.assertEqual(self.x5c([old["end"], old["cross"], old["sub"]], anchors, at_time="20190601120000Z"), (True, None))
+            self.assertIs(self.x5c([old["end"], old["cross"], old["sub"]], anchors)[0], False)   # at the clock they have ended
+        # which certificates lead somewhere is asked at the time the check itself is made at
+        far = cert("far", "far", "p256", "p256", "ca")
+        seen, real = [], A._run_openssl
+
+        def spy(args, *a, **k):
+            seen.append(list(args))
+            return real(args, *a, **k)
+        with mock.patch.object(A, "_run_openssl", spy):
+            self.assertEqual(self.tsa(self.tokens(tsa, [cert("sub", "far", "p256", "p256", "ca"), sub]), pem(root)), [(True, None)] * 2)
+            self.assertEqual(self.x5c([leaf, cert("sub", "far", "p256", "p256", "ca"), sub], pem(root), at_time="20260101120000Z"), (True, None))
+        asked = [a for a in seen if "-partial_chain" in a and a[a.index("-CAfile") + 1].endswith("issuers.pem")]
+        self.assertGreaterEqual(len(asked), 6)   # two certificates, in three checks
+        for a in asked:
+            self.assertIn("-attime", a)
+
+    def test_the_digest_of_the_token_is_judged_before_the_keys(self):
+        """SPEC §3.2: rule 5 before rule 6 and before openssl. A path of P-256 keys, admitted on every day, and a token
+        that names SHA-224: refused for the digest from 2029-01-01, in both forms of sid, and for nothing of the keys;
+        with an RSA intermediate of 2048 bits, refused by both rules on that day, the reason is the digest's, and the
+        SHA-256 token of that path carries the key's"""
+        sha256, sha224 = bytes.fromhex("0609608648016503040201"), bytes.fromhex("0609608648016503040204")
+        late = "the token's signature is made over SHA-224 (SignerInfo digestAlgorithm), admitted before 2029-01-01"
+        for kind in ("p256", "rsa2048"):
+            root, sub, tsa = self.chain("p256", kind, "p256")
+            replies = self.tokens(tsa, [sub])
+            named = [r.replace(sha256, sha224) for r in replies]
+            self.assertNotEqual(named, replies)
+            self.day = LAST
+            self.assertEqual(self.tsa(replies, pem(root)), [(True, None)] * 2, kind)
+            for verified, note in self.tsa(named, pem(root)):   # the name alone: the signature is over SHA-256
+                self.assertIs(verified, False, kind)
+                self.assertNotIn("admitted", note, kind)
+            self.day = FIRST
+            self.assertEqual(self.tsa(named, pem(root)), [(False, late)] * 2, kind)
+            self.assertEqual(self.tsa(replies, pem(root)), [(True, None) if kind == "p256" else (False, self.weak(FIRST))] * 2, kind)
 
     def test_a_refusal_stands(self):
         """a path that is not valid with the weak key either keeps its own refusal: another root, of the same name"""

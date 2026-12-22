@@ -115,7 +115,10 @@ class ChainDigestsAndOrder(unittest.TestCase):
                    self.p(twin + ".crt"))
             for order in itertools.permutations(["sub", twin, "root"]):
                 self.assertIs(self.x5c(["leaf"], order), True, order)
+            for chain in (["leaf", twin, "sub"], ["leaf", "sub", twin]):   # 1.14.0: in the x5c itself, in both orders
+                self.assertIs(self.x5c(chain, ["root"]), True, chain)
         self.assertIs(self.x5c(["leaf"], ["weak", "root"]), False)
+        self.assertIs(self.x5c(["leaf", "weak"], ["root"]), False)
 
     def test_a_limit_of_one_of_two_certificates_of_one_ca(self):
         """1.12.0. The pathlen of one certificate of `sub` refuses a path that the other allows: no order decides"""

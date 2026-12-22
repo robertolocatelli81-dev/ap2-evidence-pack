@@ -896,15 +896,22 @@ RFC 5652 §5.1) and those of the `--tsa-cert` file, read when one is left out as
 crl2pkcs7 -nocrl -certfile`); a file whose certificates are all admitted is given unchanged. The
 checks of this section and of §6 step 7 run with `-auth_level 1 -propquery ""` (the core's `LOOSE`: rule 2, no link
 signed with MD5 or SHA-1), the keys being judged already. When that check is refused and a certificate was left out,
-it is made again on the token and the file as given: if that passes, the answer is the key not admitted; else the first
-refusal stands. So a certificate of a weak key off the path changes nothing, and a weak certificate of the name of one
-on the path (its twin) is not chosen in its place. Three cases are not filtered: a `--tsa-cert` file with a `TRUSTED
+it is made again on the token and the file as given: if that passes, the answer is the key not admitted; else the check
+is refused, with the refusal of the token and the file as given. So a certificate of a weak key off the path changes nothing, and a weak certificate of the name of one
+on the path (its twin) is not chosen in its place. openssl builds its chain on the first untrusted certificate of the
+issuer's name and does not go back: a check that is refused is made again without the untrusted certificates that no
+certificate given has issued, and so on up, and the file of admitted certificates of `--tsa-cert` holds only those that
+still reach a root of it, so that a second certificate of an intermediate under a root that is not given, or under one
+left out for its key, does not hide the valid path beside it (§6 step 7 the same). Certificates that issue each other
+in a loop can still hide it, as up to 1.13.0: the answer is then the refusal, or the key not admitted when the token
+and the file as given pass. Three cases are not filtered: a `--tsa-cert` file with a `TRUSTED
 CERTIFICATE` block (openssl's trust settings, which a subset would drop) and a certificate not admitted, a file none of
 whose certificates is admitted, and a file openssl does not read; nothing is then given to openssl in its filtered form, and the check on the file as given
 decides as above (passing = the key not admitted). In the subjectKeyIdentifier form the signer certificate that `openssl
 cms -verify` finds is judged too. The digests of 224 bits (rule 5 of the core 0.8.0): SHA-224 is admitted on a day
 before 2029-01-01 and SHA-512/224 and SHA3-224 on no day, on the day of the check; up to 1.13.0 the three were taken on
-every day. Up to 1.13.0 a TSA path with an RSA key of 1024 bits, a key on secp256k1 or an RSA key of 3072 bits with
+every day. The digest is judged first, before the keys and before openssl: a token that both rules refuse carries the
+reason of its digest in `tsa_note`, on every openssl. Up to 1.13.0 a TSA path with an RSA key of 1024 bits, a key on secp256k1 or an RSA key of 3072 bits with
 e = 3, as the root, an intermediate or the TSA's own, was `tsa_verified: true` in both forms of `sid`, and an x5c chain
 with such a key as the root, the intermediate or the leaf was `chain_verified: true` (measured on 2026-12-22 with
 OpenSSL 3.0.22 on 1.13.0, commit c186b6f); an RSA key of 2048 bits stays admitted until 2028-12-31 and is `weak_key`

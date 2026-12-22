@@ -1574,9 +1574,56 @@ def _admitted_anchors(exe: str, ca_file: str, day: str, d: str) -> Tuple[Optiona
         return None, left
     if not kept:
         return None, left
-    path = os.path.join(d, "admitted_anchors.pem")
+    path, one = os.path.join(d, "admitted_anchors.pem"), os.path.join(d, "admitted_anchor.pem")
     _tmp_write(path, b"".join(_ski_pem(c) for c in kept))
+    live = []   # an admitted certificate whose own path to a root went through one left out leads nowhere now, and
+    for c in kept:   # openssl builds on a certificate of the file first: only those that still reach a root of the file
+        _tmp_write(one, _ski_pem(c))
+        if _run_openssl([exe, "verify", *LOOSE, "-no_check_time", "-CAfile", path, "-no-CApath", "-no-CAstore", one],
+                        30).returncode == 0:
+            live.append(c)
+    if not live:
+        return None, left
+    _tmp_write(path, b"".join(_ski_pem(c) for c in live))
     return path, left
+
+
+def _issued_ones(exe: str, ders: List[bytes], anchors: str, at: List[str], d: str) -> List[bytes]:
+    """1.14.0 (SPEC §3.2, §6 step 7): the certificates of `ders` (untrusted ones, DER) that another of them or a
+    certificate of the file `anchors` has issued, and so on up; each once. openssl builds its chain on the first untrusted
+    certificate of the issuer's name and does not go back: one that leads nowhere (a cross-certificate under a root that
+    is not given, or that was left out for its key) hid the valid path beside it, in one order of the two. Nothing is
+    trusted here: the caller runs its whole check again with these as the untrusted certificates."""
+    live = list(dict.fromkeys(ders))
+    try:
+        with open(anchors, "rb") as fh:
+            top = fh.read()
+    except OSError:
+        return live   # openssl read it already, and said so
+    issuers, issued = os.path.join(d, "issuers.pem"), os.path.join(d, "issued.pem")
+    while True:
+        keep = []
+        for c in live:
+            _tmp_write(issuers, top + b"\n" + b"".join(_ski_pem(o) for o in live if o != c))
+            _tmp_write(issued, _ski_pem(c))
+            if _run_openssl([exe, "verify", *LOOSE, "-partial_chain", "-CAfile", issuers, "-no-CApath", "-no-CAstore"] + at
+                            + [issued], 30).returncode == 0:
+                keep.append(c)
+        if len(keep) == len(live):
+            return keep
+        live = keep
+
+
+def _reply_with(reply: bytes, keep: List[bytes]) -> bytes:
+    """a TimeStampResp, status granted, of the token of `reply` with, of its certificates, those of `keep` alone (the
+    field `certificates` of SignedData is under no signature, RFC 5652 §5.1)"""
+    ci = _ski_items(_ski_one(_ski_token(reply), "ContentInfo", 0x30), "ContentInfo")
+    sd = [(t, b"".join(_ski_tlv(ct, cv) for ct, cv in _ski_items(v, "certificates") if _ski_tlv(ct, cv) in keep)
+           if t == 0xA0 and i > 2 else v)
+          for i, (t, v) in enumerate(_ski_items(_ski_one(ci[1][1], "SignedData", 0x30), "SignedData"))]
+    sd = b"".join(_ski_tlv(t, v) for i, (t, v) in enumerate(sd) if v or t != 0xA0 or i < 3)
+    return _ski_tlv(0x30, _ski_tlv(0x30, b"\x02\x01\x00")
+                    + _ski_tlv(0x30, _ski_tlv(ci[0][0], ci[0][1]) + _ski_tlv(0xA0, _ski_tlv(0x30, sd))))
 
 
 ANCHOR_PATHS = 256   # the paths _anchors_above tries, at most: cross-signed CAs multiply them
@@ -1692,7 +1739,7 @@ def _verify_x5c_chain(x5c: List[str], trust_anchor: str, at_time: Optional[str] 
             except ValueError:
                 pass
 
-        def check(anchors: str, untrusted: List[bytes]):
+        def check(anchors: str, untrusted: List[bytes], again: bool = True):
             o = list(opts)
             if untrusted:
                 unt = os.path.join(d, "untrusted.pem")
@@ -1706,6 +1753,11 @@ def _verify_x5c_chain(x5c: List[str], trust_anchor: str, at_time: Optional[str] 
             if r.returncode != 0:
                 some = _anchors_above(exe, leaf_path, anchors, [], o, d)
                 r = run(some) if some else r
+            if r.returncode != 0 and again:   # 1.14.0: once more, without the untrusted certificates that lead nowhere
+                live = _issued_ones(exe, untrusted, anchors, opts, d)
+                if len(live) < len(set(untrusted)):
+                    again_r = check(anchors, live, False)
+                    return again_r if again_r.returncode == 0 else r   # else the refusal of the certificates as given
             return r
 
         def passed(r) -> bool:
@@ -2749,7 +2801,7 @@ def key_id_token_problem(der, digest_hex, ca_file, at, tmp, exe=None, *, day=Non
     if allowed is not None:   # 1.9.0 (SPEC §3.2, RFC 5035 §5.4.1): only these may build the path below the pins
         certs = [c for c in certs if c in allowed]
 
-    def check(anchors, untrusted):
+    def check(anchors, untrusted, again=True):
         up = os.path.join(tmp, "ski_untrusted.pem")
         _tmp_write(up, b"".join(_ski_pem(c) for c in untrusted))   # 1.10.0 (SPEC §6.10), as ski_token.der above
         opts = ["-attime", str(int(at))] + (["-untrusted", up] if untrusted else [])
@@ -2761,6 +2813,11 @@ def key_id_token_problem(der, digest_hex, ca_file, at, tmp, exe=None, *, day=Non
         if r.returncode != 0:
             some = _anchors_above(exe, sp, anchors, [], opts, tmp)
             r = run(some) if some else r
+        if r.returncode != 0 and again:   # 1.14.0: once more, without the untrusted certificates that lead nowhere
+            live = _issued_ones(exe, untrusted, anchors, opts[:2], tmp)
+            if len(live) < len(set(untrusted)):
+                again_r = check(anchors, live, False)
+                return again_r if again_r.returncode == 0 else r   # else the refusal of the certificates as given
         return r
     # 1.14.0 (SPEC §3.2, rule 6 of omega-nucleo-comune 0.8.0): openssl gets only the certificates whose key is admitted
     # on `day`; the signer's key is judged too
@@ -2862,7 +2919,7 @@ def _verify_rfc3161(tsr_b64: str, expected_digest_hex: str, timeout: int = 15, t
             import calendar, time as _t
             at = ["-attime", str(calendar.timegm(_t.strptime(info["gen_time"].split(".")[0].rstrip("Z"), "%Y%m%d%H%M%S")))]
 
-        def check(anchors: str, reply: bytes):
+        def check(anchors: str, reply: bytes, again: bool = True):
             _tmp_write(path, reply)
 
             def run(a: str):   # -auth_level 1 (1.11.3): no certificate of the chain signed with MD5 or SHA-1
@@ -2873,6 +2930,16 @@ def _verify_rfc3161(tsr_b64: str, expected_digest_hex: str, timeout: int = 15, t
             if r.returncode != 0:
                 some = _tsa_anchors(exe, reply, anchors, at, d)
                 r = run(some) if some else r
+            if r.returncode != 0 and again:   # 1.14.0: once more, without the certificates of the token that lead nowhere
+                try:
+                    certs = _ski_parts(_ski_token(reply))[2]
+                    live = _issued_ones(exe, certs, anchors, at, d)
+                    if len(live) < len(set(certs)):
+                        again_r = check(anchors, _reply_with(reply, live), False)
+                        if again_r.returncode == 0:   # else the refusal of the token as given
+                            return again_r
+                except (ValueError, IndexError):
+                    pass   # a token not read here: openssl's refusal stands
             return r
 
         def passed(r) -> bool:

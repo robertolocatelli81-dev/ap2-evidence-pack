@@ -23,11 +23,21 @@ day (rules 5 and 6 of omega-nucleo-comune 0.8.0).
   leaf's own key judged too) and runs at `-auth_level 1 -propquery ""` (the core's `LOOSE`); when that check is refused
   and something was left out, it runs again on the files as given: passing there is `tsa_verified: false` with
   `tsa_note` "a certificate of the path holds a key not admitted on YYYY-MM-DD (weak_key; ...)", or `chain_verified:
-  false` with `issuer_identity` `not_evaluated` `chain_unresolved` and that text as its detail; else the first refusal
-  stands. So a weak certificate off the path changes nothing, and a weak twin of an intermediate (its name, another
+  false` with `issuer_identity` `not_evaluated` `chain_unresolved` and that text as its detail; else the check is refused,
+  with the refusal of the files as given. So a weak certificate off the path changes nothing, and a weak twin of an intermediate (its name, another
   key, signed by the same root) is no longer chosen in its place: on c186b6f such a twin before the intermediate made a
   valid token `tsa_verified: false` in both forms of `sid` (after it, in the subjectKeyIdentifier form), and a valid x5c
   chain `chain_verified: false`.
+- `verify --tsa-cert` and `--trust-anchor`, a second certificate of an intermediate that leads nowhere (a
+  cross-certificate under a root that is not given, or under one left out for its key): openssl builds its chain on the
+  first untrusted certificate of the issuer's name and does not go back, so the valid path beside it was refused in
+  one order of the two. Measured on c186b6f, the cross-certificate before the intermediate, its root not given: a
+  valid token `tsa_verified: false` in the issuerSerial form, a valid x5c chain `chain_verified: false`. Now a check
+  that is refused is made again without the untrusted certificates that no certificate given has issued, and so on up
+  (`_issued_ones`, asked of openssl at the time of the check; nothing more is trusted), and the file of admitted
+  anchors holds only the certificates that still reach a root of it. Not covered: certificates that issue each other
+  in a loop (two CAs cross-certified both ways) can still hide the path beside them, as up to 1.13.0; the answer is
+  then the refusal, or the key not admitted when the files as given pass through a key left out.
 - For who verifies packs made earlier: the format and every vector are unchanged (every certificate of the vectors is
   on P-256). A TSA path of RSA keys of 2048 bits verifies as before up to 2028-12-31 and is `tsa_verified: false` from
   2029-01-01, also for packs anchored before; an x5c chain of such keys stays `chain_verified: true` after that day when
@@ -36,20 +46,30 @@ day (rules 5 and 6 of omega-nucleo-comune 0.8.0).
   SHA-512/224 or SHA3-224 on every day; up to 1.13.0 all three were taken (measured on c186b6f: a token of `openssl ts
   -reply` signed over SHA-224, and one re-signed with `openssl cms -sign -keyid -md sha224`, were `tsa_verified: true`
   / no reason). `weak_token_signature(der, *, at)` now requires `at`, "YYYY-MM-DD", as the core does (a call without it
-  is a TypeError); `key_id_token_problem` takes `day=` (by default the day of the check).
+  is a TypeError); `key_id_token_problem` takes `day=` (by default the day of the check). The digest is judged before the keys of
+  the path and before openssl: a token that both rules refuse carries the reason of its digest (SPEC §3.2).
 - `ap2_nucleo/` is omega-nucleo-comune 0.8.0 (tag v0.8.0, commit 10fe509), copied by its `nucleo_sync.py`; ci.yml
   checks the copy against that tag; `SOURCES.json` pins v0.8.0. Its `ed25519_order` gives the same answers.
 - `openssl verify` of the x5c chain and of the signer of a subjectKeyIdentifier token now also passes `-propquery ""`
   (OpenSSL 1.1.1 accepts SHA-1 at level 1 and does not know the option; those checks already needed OpenSSL 3.0 for
   `-no-CAstore`).
-- Tests: `test_ap2_path_keys.py` (new, 11 tests: each kind of key in each place of a TSA path, both forms of
+- Tests: `test_ap2_path_keys.py` (new, 13 tests: each kind of key in each place of a TSA path, both forms of
   `sid`, and of an x5c chain on three days; RSA of 1023, 1024, 1899, 1900, 2999 and 3000 bits, P-224, P-384, P-521,
   brainpoolP384r1/P512r1 and Ed448 on the days 2019-09-30, 2019-10-01, 2019-10-02, 2028-12-31, 2029-01-01, 2029-01-02;
   the TSA path at 2028-12-30 to 2029-01-02 and 2019-09-30/2019-10-01; weak certificates off the path and a weak twin; a
-  weak anchor beside an admitted one; files with openssl trust settings; a refusal that stands; end to end with
-  `issuer_identity`). On c186b6f 9 of them fail (with `_check_day` given to that module so that the test can fix the
-  day); the two that pass there are the controls (a refusal that stands, the table against its oracle).
-  `test_ap2_tsa_token_digest.py` (13 tests; on c186b6f 7 fail, six through `at`, which that version does not take): `test_the_closed_list` and `test_generated` expect SHA-512/224 and SHA3-224 refused
+  weak anchor beside an admitted one; a second certificate of the intermediate that leads nowhere, in both orders, one
+  and two certificates up, in the token and in the file of anchors, and at a proven time for certificates that have
+  ended; the digest of the token judged before the keys, on a path of P-256 keys and on one that both rules refuse;
+  files with openssl trust settings; a refusal that stands; end to end with `issuer_identity`). On c186b6f 11 of
+  them fail (with `_check_day` given to that module so that the test can fix the day; without it every test of this
+  file and of the next fails or ends in an error, the function not being there); the two that pass there are the
+  controls (a refusal that stands, the table against its oracle). `test_two_certificates_of_one_ca` of
+  `test_ap2_chain_digests.py` has the second certificate in the x5c too, in both orders (red on c186b6f for the one
+  under a root not given).
+  `test_ap2_tsa_token_digest.py` (14 tests; on c186b6f, `_check_day` given, 8 fail: six through `at`, which that version
+  does not take, one for the copy of the core, and `test_a_token_signed_over_sha224`, whose token that version takes on
+  2029-01-01; that test is skipped where openssl writes another digest for sha224, as OpenSSL 4.1.0 did on Windows, and
+  the name alone is judged on every openssl): `test_the_closed_list` and `test_generated` expect SHA-512/224 and SHA3-224 refused
   (1.13.0 took them, as the list it closed); new `test_the_digests_of_224_bits_have_a_day` (both forms of `sid`, the
   days around 2029-01-01); `test_ap2_chain_digests.py` and `test_ap2_tsa_token_digest.py` fix the day of the check at
   2026-12-22, since their chains are of RSA keys of 2048 bits. Mechanical mutants of the new lines of ap2_evidence.py,
