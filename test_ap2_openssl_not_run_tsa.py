@@ -104,6 +104,7 @@ class KeyIdStepNotRun(unittest.TestCase):
 
     def test_an_option_openssl_does_not_know_is_not_run(self):
         """1.11.3: `ts -verify` too (LibreSSL, the openssl of macOS); up to 1.11.2 tsa_verified false"""
+        import _ap2_platform as P
         token = base64.b64encode(self.K.reply(self.lab.token())).decode()
         # LibreSSL (apps.c), OpenSSL 3 and 4, OpenSSL 1.1.1w (two forms, by command)
         for err, want in (("unknown option '-auth_level'", None), ("ts: Unknown option: -auth_level", None),
@@ -111,7 +112,7 @@ class KeyIdStepNotRun(unittest.TestCase):
                           ("verify: Option unknown option -no-CAstore", None),
                           ("Status info: unknown option", False)):      # the words inside another text: an answer
             p = mock.Mock(returncode=1, stdout="Verification: FAILED\n", stderr=err + "\n")
-            with mock.patch("subprocess.run", return_value=p) as run, mock.patch.object(A, "_tsa_anchors", return_value=None):
+            with mock.patch("subprocess.run", side_effect=P.all_but_whoami(p)) as run, mock.patch.object(A, "_tsa_anchors", return_value=None):
                 r = A._verify_rfc3161(token, self.K.DIGEST.hex(), tsa_cert=self.lab.j("ca.crt"))
             self.assertIs(r["tsa_verified"], want, r)
             # the option OpenSSL 1.1.1 does not know: it accepts SHA-1 at -auth_level 1

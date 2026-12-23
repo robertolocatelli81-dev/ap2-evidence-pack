@@ -441,7 +441,8 @@ class ReviewGaps172(unittest.TestCase):
         pack, cert = os.path.join(vdir, "time_tsa_verified.json"), os.path.join(vdir, "anchor_probe_tsa.crt")
         if not shutil.which("openssl"):
             self.skipTest("openssl absent: the TSA check is not reached")
-        with mock.patch("subprocess.run", side_effect=OSError(errno.EAGAIN, "fork refused")):
+        import _ap2_platform as P
+        with mock.patch("subprocess.run", side_effect=P.all_but_whoami(OSError(errno.EAGAIN, "fork refused"))):
             for fn in (lambda **k: ap2.verify_evidence(pack, tsa_cert=cert, **k), lambda **k: ap2.verify_restrictions(pack, tsa_cert=cert, **k)):
                 with self.assertRaises(ap2.Ap2WriteError) as cm:
                     fn(accept_integral_floats=True)

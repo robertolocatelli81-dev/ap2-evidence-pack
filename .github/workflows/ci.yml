@@ -40,7 +40,7 @@ jobs:
   tests:
     name: tests (python ${{ matrix.python }}, ${{ matrix.os }}, ${{ matrix.tools }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ startsWith(matrix.os, 'windows') && 150 || 60 }}   # Windows 3.13 took 55 minutes in run 45467635237
+    timeout-minutes: ${{ startsWith(matrix.os, 'windows') && 150 || endsWith(matrix.os, '-intel') && 90 || 60 }}   # Windows 3.13: 55 minutes in run 45467635237; the Intel Macs: 41 to 56, and macos-26-intel cancelled at 60 in run 51193455905
     defaults:
       run:
         shell: bash

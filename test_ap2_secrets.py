@@ -197,7 +197,10 @@ class SuppliedKeys(Base):
         priv_json = json.dumps(dict(self.jwk, d=self.d64))
         for args in (["--key", "m=" + self.file("a.pem", self.pem())], ["--key", "m=" + self.file("b.txt", self.d64)], ["--key", "m=" + self.file("c.bin", self.secret)],
                      ["--key", "m=" + self.file("l.json", json.dumps([dict(self.jwk, d=self.d64)]))], ["--key", "m=" + self.file("s.json", json.dumps(self.d64))],
-                     ["--key", "m=" + priv_json], ["--key", priv_json], ["--key", self.d64], ["--key", self.d64 + "="], ["--key", self.d64 + "=" + k], ["--key", "=" + self.d64], ["--key", "-" + self.d64],
+                     ["--key", "m=" + priv_json], ["--key", priv_json],
+                     # 1.14.0: past NAME_MAX the system's error is a plain OSError whose text names the "path", the key
+                     # (Linux: [Errno 36] File name too long; Windows: [WinError 123] for the quotes of any JSON)
+                     ["--key", "m=" + json.dumps(dict(self.jwk, d=self.d64, pad="x" * 300))], ["--key", "m=" + self.d64 + "y" * 300], ["--key", self.d64], ["--key", self.d64 + "="], ["--key", self.d64 + "=" + k], ["--key", "=" + self.d64], ["--key", "-" + self.d64],
                      ["--key=" + self.d64], ["--key=-" + self.d64], ["--keyy", self.d64], ["--keyy=" + self.d64], ["--key", "m=" + k, "--key", "m=" + priv_json], ["--key", "m=" + k, self.d64 + "=" + k + "x"],
                      ["--key", "m=" + k, "--jwks-url", "m=https://u:%s@h/" % self.password]):
             p = self.cli("build", self.pack, "m=" + tok, *args)

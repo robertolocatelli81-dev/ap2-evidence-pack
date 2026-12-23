@@ -510,7 +510,13 @@ class TestExpectedFilesAndBackend(unittest.TestCase):
             "min_anchors 0": lambda: json.dump(dict(e, policy=dict(e["policy"], min_anchors=0)), open(p, "w", encoding="utf-8")),
             "min_anchors bool": lambda: json.dump(dict(e, policy=dict(e["policy"], min_anchors=True)), open(p, "w", encoding="utf-8")),
             "pins not an object": lambda: json.dump(dict(e, policy=dict(e["policy"], trusted_producer_keys=5)), open(p, "w", encoding="utf-8")),
+            # 1.14.0: not JSON (RFC 8259). Up to 2915a92 json.load read them as floats and the vector was a FAIL (exit 1)
+            "NaN": lambda: open(p, "w", encoding="utf-8").write(raw.replace('"digest_ok": false', '"digest_ok": NaN', 1)),
+            "Infinity": lambda: open(p, "w", encoding="utf-8").write(raw.replace('"anchors_verified": 0', '"anchors_verified": Infinity', 1)),
+            "-Infinity": lambda: open(p, "w", encoding="utf-8").write(raw.replace('"anchors_verified": 0', '"anchors_verified": -Infinity', 1)),
         }
+        for c in ("NaN", "Infinity", "-Infinity"):   # the control: the three texts are in the file the case writes
+            cases[c](); self.assertIn(c, open(p, encoding="utf-8").read()); restore()
         if hasattr(os, "mkfifo"):
             cases["fifo"] = lambda: (os.remove(p), os.mkfifo(p))
         for what, mutate in cases.items():
@@ -529,6 +535,33 @@ class TestExpectedFilesAndBackend(unittest.TestCase):
         self.assertTrue(rc.run(vector_dir=d)["conformant"])
         self.assertEqual(subprocess.run([sys.executable, os.path.join(self.VDIR, "run_ap2_conformance.py")],
                                         capture_output=True, text=True, encoding="utf-8").returncode, 0)
+
+
+class TestRequiredTool(unittest.TestCase):
+    def test_a_required_tool_is_a_bare_name_on_an_absolute_folder_of_path(self):
+        """1.14.0: `requires` names a program: found on an absolute folder of PATH or absent (SKIP). Never one in the
+        current folder (shutil.which looks there first on Windows, and on every system for an empty or relative PATH
+        entry), and a path is no program name, whatever is at it."""
+        import run_ap2_conformance as rc
+        from unittest import mock
+        exe, here = os.path.basename(sys.executable), os.path.dirname(os.path.abspath(sys.executable))
+        with mock.patch.dict(os.environ, {"PATH": here}):
+            self.assertIs(rc._have_tool(exe), True)
+            self.assertEqual([rc._have_tool(t) for t in ("no-such-tool-of-ap2", sys.executable, "../" + exe, "", ".")], [False] * 5)
+        d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d, True)
+        planted = "planted-tool-of-ap2" + (".bat" if os.name == "nt" else "")
+        with open(os.path.join(d, planted), "w", encoding="utf-8", newline="\n") as f:
+            f.write("@echo off\n" if os.name == "nt" else "#!/bin/sh\n")
+        os.chmod(os.path.join(d, planted), 0o755)
+        old = os.getcwd(); os.chdir(d)
+        try:
+            for path in ("", ".", os.pathsep + here):
+                with mock.patch.dict(os.environ, {"PATH": path}):
+                    self.assertIs(rc._have_tool(planted), False, path)
+            with mock.patch.dict(os.environ, {"PATH": d}):   # the control: the same program, by an absolute folder
+                self.assertIs(rc._have_tool(planted), True)
+        finally:
+            os.chdir(old)
 
 
 class TestNotOkBlockStatesNothing(unittest.TestCase):

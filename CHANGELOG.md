@@ -82,8 +82,14 @@ day, and a key of the path under which anyone signs is refused (rules 5 and 6 of
   of a pack is now made by the core's `private_tmpdir` (`ap2_nucleo/files.py`), which gives it an access list of this
   user alone. It was made by `os.mkdir(path, 0o700)`, a mode Windows applies only from Python 3.9.20, 3.11.10, 3.12.4
   and 3.13 (docs.python.org, `os.mkdir`, read on 2026-12-22): before those it took the list of the folder above, the
-  user's own `%TEMP%` by default. Not measured on Windows here: the CI cells of Windows run the test
-  (`PrivateDirectory` in `test_ap2_bytes_every_os.py`). On POSIX nothing changes (mode 0700).
+  user's own `%TEMP%` by default. Measured by the five Windows cells of the CI (`PrivateDirectory` in
+  `test_ap2_bytes_every_os.py`; run 51181848222). On POSIX nothing changes (mode 0700). What it costs on Windows: the
+  core reads this user's SID with `whoami`, so where no process can be started the directory is not made. There
+  `verify --tsa-cert` / `--trust-anchor` is still exit 74 with the receipt, and its line is `check not run here: cannot
+  write a temporary file for openssl: …` (it was `cannot run openssl here: …`: run 51181848222, under a Job Object of
+  one process); `restriction` and `payments`, which make a private copy of the pack and ran there up to 1.13.0, are
+  exit 74 (`cannot write the private copy of the pack`: not measured on Windows, simulated on Linux under
+  `RLIMIT_NPROC` 1 with a core that starts a program at that point).
 - CI and tools: ruff 0.17.8 in the static job (0.15.12 was two minor versions behind and no entry of `SOURCES.json`
   watched it; now one of `kind: pypi` does). The generators of the vectors, of the samples and three tools open their
   text files with `newline="\n"` (17 places), so that Python's text mode does not write CRLF on Windows.
@@ -96,11 +102,33 @@ day, and a key of the path under which anyone signs is refused (rules 5 and 6 of
   - `node`, `git`, `openssl`, `bash` and `ps` are found with the core's `which_absolute` in the tools and in
     `_ap2_platform.py` (never the current folder); Windows' `icacls` by its full path in System32.
   - `_ap2_platform.cpu_seconds`: a process that ends between open() and read() of `/proc/<pid>/stat` is the promised
-    `OSError`, not an `IndexError` (new `test_ap2_platform_helpers.py`, 4 tests; on 2915a92 two end in an error).
-  - `run_ap2_conformance.py` refuses NaN and Infinity in a vector set (`{"vector": NaN}` was read as `nan`); the
-    differential oracle reads a missing algorithm as no backend; a check of booleans no longer takes 1 or 1.0;
+    `OSError`, not an `IndexError`.
+  - `run_ap2_conformance.py`: NaN, Infinity and -Infinity in an expected file are an error of the vector set (exit 2,
+    SPEC §7: not JSON). They were read as floats: of the 52 places of `valid_signed.expected.json`, each tried with
+    the three, at the twelve values of `normative` the vector was a FAIL, exit 1; at the other 40 another check
+    already gave exit 2. A tool named
+    in `requires` is a bare program name on an absolute folder of PATH, anything else is absent (SKIP): a path was
+    run (`"/usr/bin/openssl"`: PASS up to 2915a92). Both in `test_ap2_conformance.py` (on 2915a92: one fails, one
+    ends in an error).
+  - the differential oracle reads a missing algorithm as no backend; a check of booleans no longer takes 1 or 1.0;
     three test files assert the state with the reason; `test_three_writes_give_three_names` (new).
-  - `.classi_ok`: 18 findings that are not defects, each with its measured reason.
+  - `.classi_ok`: 17 findings that are not defects, each with its measured reason (an eighteenth was the date of a
+    draft's state wrapped onto the next line of this file, in the entry of 1.12.0: it is on its line now).
+  - Each change above has its test: `test_ap2_platform_helpers.py` (new, 8 tests: on 2915a92 six of them do not
+    pass) and two more cases in `test_ap2_conformance.py`.
+- Review of 2915a92 and a7b2e1e, before any release:
+  - Security, never released: from 2915a92 `build --key NAME=FILE` (and `--status-key`, and an artifact's file)
+    repeated the system's own text of a plain `OSError`, which names the path, and the path may be a private key
+    given in place of its file's name: on Linux past 255 bytes (`[Errno 36] File name too long: '{"kty": …, "d": …}'`),
+    on Windows for any JSON (`[WinError 123]`; the five Windows cells of CI run 51181848222, `test_ap2_secrets.py`).
+    Only the two reasons written by this program are repeated now (`not a regular file`, `file too large`); two more
+    cases in `test_the_command_line` (on a7b2e1e it fails).
+  - Windows, tests: a faked `subprocess.run` answered for the core's `whoami` too, and under a Job Object of one
+    process the first program refused is `whoami`, not openssl (the same run: `test_ap2_numbers.py`,
+    `test_ap2_openssl_not_run_tsa.py`, `test_receipt_not_written.py`). The fakes now let `whoami.exe` through
+    (`_ap2_platform.all_but_whoami`) and the test of the Job Object takes either line.
+  - CI: the cells on an Intel Mac have 90 minutes, not 60: they took 41 to 56 minutes in three runs and in run
+    51193455905 `macos-26-intel` was cancelled at 60, every step before it green.
 - SPEC §15.2, sources: on 2026-12-21 IT-Wallet's `remote-flow.rst` changed at the head of `versione-corrente` (pull
   request #1245, commit 76d68bc, in no release on 2026-12-22): `transaction_data` an array of base64url strings as in
   OpenID4VP §5.1, `transaction_data_hashes_alg` in each object. That is the reading this check already makes; the check
@@ -252,8 +280,9 @@ in 1.11.2, holds for the keys this version adds too (below).
   sentence it rests on (no crash of either). `_verify_restrictions` now reads the pack through the same single-read
   snapshot as `payments`.
 - SPEC §2.3 (new), §9.1, both verifiers, `build --status-token / --status-fetch / --status-key`: a mandate whose claims
-  name a Token Status List entry (`status.status_list`, draft-ietf-oauth-status-list-21, in the RFC Editor queue on
-  2026-11-25) gets its Status List Token sealed in the pack (`status_snapshots`: the token, the key, supplied or fetched,
+  name a Token Status List entry (`status.status_list`,
+  draft-ietf-oauth-status-list-21, in the RFC Editor queue as of 2026-11-25)
+  gets its Status List Token sealed in the pack (`status_snapshots`: the token, the key, supplied or fetched,
   and when), checked at build as at verify; both verifiers report, offline, `valid`, `invalid` (revoked), `suspended`,
   `application_specific` or `reserved` AT the token's `iat`, or `not_captured`; no network at verify. Every step of the
   draft's §8.3 that fails is that artifact's error, named; a ZLIB stream with bytes after it, or inflating past 16 MiB,

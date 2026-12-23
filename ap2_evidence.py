@@ -292,22 +292,25 @@ def loads_strict(text: str, token: bool = False):
 _OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0) | getattr(os, "O_CLOEXEC", 0)
 
 
+_OPTION_FILE_REFUSALS = (("not a regular file",), ("file too large",))   # the args of the OSErrors written below: no path in them
+
+
 def _read_option_file(path: str, limit: int = 1 << 20) -> bytes:
     """A file named by an option (--transaction-data, --merchant-key): read only if it is a regular file, before and after
     it is opened without blocking, and refused past `limit` bytes. A FIFO blocked both options for ever (NEMESIS
     2026-12-19), as it did the evidence file before 25/09/2026."""
     if not stat.S_ISREG(os.stat(path).st_mode):
-        raise OSError("not a regular file")
+        raise OSError(*_OPTION_FILE_REFUSALS[0])
     fd = os.open(path, _OPEN_FLAGS)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError("not a regular file")
+            raise OSError(*_OPTION_FILE_REFUSALS[0])
         with os.fdopen(os.dup(fd), "rb") as f:
             raw = _read_bounded(f, limit)
     finally:
         os.close(fd)
     if len(raw) > limit:
-        raise OSError("file too large")
+        raise OSError(*_OPTION_FILE_REFUSALS[1])
     return raw
 
 
@@ -6312,7 +6315,10 @@ def _main(argv: Optional[List[str]] = None) -> int:
                 # reserved 64 MiB for a file of 7 bytes); at most 4 bytes a character, and the line ends open() gave
                 text = _read_option_file(path, 4 * MAX_EVIDENCE_BYTES).decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
             except OSError as e:
-                p.error(f"{flag}: cannot read {shown} ({str(e) if type(e) is OSError else type(e).__name__})")
+                # the system's own text names the path, and the path may be a key given in place of its file's name
+                # ([Errno 36] File name too long: '{"kty": ..., "d": ...}'; Windows: [WinError 123]): only a reason
+                # written here is repeated
+                p.error(f"{flag}: cannot read {shown} ({str(e) if e.args in _OPTION_FILE_REFUSALS else type(e).__name__})")
             except ValueError as e:
                 p.error(f"{flag}: {shown} is not valid JSON ({e})")
             if len(text) > MAX_EVIDENCE_BYTES:

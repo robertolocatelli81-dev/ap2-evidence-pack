@@ -41,7 +41,8 @@ ap2_nucleo/ (1.13.0) is an unmodified copy of omega-nucleo-comune 0.9.0 (commit 
 author; 0.7.0, commit c4f8a55, in 1.13.0), made by its nucleo_sync.py; its LICENSE, NOTICE and NUCLEO_MANIFEST.json (every
 file by SHA-256) are in that directory. ap2_evidence.py uses its weak_token_signature, and from 1.14.0 its LOOSE,
 path_key_problem, admitted_certificates and token_with_admitted_certificates (rules 5 and 6) and private_tmpdir; pqcrypto/sigsuite.py its
-ed25519_order.
+ed25519_order; the tools and the tests' helpers (verifiers/, spec/vectors/ap2/, _ap2_platform.py: not in the wheel) its
+which_absolute.
 The Ed25519 point checks in verifiers/js/ap2-verify.mjs (edDecode to ed25519RProblem, 1.13.0) are copied from cryptovalid-opencore
 verifiers/js/cvverify.mjs (commit 1493494, AGPL-3.0-or-later there, same author), relicensed here by the copyright holder.
 The NIST beacon serialization in ap2_nist_beacon.py was cross-checked with clcert/beacon-verifier (MIT); no code of it

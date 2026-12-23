@@ -1010,12 +1010,18 @@ class TestOpensslTemporaryFiles(unittest.TestCase):
         else:
             self.assertEqual(err, posix_line)
 
+    # 1.14.0, Windows: where no process can be started, the first one refused is whoami, which the core runs to read this
+    # user's SID for the access list of the private directory (ap2_nucleo/files.py): the check is not run for that
+    # reason, said as the directory's (CI run 51181848222: "cannot write a temporary file for openssl: OSError: Not
+    # enough space"). Up to 1.13.0 the directory had no access list of its own there and the reason was openssl's.
+    WIN_74 = (b"check not run here: cannot run openssl here: ", b"check not run here: cannot write a temporary file for openssl: ")
+
     def _full_receipt_74(self, rc, out, err, subject, err_line):
         """1.6.0 — SPEC §6.10: a check that could not be RUN here is exit 74 WITH the complete receipt: that subject
         not_evaluated/instrument_failure, every other subject evaluated (1.5.2–1.5.4: exit 74 and no receipt at all)."""
         self.assertEqual(rc, 74, err)
         if _WIN:   # the system's own reason after the same opening (Windows: no fork, no signals)
-            self.assertTrue(err.startswith(b"check not run here: cannot run openssl here: ") and err.count(b"\n") == 1, err)
+            self.assertTrue(err.startswith(self.WIN_74) and err.count(b"\n") == 1, err)
         else:
             self.assertEqual(err, err_line)
         r = json.loads(out.decode("utf-8"))   # complete JSON: the reader's rule (SPEC §10) — a receipt = the instrument

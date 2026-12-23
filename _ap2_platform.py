@@ -310,6 +310,22 @@ def volume_root():
     return os.environ.get("AP2_FULL_DIR")
 
 
+def all_but_whoami(answer):
+    """A side_effect for a faked subprocess.run: `answer` (raised when it is an exception, returned otherwise) for every
+    program but Windows' whoami.exe, which is really run. From 1.14.0 the private directory of the files openssl is given
+    has an access list there, and the core reads this user's SID for it with whoami (ap2_nucleo/files.py): a fake that
+    answered for whoami too made the directory fail, not openssl (CI run 51181848222, the five Windows cells)."""
+    real = subprocess.run   # read here, before the fake takes its place
+
+    def run(cmd, *a, **kw):
+        if isinstance(cmd, (list, tuple)) and cmd and os.path.basename(str(cmd[0])).lower() == "whoami.exe":
+            return real(cmd, *a, **kw)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+    return run
+
+
 def acl(path):
     """The access list of `path` as icacls prints it, the path itself left out (Windows)."""
     out = subprocess.run([_ICACLS, path], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
