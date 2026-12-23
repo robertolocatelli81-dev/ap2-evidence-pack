@@ -80,7 +80,8 @@ class Tools(unittest.TestCase):
         bash = P.which_absolute("bash")
         if os.name == "nt" or bash is None:
             self.skipTest("the script is run by the CI step on every system; here a failing mktemp is put first on "
-                          "a POSIX PATH, which Git's bash on Windows does not take as given")
+                          "PATH, and Git's bash.exe on Windows puts its own usr/bin before the PATH it is given "
+                          "(git-wrapper.c): not run there")
         d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d, True)
         os.mkdir(os.path.join(d, "verifiers"))
         shutil.copy(os.path.join(ROOT, "verifiers", "lax_python_ablation.sh"), os.path.join(d, "verifiers"))
@@ -95,7 +96,8 @@ class Tools(unittest.TestCase):
         with open(os.path.join(fake, "mktemp"), "w", encoding="utf-8", newline="\n") as f:
             f.write("#!/bin/sh\nexit 1\n")
         os.chmod(os.path.join(fake, "mktemp"), 0o755)
-        p = subprocess.run([bash, os.path.join(d, "verifiers", "lax_python_ablation.sh")], capture_output=True, timeout=300,
+        # cwd=d, as the CI step runs it: a script that went on without its copy edits the file of the folder it is in
+        p = subprocess.run([bash, os.path.join(d, "verifiers", "lax_python_ablation.sh")], capture_output=True, timeout=300, cwd=d,
                            env=dict(os.environ, PATH=fake + os.pathsep + os.environ.get("PATH", ""), PYTHON=sys.executable))
         self.assertEqual((p.returncode, digest() == before), (1, True), p.stdout + p.stderr)
         self.assertIn(b"cannot make the copy to ablate", p.stdout)

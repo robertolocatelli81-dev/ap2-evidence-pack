@@ -95,8 +95,9 @@ day, and a key of the path under which anyone signs is refused (rules 5 and 6 of
   text files with `newline="\n"` (17 places), so that Python's text mode does not write CRLF on Windows.
 - Tools and tests (not in the wheel), the findings of a check of repeated classes of defects, all closed:
   - `verifiers/lax_python_ablation.sh`: when `mktemp` failed, `cd ""` stayed in the checkout and the ablation edited
-    the real `ap2_evidence.py`, then exited 0 (measured on 2915a92 with `TMPDIR=/nonexistent`: sha256 `6672bec3…` ->
-    `a09807a0…`, exit 0). Now exit 1 and the file untouched.
+    the real `ap2_evidence.py`, then exited 0 (measured on 2915a92, on Linux, with `TMPDIR=/nonexistent`: sha256
+    `6672bec3…` -> `a09807a0…`, exit 0; macOS' `mktemp` does not fail on a `TMPDIR` that is missing). Now exit 1 and
+    the file untouched.
   - `spec/vectors/ap2/make_vectors_1120.py`: with a `cryptography` that has `mldsa` but not the algorithm it rewrote
     30 files and then failed; it now tries first and exits 2 having written nothing.
   - `node`, `git`, `openssl`, `bash` and `ps` are found with the core's `which_absolute` in the tools and in
