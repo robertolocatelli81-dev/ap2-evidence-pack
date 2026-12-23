@@ -79,8 +79,8 @@ class Tools(unittest.TestCase):
         the checkout and the reference itself was edited: the positive control, its SHA-256 changes there)."""
         bash = P.which_absolute("bash")
         if os.name == "nt" or bash is None:
-            self.skipTest("the script is run by the CI step on every system; its failed mktemp is provoked here with "
-                          "TMPDIR, which Windows' mktemp (Git's) reads as a POSIX path of its own root")
+            self.skipTest("the script is run by the CI step on every system; here a failing mktemp is put first on "
+                          "a POSIX PATH, which Git's bash on Windows does not take as given")
         d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d, True)
         os.mkdir(os.path.join(d, "verifiers"))
         shutil.copy(os.path.join(ROOT, "verifiers", "lax_python_ablation.sh"), os.path.join(d, "verifiers"))
@@ -90,8 +90,13 @@ class Tools(unittest.TestCase):
             with open(ref, "rb") as f:
                 return hashlib.sha256(f.read()).hexdigest()
         before = digest()
+        # a mktemp that fails, first on PATH: macOS' mktemp does not fail on a TMPDIR that is missing (CI, 2026-12-23)
+        fake = os.path.join(d, "bin"); os.mkdir(fake)
+        with open(os.path.join(fake, "mktemp"), "w", encoding="utf-8", newline="\n") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        os.chmod(os.path.join(fake, "mktemp"), 0o755)
         p = subprocess.run([bash, os.path.join(d, "verifiers", "lax_python_ablation.sh")], capture_output=True, timeout=300,
-                           env=dict(os.environ, TMPDIR=os.path.join(d, "no-such-folder"), PYTHON=sys.executable))
+                           env=dict(os.environ, PATH=fake + os.pathsep + os.environ.get("PATH", ""), PYTHON=sys.executable))
         self.assertEqual((p.returncode, digest() == before), (1, True), p.stdout + p.stderr)
         self.assertIn(b"cannot make the copy to ablate", p.stdout)
 
