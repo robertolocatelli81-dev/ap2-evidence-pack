@@ -21,13 +21,30 @@ class Refused extends Error {}
 class UnknownMember extends Refused {}
 class FormatUnsupported extends Refused {}   // 1.6.0: an anchor mechanism a later revision may define   // 1.6.0 — SPEC §9.1/§6.9: a key outside a closed list = a refusal of class unknown_member
 
+// What stands between each BEGIN line of a certificate and the next END of its label: the reference's _pem_bodies. 1.15.0:
+// once a label has no END left, its BEGIN lines are passed over (one expression looked for it again from each).
+function* pemBodies(data) {
+  const begin = /-----BEGIN ((?:X509 |TRUSTED )?CERTIFICATE)-----/g, ended = new Set();
+  for (let m; (m = begin.exec(data)) !== null;) {
+    const after = begin.lastIndex;
+    begin.lastIndex = m.index + 1;
+    if (ended.has(m[1])) continue;
+    const nl = data.indexOf("\n", after);
+    if (nl < 0) return;   // no line after this one
+    const endLine = `-----END ${m[1]}-----`, end = data.indexOf(endLine, nl + 2);   // a body has one byte or more
+    if (end < 0) { ended.add(m[1]); continue; }
+    yield data.slice(nl + 1, end);
+    begin.lastIndex = end + endLine.length;
+  }
+}
+
 // SPEC §6.10: the bytes of a regular file that holds at least one CERTIFICATE (X509 / TRUSTED) PEM block whose base64 characters
 // decode to a DER SEQUENCE; else null. The same test as the reference's _pem_certificate_file: bytes outside the base64 alphabet
 // are ignored, and a device or a FIFO is never read (verifyEvidence is called without the command line's check).
 function pemCertificateFile(path) {
   let raw; try { if (!statSync(path).isFile()) return null; raw = readFileSync(path); } catch { return null; }
-  for (const m of raw.toString("latin1").matchAll(/-----BEGIN ((?:X509 |TRUSTED )?CERTIFICATE)-----[^\n]*\n([^]+?)-----END \1-----/g)) {
-    const body = m[2].replace(/[^A-Za-z0-9+\/=]/g, "");
+  for (const text of pemBodies(raw.toString("latin1"))) {
+    const body = text.replace(/[^A-Za-z0-9+\/=]/g, "");
     if (body.length % 4 || !/^[A-Za-z0-9+\/]*={0,2}$/.test(body)) continue;
     const der = Buffer.from(body, "base64");
     if (der.length >= 2 && der[0] === 0x30) return raw;

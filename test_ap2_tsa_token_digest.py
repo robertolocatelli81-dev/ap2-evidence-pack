@@ -382,7 +382,7 @@ class WithoutOpenssl(unittest.TestCase):
         self.assertEqual(os.path.basename(d), "ap2_nucleo")
         with open(os.path.join(d, "NUCLEO_MANIFEST.json"), encoding="utf-8") as fh:
             man = json.load(fh)
-        self.assertEqual(man["nucleo_version"], "0.9.0")   # 1.14.0; 0.9.0: eddsa_point (NEMESIS R3)
+        self.assertEqual(man["nucleo_version"], "0.9.1")   # 1.15.0; 0.9.0: eddsa_point (NEMESIS R3)
         self.assertEqual(sorted(n for n in os.listdir(d) if n not in ("NUCLEO_MANIFEST.json", "__pycache__")), sorted(man["files"]))
         for name, want in man["files"].items():
             with open(os.path.join(d, name), "rb") as fh:

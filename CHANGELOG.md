@@ -29,6 +29,15 @@ The UCP nested binding of a closed checkout mandate (SPEC §16, sources read on 
 - Not checked, and said in SPEC §16.5: the terms of the business's session, where its key comes from, ES384, ES512 and
   EdDSA (`not_evaluated`), and any key in the JavaScript verifier. UCP requires the platform and the business to verify
   the business's signature: a pack that is `valid` with `merchant_key_not_given` has not had that verification.
+- Security, a file of `--tsa-cert` or `--trust-anchor` with many BEGIN lines that no END follows: the search for the END
+  went to the end of the file from each of them, in `_pem_certificate_file` (`pemCertificateFile` in the JavaScript
+  verifier) and in `_anchors_above`, so the time grew with the square of the file. Measured on
+  1.14.0 on 2026-12-25 (Python 3.11.2, processor time): 4000 such lines (109 KiB) took 3.5 s in the first and 3.1 s in the
+  second, 16000 (437 KiB) 60 s and 57 s, and 2.3 s in the expression of the JavaScript verifier. Now 16000 take 8 ms and
+  1 ms, and the blocks found are the same. Test: `test_ap2_pem_search.py`.
+- `ap2_nucleo/` is omega-nucleo-comune 0.9.1 (tag v0.9.1, commit 7500c14): the point checks of Ed25519 and Ed448 keys
+  count in the bound of work of a call, so in a token the key after 1024 Ed25519 or 256 Ed448 keys is `not_read`, where
+  the time grew with their number.
 - Conformance set: 94 vectors (+ 4, `make_vectors_1150.py`).
 - CI: the macOS cells are a job of their own, `tests-macos`, at most five at a time.
 

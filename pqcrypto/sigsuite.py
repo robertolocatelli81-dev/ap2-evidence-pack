@@ -117,7 +117,7 @@ def sign(alg: str, private_key, message: bytes) -> str:
 # Ed25519 keys and R values that OpenSSL's cofactorless verify accepts (RFC 8032 5.1.7 does not exclude small order): with the
 # identity key R=identity, S=0 verifies on every message (measured 25/09/2026); with any small-order key a signature on any
 # message can be built by choosing R (26/09/2026). 1.13.0: the check is ed25519_order of the common core (ap2_nucleo/,
-# omega-nucleo-comune: in 1.13.0 its 0.7.0, from 1.14.0 its 0.9.0, the same answers, without the multiplication by L for a key libsodium
+# omega-nucleo-comune: in 1.13.0 its 0.7.0, from 1.14.0 its 0.9.0, from 1.15.0 its 0.9.1, the same answers, without the multiplication by L for a key libsodium
 # takes when PyNaCl is installed and passes the core's check at import), which also refuses a key of mixed order and an R of small order; the fixed list of 10 keys it
 # replaces is a subset (each of them is small_order_key or key_not_decodable). Same checks in verifiers/js/ap2-verify.mjs.
 from ap2_nucleo import ed25519_order as _ed25519_order  # noqa: E402

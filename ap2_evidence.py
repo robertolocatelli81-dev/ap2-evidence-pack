@@ -77,7 +77,7 @@ for _pqc in ("pqcrypto", "ap2_pqcrypto"):        # the clone has pqcrypto/; the 
 import sigsuite as _sigsuite  # noqa: E402  (crypto-agile hybrid classical + ML-DSA-65 producer signatures)
 from ap2_nucleo import canonical as _nucleo_canonical  # noqa: E402  (1.15.0: canonical_json_jcs, RFC 8785)
 from ap2_nucleo import files as _nucleo_files  # noqa: E402  (1.14.0: private_tmpdir)
-from ap2_nucleo import openssl as _nucleo_openssl  # noqa: E402  (1.13.0: the copy of omega-nucleo-comune, 0.9.0 from 1.14.0, beside this file)
+from ap2_nucleo import openssl as _nucleo_openssl  # noqa: E402  (1.13.0: the copy of omega-nucleo-comune, 0.9.0 from 1.14.0, 0.9.1 from 1.15.0, beside this file)
 try:   # SPEC §12, 1.8.0: the NIST Beacon pulse check. A copy of this file without it (cryptovalid-opencore vendors
     import ap2_nist_beacon as _nb  # noqa: E402  ap2_evidence.py alone) reads every pack but one with `not_before`
 except ImportError:   # which it refuses (format_unsupported), never verifies
@@ -1663,6 +1663,13 @@ def _reply_with(reply: bytes, keep: List[bytes]) -> bytes:
 ANCHOR_PATHS = 256   # the paths _anchors_above tries, at most: cross-signed CAs multiply them
 
 
+def _pem_certificates(pem: bytes) -> List[bytes]:
+    """the PEM blocks of `pem` that open as a certificate, each up to the next END. 1.15.0: nothing is looked for after the
+    last END (from each BEGIN line that no END follows the search went to the end of the file)"""
+    last = max((m.end() for m in re.finditer(rb"-----END [A-Z0-9 ]+-----", pem)), default=0)
+    return re.findall(rb"(?m)^-----BEGIN (?:X509 |TRUSTED )?CERTIFICATE-----[ \t\r]*\n.*?-----END [A-Z0-9 ]+-----", pem[:last], re.S)
+
+
 def _anchors_above(exe: str, cert: str, ca_file: str, untrusted: List[str], at: List[str], d: str) -> Optional[str]:
     """1.11.3 (SPEC §3.2, §6 step 7): the file of one path of certificates of `ca_file` from `cert` (a PEM path) to a root,
     the shortest, through the `untrusted` ones; None when there is none to try. openssl builds a chain on one certificate
@@ -1671,9 +1678,10 @@ def _anchors_above(exe: str, cert: str, ca_file: str, untrusted: List[str], at: 
     the caller runs its whole check again on this subset, so nothing the relying party did not supply is trusted."""
     try:
         with open(ca_file, "rb") as fh:
-            pems = re.findall(rb"(?m)^-----BEGIN (?:X509 |TRUSTED )?CERTIFICATE-----[ \t\r]*\n.*?-----END [A-Z0-9 ]+-----", fh.read(), re.S)
+            pem = fh.read()
     except OSError:
         return None   # openssl read it already, and said so
+    pems = _pem_certificates(pem)
     if len(pems) < 2 or any(c.startswith(b"-----BEGIN TRUSTED") for c in pems):
         return None   # openssl's trust settings (x509 -addreject) are read with the whole file: a subset would drop a refusal
 
@@ -6282,7 +6290,30 @@ def _pack_unreadable(path):   # 1.10.0 — SPEC §3.1: a path that names nothing
 # openssl drops white space and control bytes from a PEM line: this test is meant never to refuse a file openssl reads, so it
 # keeps the base64 alphabet of the body and ignores every other byte (nine spellings in test_ap2_evidence.py)
 _PEM_NOT_B64 = bytes(sorted(set(range(256)) - set(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")))
-_PEM_CERT_BLOCK = re.compile(rb"-----BEGIN ((?:X509 |TRUSTED )?CERTIFICATE)-----[^\n]*\n(.+?)-----END \1-----", re.DOTALL)
+_PEM_CERT_BEGIN = re.compile(rb"-----BEGIN ((?:X509 |TRUSTED )?CERTIFICATE)-----")
+
+
+def _pem_bodies(data: bytes):
+    """what stands between each BEGIN line of a certificate and the next END of its label. 1.15.0: once a label has no END
+    left, its BEGIN lines are passed over (one regular expression looked for it again from each, to the end of the file)"""
+    at, ended = 0, set()
+    while True:
+        m = _PEM_CERT_BEGIN.search(data, at)
+        if m is None:
+            return
+        at = m.start() + 1
+        if m.group(1) in ended:
+            continue
+        nl = data.find(b"\n", m.end())
+        if nl < 0:
+            return   # no line after this one
+        end_line = b"-----END " + m.group(1) + b"-----"
+        end = data.find(end_line, nl + 2)   # a body has one byte or more
+        if end < 0:
+            ended.add(m.group(1))
+            continue
+        yield data[nl + 1:end]
+        at = end + len(end_line)
 
 
 def _holds_pem_certificate(path) -> bool:
@@ -6303,8 +6334,8 @@ def _pem_certificate_file(path) -> Optional[bytes]:
             data = fh.read()
     except (OSError, ValueError):
         return None
-    for m in _PEM_CERT_BLOCK.finditer(data):
-        body = m.group(2).translate(None, _PEM_NOT_B64)
+    for body in _pem_bodies(data):
+        body = body.translate(None, _PEM_NOT_B64)
         if len(body) % 4 or not re.fullmatch(rb"[A-Za-z0-9+/]*={0,2}", body):
             continue
         der = base64.b64decode(body)
