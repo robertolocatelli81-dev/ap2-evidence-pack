@@ -5676,7 +5676,21 @@ def _counted(a) -> bool:
     return _is_amount(a) and a["amount"] >= 0
 
 
-def _aggregate(open_names: List[str], open_hash: str, o: Dict, payments: List[Dict]) -> Dict:
+PRIOR_KEYS = ("uses", "total_minor", "currency", "last_iat")   # SPEC §14.7
+
+
+def _check_prior_shape(prior) -> None:
+    if not isinstance(prior, dict) or not prior:
+        raise ValueError("prior must be a non-empty object of open payment mandate name -> statement (SPEC §14.7)")
+    for n, s in prior.items():
+        if not (isinstance(n, str) and n and isinstance(s, dict) and set(s) <= set(PRIOR_KEYS) and {"uses", "total_minor", "currency"} <= set(s)
+                and all(type(s[k]) is int and 0 <= s[k] <= _SAFE_INT for k in ("uses", "total_minor"))
+                and isinstance(s["currency"], str) and s["currency"] and ("last_iat" not in s or _is_epoch(s["last_iat"]))
+                and (s["uses"] or not (s["total_minor"] or "last_iat" in s))):
+            raise ValueError(f"prior: the statement for {_nameable(n)} is not uses, total_minor, currency and an optional last_iat (SPEC §14.7)")
+
+
+def _aggregate(open_names: List[str], open_hash: str, o: Dict, payments: List[Dict], prior: Optional[Dict] = None) -> Dict:
     """SPEC §14.4: budget and recurrence of one open payment mandate over every closed payment of the pack under it,
     in the order of the closed hops' `iat` (then pack order). Returns the budget entry and, per closed name, its results."""
     cons = [x for x in (o.get("constraints") if isinstance(o.get("constraints"), list) else []) if isinstance(x, dict)]
@@ -5688,6 +5702,12 @@ def _aggregate(open_names: List[str], open_hash: str, o: Dict, payments: List[Di
              "payments": [{"closed": p["name"], "amount": p["amount"], "iat": p["iat"], "issuer_jwt_hash": p["issuer_jwt_hash"],
                            "same_payment": list(p["same_payment"])} for p in seq],
              "order": "iat" if ordered else "unknown", "budget": [], "recurrence": []}
+    uses, before, last = 0, 0, None   # SPEC §14.7: stated by the caller, never read from the pack
+    if prior is not None:
+        entry["prior"] = dict(prior)
+        uses, before, last = prior["uses"], prior["total_minor"], prior.get("last_iat")
+        if ordered and last is not None and last > seq[0]["iat"]:
+            raise ValueError(f"prior: last_iat is later than the first payment of the pack under {_nameable(open_names[0])} (SPEC §14.7)")
     for i, x in enumerate(cons):
         at = f"constraints[{i}]"
         t = x.get("type")
@@ -5699,8 +5719,9 @@ def _aggregate(open_names: List[str], open_hash: str, o: Dict, payments: List[Di
             info = {"currency": x["currency"], "max": x["max"], "max_minor": None if exp is None or big else x["max"] * 10 ** exp,
                     "spent_minor": None, "at": at}
             entry["budget"].append(info)
-            if info["max_minor"] is None or sum(p["amount"]["amount"] for p in seq if _counted(p["amount"])) > _SAFE_INT:
-                why = "currency_exponent_unknown" if exp is None else "amount_out_of_range"
+            other = uses and prior["currency"] != x["currency"]
+            if info["max_minor"] is None or other or before + sum(p["amount"]["amount"] for p in seq if _counted(p["amount"])) > _SAFE_INT:
+                why = "currency_exponent_unknown" if exp is None else "prior_currency_mismatch" if other and info["max_minor"] is not None else "amount_out_of_range"
                 for p in seq:
                     per[p["name"]].append({"check": t, "at": at, "state": "not_evaluated", "reason": why})
                 continue
@@ -5716,14 +5737,14 @@ def _aggregate(open_names: List[str], open_hash: str, o: Dict, payments: List[Di
                 total += a["amount"]
                 if not ordered:
                     continue
-                ok = total <= info["max_minor"]
+                ok = before + total <= info["max_minor"]
                 per[p["name"]].append({"check": t, "at": at, "state": "verified" if ok else "contradicted",
                                        "reason": None if ok else "budget_exceeded"})
             info["spent_minor"] = total
             if not ordered:
                 for p in seq:
                     if not any(e["check"] == t and e["at"] == at for e in per[p["name"]]):
-                        ok = total <= info["max_minor"]
+                        ok = before + total <= info["max_minor"]
                         per[p["name"]].append({"check": t, "at": at, "state": "verified" if ok else "not_evaluated",
                                                "reason": None if ok else "order_unknown"})
         else:
@@ -5731,12 +5752,15 @@ def _aggregate(open_names: List[str], open_hash: str, o: Dict, payments: List[Di
             mo = x.get("max_occurrences")
             for k, p in enumerate(seq, 1):
                 if not ordered:   # without an order, a count over the bound or a frequency between payments cannot be placed
-                    unknown = (mo is not None and len(seq) > mo) or (x["frequency"] != "ON_DEMAND" and len(seq) > 1)
+                    unknown = (mo is not None and uses + len(seq) > mo) or (x["frequency"] != "ON_DEMAND" and uses + len(seq) > 1)
                     res = ("not_evaluated", "order_unknown") if unknown else ("verified", None)
-                elif mo is not None and k > mo:
+                elif mo is not None and uses + k > mo:
                     res = ("contradicted", "occurrences_exceeded")
+                elif k == 1 and uses and last is None and x["frequency"] != "ON_DEMAND":
+                    res = ("not_evaluated", "prior_time_unknown")
                 else:
-                    nxt = _add_period(seq[k - 2]["iat"], x["frequency"]) if k > 1 else None
+                    prev = seq[k - 2]["iat"] if k > 1 else last
+                    nxt = _add_period(prev, x["frequency"]) if prev is not None else None
                     res = ("contradicted", "frequency_too_close") if nxt is not None and p["iat"] < nxt else ("verified", None)
                 per[p["name"]].append({"check": t, "at": at, "state": res[0], "reason": res[1]})
     return {"entry": entry, "per": per}
@@ -5779,14 +5803,19 @@ def _verified_snapshot(path: str, tsa_cert: Optional[str]):
 
 
 def evaluate_payments(path: str, tsa_cert: Optional[str] = None, accept_integral_floats: bool = False,
-                      one_transaction: bool = False, merchant_keys: Optional[Dict[str, Dict]] = None) -> Dict:
+                      one_transaction: bool = False, merchant_keys: Optional[Dict[str, Dict]] = None,
+                      prior: Optional[Dict[str, Dict]] = None) -> Dict:
     """SPEC §14.2: verify the pack (§6, default policy), then judge every closed AP2 mandate of it against each open
     mandate of the same family it descends from (the chain of `key.chain_from`), and every closed payment against the
     budget and the recurrence of its open payment mandate, counted over the payments of the pack.
     1.13.0 (SPEC §15.3): `merchant_keys` {name of a closed checkout mandate: the merchant's ES256 public JWK} verifies
     the signature of its `checkout_jwt`; `one_transaction` states that the pack holds one transaction — each closed
     payment's `transaction_id` must then name a closed checkout of the pack, and every AP2 receipt is read against
-    AP2's receipt schema (member `receipts`)."""
+    AP2's receipt schema (member `receipts`).
+    1.15.0 (SPEC §14.7): `prior` {name of an open payment mandate: {uses, total_minor, currency, last_iat?}} states the
+    payments made under it before those of the pack; budget and recurrence count them, and the receipt repeats them."""
+    if prior is not None:
+        _check_prior_shape(prior)
     if type(one_transaction) is not bool:
         raise ValueError(f"one_transaction must be a boolean (got {one_transaction!r})")
     if merchant_keys is not None:
@@ -5808,7 +5837,7 @@ def evaluate_payments(path: str, tsa_cert: Optional[str] = None, accept_integral
                "time_anchor": (receipt.get("states") or {}).get("time_anchor"), "existed_by": _existed_by(receipt),
                "evaluations": [], "budgets": [], "met": False}
         if receipt.get("valid") is True:
-            _evaluate_payments(ev, out, one_transaction, merchant_keys or {})
+            _evaluate_payments(ev, out, one_transaction, merchant_keys or {}, prior or {})
     finally:
         _INTEGRAL_READ.reset(tok)
     if accept_integral_floats:
@@ -5941,7 +5970,7 @@ def ucp_bindings(arts: List[Dict], merchant_keys: Dict[str, Dict]) -> List[Dict]
     return out
 
 
-def _evaluate_payments(ev: Dict, out: Dict, one_transaction: bool, merchant_keys: Dict) -> None:
+def _evaluate_payments(ev: Dict, out: Dict, one_transaction: bool, merchant_keys: Dict, prior: Dict) -> None:
     arts, by_name = [], {}
     for i, a in enumerate(ev["artifacts"]):   # a valid pack: every artifact parses and verified
         parsed = parse_sd_jwt(a["sd_jwt_compact"])
@@ -6016,11 +6045,17 @@ def _evaluate_payments(ev: Dict, out: Dict, one_transaction: bool, merchant_keys
             else:
                 _eval_checkout(o["content"], x["content"], res, o["hidden"] | x["hidden"], merchant_keys.get(x["name"]))
             evals.append(({"closed": x["name"], "open": o["name"], "kind": fam, "state": None, "results": res}, grp, x["signed"]))
+    stray = sorted(set(prior) - {n for grp in under.values() for n in grp["opens"]})
+    if stray:
+        raise ValueError(f"prior: {_nameable(stray[0])} is not an open payment mandate with a payment in this pack (SPEC §14.7)")
     for grp in under.values():
+        said = [prior[n] for n in grp["opens"] if n in prior]
+        if any(s != said[0] for s in said):
+            raise ValueError("prior: two names of one open mandate with different statements (SPEC §14.7)")
         pays = list(grp["pays"].values())
         # its budget and recurrence are read where the open mandate hides least (SPEC §14.4): the first presentation that hides nothing
         content = next((o["content"] for o in grp["opens"].values() if not o["hides"]), next(iter(grp["opens"].values()))["content"])
-        ag = _aggregate(list(grp["opens"]), grp["hash"], content, pays)
+        ag = _aggregate(list(grp["opens"]), grp["hash"], content, pays, said[0] if said else None)
         out["budgets"].append(ag["entry"])
         grp["per"] = {k: ag["per"][p["name"]] for k, p in grp["pays"].items()}
     for e, grp, closed in evals:
@@ -6414,6 +6449,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
     pm.add_argument("--tsa-cert", help="PEM certificate (or chain) of the TSA, as for verify: without it `existed_by` is null")
     pm.add_argument("--one-transaction", action="store_true", help="SPEC §15.3: the pack holds one transaction — each closed payment's transaction_id must name a closed checkout of the pack, and each AP2 receipt is read against AP2's receipt schema")
     pm.add_argument("--merchant-key", action="append", default=None, metavar="NAME=FILE", help="SPEC §15.3: the merchant's ES256 public JWK for the checkout_jwt of the closed checkout mandate NAME; may repeat. Without it the merchant's signature is not verified (declared)")
+    pm.add_argument("--prior", action="append", default=None, metavar="NAME=USES,TOTAL,CURRENCY[,LAST_IAT]", help="SPEC §14.7: the payments made under the open payment mandate NAME before those of the pack, as you state them: how many, their sum in minor units, its currency, the iat of the last; may repeat. Counted in the budget and the recurrence, repeated in the result")
     pm.add_argument("--accept-integral-floats", action="store_true", help="1.7.2 (SPEC §3.1): read a number of a token written with a fraction or an exponent whose value is an integer within +/-(2^53-1) (10.0, as the AP2 SDK writes a budget) as that integer, and say so in the result; without it such a token is refused")
     raw = list(sys.argv[1:] if argv is None else argv)
     # 1.9.0: `ap2-evidence -h` / `--help` ALONE prints the commands and their options (stdout, exit 0); no argument at all
@@ -6441,14 +6477,14 @@ def _main(argv: Optional[List[str]] = None) -> int:
         tok = raw[i]
         if tok in ("--trusted-producer-key", "--key", "--jwks-url", "--tsa", "--subject", "--tsa-cert", "--trust-anchor", "--min-anchors",
                    "--require-binding", "--mandate-type", "--status-token", "--status-fetch", "--status-key",
-                                    "--at", "--expect-aud", "--expect-nonce", "--transaction-data", "--merchant-key", "--ucp-merchant-key"):
+                                    "--at", "--expect-aud", "--expect-nonce", "--transaction-data", "--merchant-key", "--ucp-merchant-key", "--prior"):
             val = raw[i + 1] if i + 1 < len(raw) else None
             if val is None or val == "" or val.startswith("-"):
                 p.error(f"{tok} needs a value (not empty, not starting with -)")   # 1.11.2: not repeated, a key can start with -
             i += 2; continue
         if tok.split("=", 1)[0] in ("--trusted-producer-key", "--key", "--jwks-url", "--tsa", "--subject", "--tsa-cert", "--trust-anchor", "--min-anchors",
                                     "--require-binding", "--mandate-type", "--status-token", "--status-fetch", "--status-key",
-                                    "--at", "--expect-aud", "--expect-nonce", "--transaction-data", "--merchant-key", "--ucp-merchant-key") and "=" in tok:
+                                    "--at", "--expect-aud", "--expect-nonce", "--transaction-data", "--merchant-key", "--ucp-merchant-key", "--prior") and "=" in tok:
             val = tok.split("=", 1)[1]
             if val == "" or val.startswith("-"):
                 p.error(f"{tok.split('=', 1)[0]} needs a value (not empty, not starting with -)")
@@ -6701,7 +6737,16 @@ def _main(argv: Optional[List[str]] = None) -> int:
         more = {}
         if a.cmd == "payments":
             mkeys = _jwk_files("--merchant-key", a.merchant_key or [])
-            more = {"one_transaction": a.one_transaction, "merchant_keys": mkeys or None}
+            prior = {}
+            for spec in a.prior or []:
+                m = re.fullmatch(r"(.+)=([0-9]{1,16}),([0-9]{1,16}),([^,=]+)(?:,([0-9]{1,12}))?", spec)
+                if m is None:
+                    p.error("--prior expects NAME=USES,TOTAL,CURRENCY[,LAST_IAT]")
+                if m.group(1) in prior:
+                    p.error(f"--prior: {_nameable(m.group(1))} is given twice")
+                prior[m.group(1)] = {"uses": int(m.group(2)), "total_minor": int(m.group(3)), "currency": m.group(4),
+                                     **({"last_iat": int(m.group(5))} if m.group(5) else {})}
+            more = {"one_transaction": a.one_transaction, "merchant_keys": mkeys or None, "prior": prior or None}
         try:
             r = (verify_restrictions if a.cmd == "restriction" else evaluate_payments)(
                 a.evidence, tsa_cert=a.tsa_cert, accept_integral_floats=a.accept_integral_floats, **more)

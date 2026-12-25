@@ -65,3 +65,7 @@ spec/vectors/ucp_conformance/nested_ucp.hash_mismatch.json:jwt:4
 spec/vectors/ucp_conformance/nested_ucp.missing_mauth.json:jwt:4
 spec/vectors/ucp_conformance/nested_ucp.tampered_terms.json:jwt:4
 spec/vectors/ucp_conformance/nested_ucp.valid.json:jwt:4
+# 1.15.0: the tokens of the AP2 SDK transaction (test vector, keys made for it and not kept; spec/vectors/ap2_chains/README.md)
+spec/vectors/ap2_chains/sdk_transaction.json:jwt:2
+spec/vectors/ap2_chains/sdk_transaction.json:jwt:4
+spec/vectors/ap2_chains/sdk_transaction.json:jwt:5

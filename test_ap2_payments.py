@@ -207,6 +207,117 @@ class Payments(unittest.TestCase):
         self.assertEqual(r["budgets"][0]["budget"][0]["spent_minor"], 4000)
         self.assertTrue(r["met"])
 
+    def test_prior_payments_stated_by_the_caller(self):
+        """1.15.0, SPEC §14.7 (reference only): the payments before those of the pack, as a statement"""
+        days = [ts("2026-03-0%dT00:00:00Z" % d) for d in range(1, 6)]
+        o = self.open_({"type": "payment.budget", "currency": "EUR", "max": 100},
+                       {"type": "payment.agent_recurrence", "frequency": "DAILY", "max_occurrences": 4})
+        path = self.p.build(o, [(closed_pay(3000), days[2]), (closed_pay(2000), days[3])], name="prior")
+        plain = ap2.evaluate_payments(path)
+        self.assertTrue(plain["met"]); self.assertNotIn("prior", plain["budgets"][0])   # nothing stated: as before
+
+        def run(uses, total, currency="EUR", name="p0.0", **kw):
+            st = dict({"uses": uses, "total_minor": total, "currency": currency}, **kw)
+            r = ap2.evaluate_payments(path, prior={name: st})
+            entry = r["budgets"][0]
+            self.assertEqual(entry.pop("prior"), st)
+            if ("payment.budget", "not_evaluated") in {x[:2] for x in reasons(r, "p0.1")}:   # not judged: null, as §14.4
+                self.assertIsNone(entry["budget"][0]["spent_minor"]); entry["budget"][0]["spent_minor"] = 5000
+            self.assertEqual(entry, plain["budgets"][0])   # every other member counts the pack alone
+            return reasons(r, "p0.1"), reasons(r, "p1.1")
+        B, R = "payment.budget", "payment.agent_recurrence"
+        time_, over, many = (R, "not_evaluated", "prior_time_unknown"), (B, "contradicted", "budget_exceeded"), (R, "contradicted", "occurrences_exceeded")
+        self.assertEqual(run(0, 0), ([], []))
+        self.assertEqual(run(2, 5000, last_iat=days[1]), ([], []))   # 50 + 30 + 20 of 100, 4 payments of 4, a day apart
+        self.assertEqual(run(2, 5001, last_iat=days[1]), ([], [over]))
+        self.assertEqual(run(2, 7001, last_iat=days[1]), ([over], [over]))
+        self.assertEqual(run(3, 0, last_iat=days[1]), ([], [many]))
+        self.assertEqual(run(4, 0, last_iat=days[1]), ([many], [many]))
+        self.assertEqual(run(1, 0, last_iat=days[1] + 1), ([(R, "contradicted", "frequency_too_close")], []))
+        self.assertEqual(run(1, 0, name="p1.0"), ([time_], []))   # any name of the open mandate
+        other = (B, "not_evaluated", "prior_currency_mismatch")
+        self.assertEqual(run(1, 0, "USD", last_iat=days[1]), ([other], [other]))
+        self.assertEqual(run(0, 0, "USD"), ([], []))
+        far = (B, "not_evaluated", "amount_out_of_range")
+        self.assertEqual(run(1, 2 ** 53 - 1 - 5000, last_iat=days[1]), ([over], [over]))
+        self.assertEqual(run(1, 2 ** 53 - 5000, last_iat=days[1]), ([far], [far]))
+        od = self.p.build(self.open_({"type": "payment.budget", "currency": "EUR", "max": 100}, {"type": R, "frequency": "ON_DEMAND"}),
+                          [(closed_pay(1), days[2])], name="prior-od")
+        self.assertTrue(ap2.evaluate_payments(od, prior={"p0.0": {"uses": 1, "total_minor": 0, "currency": "EUR"}})["met"])
+
+    def test_a_whole_transaction_of_the_ap2_sdk(self):
+        """sdk_transaction.json: both chains and both receipts by Google's SDK, whose own answers are in `sdk_verdicts`"""
+        with open(os.path.join(_HERE, "spec", "vectors", "ap2_chains", "sdk_transaction.json"), encoding="utf-8") as f:
+            d = json.load(f)
+        k, arts = d["keys"], {"checkout": d["checkout_chain"], "payment": d["payment_chain"],
+                              "checkout_receipt": d["checkout_receipt"] + "~", "payment_receipt": d["payment_receipt"] + "~"}
+        self.assertNotIn("d", {m for jwk in k.values() for m in jwk})
+        keys = {"checkout": k["user"], "payment": k["user"], "checkout_receipt": k["merchant"], "payment_receipt": k["psp"]}
+
+        def run(names, mk=True, **kw):
+            out = os.path.join(self.d, "sdk.json")
+            ap2.build_evidence([{"name": n, "sd_jwt": arts[n]} for n in names], out, keys={n: keys[n] for n in names}, accept_integral_floats=True)
+            r = ap2.evaluate_payments(out, accept_integral_floats=True, one_transaction=True, merchant_keys={"checkout.1": k["merchant"]} if mk else None, **kw)
+            return r, sorted({x["reason"] for e in r["evaluations"] for x in e["results"] if x["state"] != "verified"})
+        r, bad = run(arts)
+        self.assertEqual((r["met"], bad, sorted((x["receipt"], x["mandate"], x["state"]) for x in r["receipts"])),
+                         (True, [], [("checkout_receipt", "checkout.1", "verified"), ("payment_receipt", "payment.1", "verified")]))
+        sdk = d["sdk_verdicts"]
+        self.assertEqual((sdk["checkout"], sdk["payment"], sdk["receipts"]), ([], [], [{"verified": True}] * 2))
+        for name, uses, total, why in (("payment, 2 uses and 50.00 before", 2, 5000, []), ("payment, 2 uses and 50.02 before", 2, 5002, ["budget_exceeded"]),
+                                       ("payment, 3 uses before", 3, 0, ["occurrences_exceeded"])):
+            r, bad = run(arts, prior={"payment.0": {"uses": uses, "total_minor": total, "currency": "EUR"}})
+            self.assertEqual((r["met"], bad, bool(sdk[name])), (not why, why, bool(why)), name)
+        r, bad = run(["payment", "payment_receipt"], mk=False)   # control: a part of the transaction is not the whole
+        self.assertEqual((r["met"], bad), (False, ["checkout_not_in_pack"]))
+
+    def test_prior_order_unknown(self):
+        pay = [{"name": n, "index": i, "iat": None, "amount": dict(EUR, amount=10), "hidden": False, "issuer_jwt_hash": n, "same_payment": {}}
+               for i, n in enumerate("ab")]
+        o = self.open_({"type": "payment.budget", "currency": "EUR", "max": 1}, {"type": "payment.agent_recurrence", "frequency": "ON_DEMAND", "max_occurrences": 3})
+
+        def why(pays, uses, total, o=o):
+            r = ap2._aggregate(["o"], "h", o, pays, {"uses": uses, "total_minor": total, "currency": "EUR"})
+            return [e["reason"] for e in r["per"]["a"]]
+        self.assertEqual(why(pay, 1, 80), [None, None])
+        self.assertEqual(why(pay, 1, 81), ["order_unknown", None])
+        self.assertEqual(why(pay, 2, 0), [None, "order_unknown"])
+        daily = self.open_({"type": "payment.agent_recurrence", "frequency": "DAILY"}, {"type": "payment.budget", "currency": "EUR", "max": 1})
+        self.assertEqual(why(pay[:1], 0, 0, daily), [None, None])
+        self.assertEqual(why(pay[:1], 1, 0, daily), ["order_unknown", None])
+
+    def test_prior_refused(self):
+        t = ts("2026-03-01T00:00:00Z")
+        path = self.p.build(self.open_({"type": "payment.budget", "currency": "EUR", "max": 100}), [(closed_pay(1), t), (closed_pay(2), t)], name="bad")
+        ok = {"uses": 1, "total_minor": 1, "currency": "EUR"}
+        bad = [{}, [], {"p0.0": None}, {"p0.0": {}}, {"": ok}, {"p0.1": ok}, {"nope": ok}, {"p0.0": ok, "p1.0": dict(ok, uses=2)},
+               {"p0.0": dict(ok, last_iat=t + 1)}, {"p0.0": dict(ok, uses=0)}, {"p0.0": {"uses": 0, "total_minor": 0, "currency": "EUR", "last_iat": t}}]
+        bad += [{"p0.0": dict(ok, **{k: v})} for k, vs in {
+            "uses": (-1, True, 1.0, "1", None, 2 ** 53), "total_minor": (-1, True, 1.0, "1", None, 2 ** 53), "currency": ("", 1, None),
+            "last_iat": (-1, True, 1.0, "1", None, 253402300800), "note": (1,)}.items() for v in vs]
+        bad += [{"p0.0": {k: v for k, v in ok.items() if k != m}} for m in ok]
+        for prior in bad:
+            with self.subTest(prior=prior), self.assertRaises(ValueError) as cm:
+                ap2.evaluate_payments(path, prior=prior)
+            self.assertIn("prior", str(cm.exception))
+        ap2.evaluate_payments(path, prior={"p0.0": dict(ok, last_iat=t), "p1.0": dict(ok, last_iat=t)})   # control
+
+    def test_prior_command_line(self):
+        t = ts("2026-03-01T00:00:00Z")
+        path = self.p.build(self.open_({"type": "payment.budget", "currency": "EUR", "max": 100}), [(closed_pay(5000), t)], name="cli")
+
+        def cli(*args):
+            r = subprocess.run([sys.executable, "-B", os.path.join(_HERE, "ap2_evidence.py"), "payments", path, *args], capture_output=True, text=True, encoding="utf-8")
+            return r.returncode, r.stdout, r.stderr
+        self.assertEqual(cli()[0], 0)
+        rc, out, _ = cli("--prior", f"p0.0=2,5000,EUR,{t}")
+        self.assertEqual((rc, json.loads(out)["budgets"][0]["prior"]), (0, {"uses": 2, "total_minor": 5000, "currency": "EUR", "last_iat": t}))
+        self.assertEqual(cli("--prior=p0.0=2,5001,EUR")[0], 1)
+        for args in (["--prior", "p0.0=2,5000"], ["--prior", "p0.0=-2,5000,EUR"], ["--prior", "p0.0=2,5000,EUR,x"], ["--prior", "p0.0=\u0662,5000,EUR"],
+                     ["--prior", "p0.0=2,5000,EUR,1,1"], ["--prior", "x=1,1,EUR"], ["--prior"], ["--prior", "p0.0=1,1,EUR", "--prior", "p0.0=1,1,EUR"]):
+            rc, out, err = cli(*args)
+            self.assertEqual((rc, out), (2, ""), args); self.assertIn("prior", err)
+
     def test_recurrence(self):
         o = self.open_({"type": "payment.budget", "currency": "EUR", "max": 1000},
                        {"type": "payment.agent_recurrence", "frequency": "MONTHLY", "max_occurrences": 2})

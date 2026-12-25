@@ -38,6 +38,14 @@ The UCP nested binding of a closed checkout mandate (SPEC §16, sources read on 
 - `ap2_nucleo/` is omega-nucleo-comune 0.9.1 (tag v0.9.1, commit 7500c14): the point checks of Ed25519 and Ed448 keys
   count in the bound of work of a call, so in a token the key after 1024 Ed25519 or 256 Ed448 keys is `not_read`, where
   the time grew with their number.
+- `payments --prior NAME=USES,TOTAL,CURRENCY[,LAST_IAT]` (library: `prior`; reference only; SPEC §14.7): the payments made
+  under an open payment mandate before those of the pack, stated by the one who runs the check. The budget and the
+  recurrence count them, and the result repeats the statement. Without it the results are those of 1.14.0, which see
+  the payments of the pack only. Of the 104 third-party vectors of SPEC §15.4, three state an earlier spend: with it 69
+  agree (67 before), 14 are laxer (16 before).
+- SPEC §11.3: which form of an open mandate to keep, the one its issuer gave with every disclosure (a recommendation).
+- Test vector `spec/vectors/ap2_chains/sdk_transaction.json`: one whole transaction by the AP2 SDK (both chains, both
+  receipts, public keys, the SDK's own answers), and the script that makes one.
 - Conformance set: 94 vectors (+ 4, `make_vectors_1150.py`).
 - CI: the macOS cells are a job of their own, `tests-macos`, at most five at a time.
 

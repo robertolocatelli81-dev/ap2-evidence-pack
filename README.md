@@ -247,6 +247,7 @@ not judge them. A relying party that knows them can say so:
 python3 ap2_evidence.py verify pack.json --at 1780000000 --expect-aud chain.1=merchant --expect-nonce chain.1=nonce-1
 python3 ap2_evidence.py verify pack.json --transaction-data vp=transaction_data.json   # OpenID4VP 1.0 B.3.3, IT-Wallet
 python3 ap2_evidence.py payments pack.json --one-transaction --merchant-key checkout.1=merchant_pub.json
+python3 ap2_evidence.py payments pack.json --prior chain.0=2,5002,EUR   # you state: two earlier payments, 50.02 EUR in all
 ```
 
 - The receipt carries `context` (each check with its state and reason); an expectation not met is `policy.unmet`
@@ -256,11 +257,14 @@ python3 ap2_evidence.py payments pack.json --one-transaction --merchant-key chec
 - `--one-transaction`: each payment's `transaction_id` must be the hash of the `checkout_jwt` of a closed checkout
   mandate of the pack, and each AP2 receipt is read against AP2's receipt schema.
 - `--merchant-key`: the merchant's signature on the `checkout_jwt` is verified under the key given.
+- `--prior` (1.15.0, SPEC §14.7): the payments made under an open mandate before those of the pack, as you state them; the
+  budget and the recurrence count them and the result repeats the statement. It is your word, not evidence in the pack.
 
-Measured on 2026-12-19 on 104 vectors of three other projects and of this one, against the outcome each author expects
+Measured on 2026-12-25 on 104 vectors of three other projects and of this one, against the outcome each author expects
 (`verifiers/third_party_vectors.py`, SPEC §15.4): with nothing told 56 agree, 28 are accepted here and refused by their
-author, 16 cannot be judged, 4 are refused here and accepted by their author; with the context 67, 16, 17 and 4. What is
-not here: the JavaScript verifier has none of these options; spend made before the pack; expected values other than
+author, 16 cannot be judged, 4 are refused here and accepted by their author; with the context, and with the earlier
+spend that three of them state, 69, 14, 17 and 4. What is
+not here: the JavaScript verifier has none of these options; expected values other than
 `aud`, `nonce` and the time; an IT-Wallet trust chain (the issuer's key is the one given with `--key` or an `x5c` chain
 under `--trust-anchor`); mdoc presentations.
 

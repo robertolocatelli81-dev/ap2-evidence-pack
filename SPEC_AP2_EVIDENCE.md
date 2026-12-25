@@ -1992,6 +1992,12 @@ the complete receipt on stdout, one line `check not run here:` on stderr; or the
    `verified`, R is at most `not_evaluated` (`original_not_verified`, `at`: `original`) — R may be narrower than O and
    still broader than the mandate O claims to restrict. Applied after every record is evaluated, along the whole chain.
 
+Which form of an open mandate to keep (1.15.0, a recommendation): the one its issuer gave, with every disclosure. The one
+presented with fewer is the same signed mandate, and what it leaves out is a digest this step cannot tell from a decoy;
+`payments` reads the presentation that hides nothing when the pack has one (§14.4). When both are kept, each is an
+artifact of its own, under a name that says which it is (`open` as issued, the chain as presented): both verify, and
+`same_issuer_jwt` names them.
+
 Several records naming the same original are each evaluated against it; the profile does not order or combine them
 (each is a set of terms the issuer signed — under AP2's conjunctive evaluation a relying party can apply all of them).
 
@@ -2492,7 +2498,7 @@ first presentation to reveal `payment_amount` shows.
   payment.
 
 What a `verified` budget proves: the payments IN THE PACK sum within the budget. A payment made under the same mandate and
-left out of the pack is not seen (§1: a pack proves what it contains). For a dispute, the party that holds every closed
+left out of the pack is not seen (§1: a pack proves what it contains), unless the one who runs the check states it (§14.7). For a dispute, the party that holds every closed
 mandate of an open one builds the pack from all of them. Each payment carries its own copy of the open mandate, and every
 hop's `sd_hash` is a §4 binding to each identical copy, so `bindings` grows with the square of the payments under one open
 mandate presented the same way: measured 2026-11-25, a pack of 500 such payments is built and evaluated (12 s on Python
@@ -2539,6 +2545,35 @@ Every disagreement measured, with the sentence of AP2 it rests on (counts: this 
 | preset | 66 / 13: it does not compare a preset `pisp` (7 missing, 6 changed); AP2's "MAY optionally include any property" gives no exception | 21 / 58: its constraint evaluator compares no preset |
 
 No case made either of them crash. The cases are the generator's, not traffic; the counts depend on its proportions.
+
+### 14.7 Payments made before those of the pack (1.15.0, 2026-12-25; reference verifier only)
+
+`evaluate_payments(path, prior={"<name of an open payment mandate>": {...}})`; command line, for each open mandate,
+`payments <pack> --prior NAME=USES,TOTAL,CURRENCY[,LAST_IAT]`:
+
+```json
+{"uses": <integer >= 0>, "total_minor": <integer >= 0>, "currency": "<code>", "last_iat": <integer, optional>}
+```
+
+It is what the one who runs the check knows of the payments made under that open mandate before the first one of the
+pack: how many, their sum in the unit of `payment_amount.amount`, and the `iat` of the last. **It is a statement, not
+evidence**: nothing of the pack shows it, and the receipt repeats it as given (member `prior` of the entry of `budgets`,
+absent when nothing is stated; the other members, `spent_minor` and `count` included, keep counting the pack alone; `spent_minor` is
+`null` when a budget is not judged, as in §14.4). No
+statement is not a statement of zero: without `prior` the checks of §14.4 are unchanged and speak of the pack only.
+
+- `payment.budget`: the sum of §14.4 starts from `total_minor`. When `uses` is not 0 and `currency` is not the
+  constraint's, every payment is `not_evaluated` `prior_currency_mismatch`. The range of §14.4 holds for the sum with
+  `total_minor`.
+- `payment.agent_recurrence`: payment k counts as k + `uses`. The period before the first payment of the pack is counted
+  from `last_iat`; when `uses` is not 0, `last_iat` is not given and the frequency is not `ON_DEMAND`, that payment is
+  `not_evaluated` `prior_time_unknown`. Order unknown: as §14.4, over the count with `uses`.
+
+A caller's error (`ValueError`, exit 2): another member, a value out of range (0 to 2^53−1; `last_iat` as an `iat` of
+§14.4), a `currency` that is not a non-empty string, `uses` 0 with a `total_minor` or a `last_iat`, a name that is not an
+open payment mandate with a payment in the pack, two names of one open mandate with different statements, a `last_iat`
+later than the first payment of the pack. lifst-coder/ap2-evidence 0.2.0 takes the same two numbers from the one who
+runs it (`--prior-total`, `--prior-uses`; README read on 2026-12-25).
 
 ## 15. Transaction context (1.13.0, 2026-12-21)
 
@@ -2655,7 +2690,7 @@ takes ASCII digits with no sign and no leading zero.
     judged (the schemas do not close the object).
   - `met` is then also false when a receipt is not `verified`.
 
-### 15.4 Third-party vectors with the outcome their author expects (measured 2026-12-19)
+### 15.4 Third-party vectors with the outcome their author expects (measured 2026-12-19; the row with the context 2026-12-25)
 
 `verifiers/third_party_vectors.py <dir> [--context]` reads the 104 vectors of four sources as
 lifst-coder/ap2-evidence re-wraps them (`tests/fixtures/third-party`, commit of `SOURCES.json`; Apache-2.0, its NOTICE
@@ -2669,14 +2704,13 @@ token or `payments` is not met with nothing contradicted; `laxer` and `stricter`
 | told to the verifier | this package: agree / incomplete / laxer / stricter | ap2-evidence 0.2.0, declared: agree / agree (incomplete input) / stricter / disagree |
 |---|---|---|
 | nothing (commit 4daa063, before §15, gives the same) | 56 / 16 / 28 / 4 | 67 / 15 / 4 / 18 |
-| the context (§15.1), each receipt bound to its mandate, one transaction and the merchant's key (§15.3) | 67 / 17 / 16 / 4 | 75 / 15 / 4 / 10 |
+| the context (§15.1), each receipt bound to its mandate, one transaction and the merchant's key (§15.3), and the spend its bundle states was made before (§14.7, 1.15.0; 3 vectors; 67 / 17 / 16 / 4 without it) | 69 / 17 / 14 / 4 | 75 / 15 / 4 / 10 |
 
-What stays `laxer` with the context, by cause (16): values a verifier of cuichangquan's profile is told and this format
+What stays `laxer` with the context, by cause (14): values a verifier of cuichangquan's profile is told and this format
 has no input for — the agent's key, the checkout id, the merchant id, the total (6: `WRONG_AGENT_KEY`, `CHECKOUT_ID`,
 `MERCHANT_ID`, `AMOUNT`, `CURRENCY`, `TOTALS`); rules of that profile AP2 does not write (4: `UNKNOWN`, `CLOSED_TIME`,
-`CHECKOUT_ORIGINAL`, `QUANTITY_TYPE`); spend before the pack (1: `ap2-budget-cumulative-exceeded`; §14.4 counts the
-payments of the pack); a missing payment mandate (1); the trust in the root key, which here is the caller's choice of
-`--key` (1); and three cases their author marks as gaps of AP2 (`indeterminate`), accepted here. `stricter` (4):
+`CHECKOUT_ORIGINAL`, `QUANTITY_TYPE`); a missing payment mandate (1); the trust in the root key, which here is the caller's choice of
+`--key` (1); and two cases their author marks as gaps of AP2 (`indeterminate`), accepted here. `stricter` (4):
 goodmeta's `valid_x5c`, whose certificates are base64url where RFC 7515 §4.1.6 says base64, and three of kya-bench's
 `indeterminate` this package contradicts. The 13 `incomplete` of goodmeta are bundles without the root key.
 

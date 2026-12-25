@@ -120,6 +120,10 @@ def outcome(bundle, options, context, folder):
         mk = bkeys.get("merchant") or trusted.get("merchant") or []
         if mk and "checkout" in chains and len(chains["checkout"]) > 1:
             more["merchant_keys"] = {chains["checkout"][-1]: _pub(mk[0])}
+        past = options.get("history")   # 1.15.0, SPEC §14.7: what the bundle states was spent before
+        if past and "payment" in chains:
+            more["prior"] = {chains["payment"][0]: {"uses": past["prior_uses"], "total_minor": past["prior_total"]["amount"],
+                                                    "currency": past["prior_total"]["currency"]}}
     try:
         pay = ap2.evaluate_payments(out, accept_integral_floats=True, **more)
     except ValueError:   # the last hop is not a closed checkout mandate: no key applies
