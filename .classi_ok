@@ -1,18 +1,19 @@
-C9 ap2_evidence.py:2884 None = non letto qui: resta il rifiuto di openssl ts -verify, come dice il commento
+C9 ap2_evidence.py:2892 None = non letto qui: resta il rifiuto di openssl ts -verify, come dice il commento
 C39 ap2_evidence.py:328 riga di docstring che descrive il difetto corretto in 1.12.0, non una lettura
-C48 ap2_evidence.py:6544 argomento posizionale: il parser rifiuta «--» (misurato 22/12/2026 su 3.9 e 3.13: «unexpected argument»)
-C48 ap2_evidence.py:6559 argomento posizionale: il parser rifiuta «--» (misurato 22/12/2026 su 3.9 e 3.13: «unexpected argument»)
-C48 ap2_evidence.py:6647 argomento posizionale: il parser rifiuta «--» (misurato 22/12/2026 su 3.9 e 3.13: «unexpected argument»)
-C19 ap2_evidence.py:6365 il percorso è provato prima dell'uso: mancante, cartella, FIFO, non UTF-8, vuoto, «» e «-x» danno exit 2 col motivo (misurato 22/12/2026)
-C19 ap2_evidence.py:6369 il percorso è provato prima dell'uso: mancante, cartella, FIFO, non UTF-8, vuoto, «» e «-x» danno exit 2 col motivo (misurato 22/12/2026)
-C19 ap2_evidence.py:6373 il percorso è provato prima dell'uso: mancante, cartella, FIFO, non UTF-8, vuoto, «» e «-x» danno exit 2 col motivo (misurato 22/12/2026)
+C48 ap2_evidence.py:6621 argomento posizionale: il parser rifiuta «--» (misurato 22/12/2026 su 3.9 e 3.13: «unexpected argument»)
+C48 ap2_evidence.py:6636 argomento posizionale: il parser rifiuta «--» (misurato 22/12/2026 su 3.9 e 3.13: «unexpected argument»)
+C48 ap2_evidence.py:6724 argomento posizionale: il parser rifiuta «--» (misurato 22/12/2026 su 3.9 e 3.13: «unexpected argument»)
+C19 ap2_evidence.py:6441 il percorso è provato prima dell'uso: mancante, cartella, FIFO, non UTF-8, vuoto, «» e «-x» danno exit 2 col motivo (misurato 22/12/2026)
+C19 ap2_evidence.py:6445 il percorso è provato prima dell'uso: mancante, cartella, FIFO, non UTF-8, vuoto, «» e «-x» danno exit 2 col motivo (misurato 22/12/2026)
+C19 ap2_evidence.py:6449 il percorso è provato prima dell'uso: mancante, cartella, FIFO, non UTF-8, vuoto, «» e «-x» danno exit 2 col motivo (misurato 22/12/2026)
 C20 test_ap2_evidence.py:487 ramo darwin (ru_maxrss in byte su macOS): la classe riguarda Linux, dove il test usa RLIMIT_DATA
 C20 test_ap2_evidence.py:495 ramo darwin (ru_maxrss in byte su macOS): la classe riguarda Linux, dove il test usa RLIMIT_DATA
 C96 .github/workflows/ci.yml:300 cryptography==48.0.0 è il minimo dichiarato in pyproject (job floor), non un pin da aggiornare
 C20 verifiers/differential_oracle.py:312 ramo darwin: la classe riguarda Linux
-C135 ap2_evidence.py:2540 il conto di «-----BEGIN» è confrontato coi blocchi letti sulla riga dopo (rifiuto)
-C135 ap2_evidence.py:2751 il file è scritto da openssl stesso (cms -verify -signer): un solo blocco CERTIFICATE
+C135 ap2_evidence.py:2548 il conto di «-----BEGIN» è confrontato coi blocchi letti sulla riga dopo (rifiuto)
+C135 ap2_evidence.py:2759 il file è scritto da openssl stesso (cms -verify -signer): un solo blocco CERTIFICATE
 C123 test_ap2_secrets.py:364 sostituisce ec.generate_private_key(curve), un argomento posizionale; il test gira verde (22/12/2026)
 C116 verifiers/states_controls.py:62 il None non salta il controllo: check_receipt con bind_match None su valid_signed dà «C2 sealed_content verified without digest and bindings» (misurato 22/12/2026)
 C115 test_ap2_x5c_purpose.py:316 la coppia è già asserita: (p["signing"], p["reason"]), signing è lo stato di leaf_key_purpose (misurato 22/12/2026)
 C68 README.md:49 1.15.0 non è pubblicata: il README installa l'ultima release (1.14.0) e lo dice sulla riga; da togliere al rilascio (25/12/2026)
+C41 SPEC_AP2_EVIDENCE.md:12 nota di revisione della 1.14.0 (storia): quella revisione usava il nucleo 0.9.0; la copia di oggi (0.9.1) è detta in §3.2 e nel CHANGELOG

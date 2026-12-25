@@ -25,7 +25,9 @@ OLD_CERT = re.compile(rb"(?m)^-----BEGIN (?:X509 |TRUSTED )?CERTIFICATE-----[ \t
 LABELS = (b"CERTIFICATE", b"X509 CERTIFICATE", b"TRUSTED CERTIFICATE", b"PUBLIC KEY")
 PIECES = [b"-----%s %s-----" % (k, n) for k in (b"BEGIN", b"END") for n in LABELS] + [
     b"\n", b"\n", b"\n", b"\r\n", b" ", b"A", b"MAA=", b"-----", b"-----END ", b"-",
-    b"-----END CERTIFICATE-----BEGIN CERTIFICATE-----\n"]   # five dashes shared: they close the END, they open no BEGIN
+    b"-----END CERTIFICATE-----BEGIN CERTIFICATE-----\n",   # five dashes shared: they close the END, they open no BEGIN
+    b"-----BEGIN X509 CERTIFICATE-----BEGIN CERTIFICATE-----\n",   # shared by two BEGIN: the second opens a block when the first has no END
+    b"-----BEGIN TRUSTED CERTIFICATE-----BEGIN CERTIFICATE-----\n"]
 NODE = which_absolute("node")
 LONG = {"no END": b"-----BEGIN CERTIFICATE-----\n" * 8000,
         "no new line": b"-----BEGIN CERTIFICATE-----" * 8000,

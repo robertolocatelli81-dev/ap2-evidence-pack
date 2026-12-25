@@ -1528,7 +1528,7 @@ LOOSE = list(_nucleo_openssl.LOOSE)   # 1.14.0 (SPEC §3.2): -auth_level 1 -prop
 
 def _check_day() -> str:
     """1.14.0 (SPEC §3.2): the day of the check, "YYYY-MM-DD" in UTC, on which the keys of a TSA path and the digest of a
-    token's signature are judged (rules 5 and 6 of omega-nucleo-comune 0.9.0)"""
+    token's signature are judged (rules 5 and 6 of omega-nucleo-comune 0.9.1)"""
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
@@ -1544,11 +1544,11 @@ def _day_of(gen_time: Optional[str]) -> str:
 
 
 def _weak_note(day: str, left: List[str]) -> str:
-    return ("a certificate of the path holds a key not admitted on %s (%s; SPEC §3.2, rule 6 of omega-nucleo-comune 0.9.0)"
+    return ("a certificate of the path holds a key not admitted on %s (%s; SPEC §3.2, rule 6 of omega-nucleo-comune 0.9.1)"
             % (day, ", ".join(sorted(set(left)))))
 
 
-SECOND_RUN = ("weak_key",)   # rule 6 of omega-nucleo-comune 0.9.0, a closed list: the second run only when every reason is here
+SECOND_RUN = ("weak_key",)   # rule 6 of omega-nucleo-comune 0.9.1, a closed list: the second run only when every reason is here
 
 
 def _refused_note(left: List[str]) -> str:
@@ -1557,15 +1557,15 @@ def _refused_note(left: List[str]) -> str:
     characters: the key-id check keeps the last 160"""
     if "eddsa_point" in left:
         return ("a certificate given holds an Ed25519 or Ed448 key under which anyone signs (eddsa_point; SPEC §3.2, "
-                "rule 6 of omega-nucleo-comune 0.9.0)")
+                "rule 6 of omega-nucleo-comune 0.9.1)")
     if "rsa_key" in left:
         return ("a certificate given holds an RSA key that fails NIST SP 800-89 5.3.3 (rsa_key; SPEC §3.2, rule 6 of "
-                "omega-nucleo-comune 0.9.0)")
+                "omega-nucleo-comune 0.9.1)")
     other = sorted(set(left) - set(SECOND_RUN) - {"not_read"})
     if other:   # a reason of a later core
-        return ("a certificate given is refused (%s; SPEC §3.2, rule 6 of omega-nucleo-comune 0.9.0)" % ", ".join(other)[:60])
+        return ("a certificate given is refused (%s; SPEC §3.2, rule 6 of omega-nucleo-comune 0.9.1)" % ", ".join(other)[:60])
     return ("a certificate given holds a key that is not read, which openssl may read (not_read; SPEC §3.2, rule 6 of "
-            "omega-nucleo-comune 0.9.0)")
+            "omega-nucleo-comune 0.9.1)")
 
 
 def _admitted_ders(ders: List[bytes], day: str) -> Tuple[List[bytes], List[str]]:
@@ -1581,7 +1581,7 @@ def _admitted_ders(ders: List[bytes], day: str) -> Tuple[List[bytes], List[str]]
 
 
 def _admitted_anchors(exe: str, ca_file: str, day: str, d: str) -> Tuple[Optional[str], List[str]]:
-    """1.14.0 (SPEC §3.2, rule 6 of omega-nucleo-comune 0.9.0): (the file of anchors to give openssl, the reasons of the
+    """1.14.0 (SPEC §3.2, rule 6 of omega-nucleo-comune 0.9.1): (the file of anchors to give openssl, the reasons of the
     certificates left out). `ca_file` itself when every certificate in it has a key admitted on `day`; else a file of
     those that have, as openssl reads them (`crl2pkcs7`); None when nothing is given in a filtered form: a file openssl
     does not read, or one with openssl's trust settings (a subset would drop a refusal) and a certificate not admitted."""
@@ -1667,7 +1667,7 @@ def _pem_certificates(pem: bytes) -> List[bytes]:
     """the PEM blocks of `pem` that open as a certificate, each up to the next END. 1.15.0: nothing is looked for after the
     last END (from each BEGIN line that no END follows the search went to the end of the file)"""
     last = max((m.end() for m in re.finditer(rb"-----END [A-Z0-9 ]+-----", pem)), default=0)
-    return re.findall(rb"(?m)^-----BEGIN (?:X509 |TRUSTED )?CERTIFICATE-----[ \t\r]*\n.*?-----END [A-Z0-9 ]+-----", pem[:last], re.S)
+    return re.findall(rb"(?m)^-----BEGIN (?:X509 |TRUSTED )?CERTIFICATE-----[ \t\r]*\n.*?-----END [A-Z0-9 ]+-----", pem[:last], re.S)   # classe-ok: C151 nothing is searched after the last END (pem[:last]; test_ap2_pem_search.py)
 
 
 def _anchors_above(exe: str, cert: str, ca_file: str, untrusted: List[str], at: List[str], d: str) -> Optional[str]:
@@ -1804,7 +1804,7 @@ def _verify_x5c_chain(x5c: List[str], trust_anchor: str, at_time: Optional[str] 
 
         def passed(r) -> bool:
             return r.returncode == 0 and ": OK" in (r.stdout or "")
-        # 1.14.0 (SPEC §6 step 7, rule 6 of omega-nucleo-comune 0.9.0): openssl gets only the certificates whose key is
+        # 1.14.0 (SPEC §6 step 7, rule 6 of omega-nucleo-comune 0.9.1): openssl gets only the certificates whose key is
         # admitted on the day of the proven time (else of the check), the leaf's key judged too
         day = _day_of(at_time)
         kept, left = _admitted_ders(chain[1:], day)
@@ -2719,7 +2719,7 @@ def key_id_token_problem(der, digest_hex, ca_file, at, tmp, exe=None, *, day=Non
     not be written: never a "why not". `exe` (1.11.0): the openssl to run, by default the one _which_absolute finds; a
     bare name is looked up the same way (a bare "openssl" given to the system would be looked up in the current folder
     first on Windows). `day` (1.14.0, SPEC §3.2), "YYYY-MM-DD": the day the token's digest and the keys of its path are
-    judged on (rules 5 and 6 of omega-nucleo-comune 0.9.0); None, the day of the check."""
+    judged on (rules 5 and 6 of omega-nucleo-comune 0.9.1); None, the day of the check."""
     import hashlib
     import os
     if exe is None or not (isinstance(exe, str) and _is_absolute(exe)):
@@ -2865,7 +2865,7 @@ def key_id_token_problem(der, digest_hex, ca_file, at, tmp, exe=None, *, day=Non
                 again_r = check(anchors, live, False)
                 return again_r if again_r.returncode == 0 else r   # else the refusal of the certificates as given
         return r
-    # 1.14.0 (SPEC §3.2, rule 6 of omega-nucleo-comune 0.9.0): openssl gets only the certificates whose key is admitted
+    # 1.14.0 (SPEC §3.2, rule 6 of omega-nucleo-comune 0.9.1): openssl gets only the certificates whose key is admitted
     # on `day`; the signer's key is judged too
     kept, left = _admitted_ders(certs, day)
     signer_left = _admitted_ders([signer], day)[1]
@@ -2992,7 +2992,7 @@ def _verify_rfc3161(tsr_b64: str, expected_digest_hex: str, timeout: int = 15, t
 
         def passed(r) -> bool:
             return r.returncode == 0 and "Verification: OK" in (r.stdout or "")
-        # 1.14.0 (SPEC §3.2, rule 6 of omega-nucleo-comune 0.9.0): openssl gets only the certificates whose key is admitted
+        # 1.14.0 (SPEC §3.2, rule 6 of omega-nucleo-comune 0.9.1): openssl gets only the certificates whose key is admitted
         # on the day of the check, those of the token and those of the --tsa-cert file
         kept = _nucleo_openssl.token_with_admitted_certificates(tsr, at=day)
         left = ["not_read"] if kept is None else list(kept[1])

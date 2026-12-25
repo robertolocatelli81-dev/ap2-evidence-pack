@@ -441,7 +441,9 @@ class Generated(Base):
         singles = (("payload", dict({k: v for k, v in tampered.items() if k != "vct"}, _sd=sd("vct", tampered["vct"]), _sd_alg="sha-256"), True),
                    ("member", {"iss": "x", "_sd": sd("delegate_payload", [tampered]), "_sd_alg": "sha-256"}, True),
                    ("element", {"iss": "x", "delegate_payload": [element], "_sd_alg": "sha-256"}, True),
-                   ("nothing", {"iss": "x", "note": "y"}, False), ("payment", {"vct": "mandate.payment.1", "_sd": sd("x", 1), "_sd_alg": "sha-256"}, False))
+                   ("nothing", {"iss": "x", "note": "y"}, False),
+                   ("deeper", {"iss": "x", "note": {"_sd": sd("x", 1)}, "_sd_alg": "sha-256"}, False),   # a digest below: no vct can be behind it
+                   ("payment", {"vct": "mandate.payment.1", "_sd": sd("x", 1), "_sd_alg": "sha-256"}, False))
         for label, payload, fails in singles:
             out = os.path.join(self.d, "single_" + label + ".json")
             with mock.patch.object(ap2, "ucp_bindings", lambda *a: []):
@@ -451,7 +453,7 @@ class Generated(Base):
             self.assertEqual((r["valid"], [(x["artifact"], x["state"], x["reason"]) for x in r["context"]["checks"]][1:]),
                              (not fails, [("m", "failed", "undisclosed_digests")] if fails else []), label)
             named = ap2.verify_evidence(out, context={"ucp_merchant_keys": {"a.1": self.mkey, "m": self.mkey}})   # named: one check, its own reason
-            self.assertEqual([(x["artifact"], x["reason"]) for x in named["context"]["checks"]][1:], [("m", "not_closed_checkout_mandate")], label)
+            self.assertEqual([(x["artifact"], x["state"], x["reason"]) for x in named["context"]["checks"]][1:], [("m", "failed", "not_closed_checkout_mandate")], label)
         # the unnamed ones by name, whatever the pack's order; one that is contradicted is refused by §16.2, not here
         def second(name, content):
             usk, ujwk = _make_signer(); ask, ajwk = _make_signer()

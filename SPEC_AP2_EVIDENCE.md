@@ -828,7 +828,7 @@ absent such a token is `false` too, and a token inside the list is `null` there 
 signature identifier written there is no digest: openssl reads sha1WithRSAEncryption (1.2.840.113549.1.1.5) as SHA-1
 and md5WithRSAEncryption as MD5. Up to 1.12.0 a token signed over SHA-1 or MD5 under a SHA-256 chain, in either form,
 and one whose digestAlgorithm is sha1WithRSAEncryption or md5WithRSAEncryption, was `tsa_verified: true` (measured
-with OpenSSL 3.0.22 on 2026-12-17). The rule is omega-nucleo-comune's rule 5 (`weak_token_signature`; 0.7.0, and 0.9.0 from 1.14.0, below), and the reference runs that code: `ap2_nucleo/` is
+with OpenSSL 3.0.22 on 2026-12-17). The rule is omega-nucleo-comune's rule 5 (`weak_token_signature`; 0.7.0, 0.9.0 from 1.14.0, below, and 0.9.1 from 1.15.0), and the reference runs that code: `ap2_nucleo/` is
 an unmodified copy of it.
 A system policy that allows SHA-1 (Red Hat's `update-crypto-policies`) prevails for SHA-1, not for MD5. When a
 chain is refused and the file holds more than one certificate, the same check is made again with one path
@@ -888,7 +888,7 @@ Revocation is not checked (declared).
 **The keys of the path (1.14.0, 2026-12-22).** Every certificate of the TSA path, in both forms of `sid` — the TSA's
 own, each intermediate and the root of `--tsa-cert` it ends at — MUST hold a key admitted on the day of the check (the
 UTC day of the verifier's clock: the token proves when the evidence existed, not that its own keys were reliable later,
-and this format carries no time-stamp over the token). The rule is rule 6 of omega-nucleo-comune 0.9.0
+and this format carries no time-stamp over the token). The rule is rule 6 of omega-nucleo-comune 0.9.1 (0.9.0 in 1.14.0)
 (`path_key_problem`, run from `ap2_nucleo/`), after ECCG Agreed Cryptographic Mechanisms v3.0, ETSI TS 119 312 V2.1.1
 and EU DSS 6.5.2 as that core cites them: admitted on every day RSA (rsaEncryption or RSASSA-PSS) of 3000 bits or more,
 ECDSA on P-256, P-384, P-521, brainpoolP256r1, brainpoolP384r1 or brainpoolP512r1, Ed25519, Ed448, ML-DSA-44/65/87 and
@@ -2564,7 +2564,7 @@ statement is not a statement of zero: without `prior` the checks of §14.4 are u
 
 - `payment.budget`: the sum of §14.4 starts from `total_minor`. When `uses` is not 0 and `currency` is not the
   constraint's, every payment is `not_evaluated` `prior_currency_mismatch`. The range of §14.4 holds for the sum with
-  `total_minor`.
+  `total_minor`, and a maximum out of that range is said first (`amount_out_of_range`).
 - `payment.agent_recurrence`: payment k counts as k + `uses`. The period before the first payment of the pack is counted
   from `last_iat`; when `uses` is not 0, `last_iat` is not given and the frequency is not `ON_DEMAND`, that payment is
   `not_evaluated` `prior_time_unknown`. Order unknown: as §14.4, over the count with `uses`.
@@ -2572,7 +2572,9 @@ statement is not a statement of zero: without `prior` the checks of §14.4 are u
 A caller's error (`ValueError`, exit 2): another member, a value out of range (0 to 2^53−1; `last_iat` as an `iat` of
 §14.4), a `currency` that is not a non-empty string, `uses` 0 with a `total_minor` or a `last_iat`, a name that is not an
 open payment mandate with a payment in the pack, two names of one open mandate with different statements, a `last_iat`
-later than the first payment of the pack. lifst-coder/ap2-evidence 0.2.0 takes the same two numbers from the one who
+later than the first payment of the pack (where the order is known). The last three are seen when the payments are
+evaluated: a pack that is not `valid` is answered as §14.2, nothing evaluated and no error. The JavaScript verifier has no
+`prior`: its `evaluatePayments` refuses an option it does not have (`TypeError`). lifst-coder/ap2-evidence 0.2.0 takes the same two numbers from the one who
 runs it (`--prior-total`, `--prior-uses`; README read on 2026-12-25).
 
 ## 15. Transaction context (1.13.0, 2026-12-21)

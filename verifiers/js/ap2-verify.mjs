@@ -1243,7 +1243,15 @@ export function checkDisclosure(path, disclosure) {   // read-only; Refused for 
 }
 export { checkNotBefore, parseNotBefore };
 const PIN_ALGS = ["ed25519", "ecdsa-p256", "ml-dsa-65"];   // the names a pinned producer key can be given under (SPEC §5)
+// 1.15.0: an option this verifier does not have is the caller's error, never passed over in silence. The reference's
+// `context`, `prior`, `merchant_keys` and `one_transaction` are not here (SPEC §14.7, §15, §16.3): a result that left one
+// out would read as if it had been counted.
+function knownOptions(opts, known) {
+  for (const k of Object.keys(opts ?? {})) if (!known.includes(k)) throw new TypeError("an option this verifier does not have (it takes: " + known.join(", ") + ")");
+}
+const VERIFY_OPTIONS = ["trusted", "tsaCert", "trustAnchor", "minAnchors", "requireBindings", "requireProducer", "requirePq", "requireAnchor", "trustSetComplete", "acceptIntegralFloats"];
 export function verifyEvidence(path, opts = {}) {
+  knownOptions(opts, VERIFY_OPTIONS);
   // 1.11.0 (SPEC §5): trusted is {sig_alg: key or list of keys} over the algorithms the format defines, as in the reference;
   // anything else is the caller's error (a Set or a number under "ml-dsa-65" switched the 1.11.0 rule off in silence)
   if ((opts.trusted ?? null) !== null && !(typeof opts.trusted === "object" && !Array.isArray(opts.trusted) && [null, Object.prototype].includes(Object.getPrototypeOf(opts.trusted))
@@ -1653,6 +1661,7 @@ function aggregate(openNames, openHash, o, payments) {   // the reference's _agg
 const stateOf = (results) => { const s = new Set(results.map((x) => x.state)); return s.has("contradicted") ? "contradicted" : s.has("not_evaluated") ? "not_evaluated" : "verified"; };
 // SPEC §14.2 — the reference's evaluate_payments: the pack read once, the bytes read verified and evaluated
 export function evaluatePayments(path, opts = {}) {
+  knownOptions(opts, ["acceptIntegralFloats"]);
   if (opts.acceptIntegralFloats !== undefined && typeof opts.acceptIntegralFloats !== "boolean") throw new TypeError("acceptIntegralFloats must be a boolean");
   let raw = null, ev = null; try { raw = readEvidenceBytes(path); } catch { raw = null; }   // unreadable or too big: verifyEvidence's own refusal
   const receipt = verifyEvidence(raw ?? path, { acceptIntegralFloats: opts.acceptIntegralFloats });

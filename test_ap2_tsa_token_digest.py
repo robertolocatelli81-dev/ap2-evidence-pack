@@ -36,7 +36,7 @@ def reason(name):
 
 
 NOT_READ = "the token's SignerInfo is not read"
-DAY = "2026-12-22"   # 1.14.0: the day the digest is judged on (rule 5 of omega-nucleo-comune 0.9.0), fixed here
+DAY = "2026-12-22"   # 1.14.0: the day the digest is judged on (rule 5 of omega-nucleo-comune 0.9.1), fixed here
 NO_DAY = {5: "SHA-512/224", 7: "SHA3-224"}   # 1.14.0: admitted on no day; SHA-224 (4) before 2029-01-01
 
 
@@ -246,7 +246,7 @@ class TokenDigest(unittest.TestCase):
                              reason("the algorithm 2.16.840.1.101.3.4.2.%d" % n))
 
     def test_the_digests_of_224_bits_have_a_day(self):
-        """1.14.0 (SPEC §3.2, rule 5 of omega-nucleo-comune 0.9.0): SHA-224 up to 2028-12-31, SHA-512/224 and SHA3-224 on
+        """1.14.0 (SPEC §3.2, rule 5 of omega-nucleo-comune 0.9.1): SHA-224 up to 2028-12-31, SHA-512/224 and SHA3-224 on
         no day, SHA-256 on every day (the control); `at` is required, as in the core. On 1.13.0 the three passed on
         every day and `at` was not taken"""
         base = self.reply("sha256")
@@ -266,7 +266,7 @@ class TokenDigest(unittest.TestCase):
         # the name alone, on every openssl (OpenSSL 4.1.0 on Windows writes another digest for sha224: run 51002576656).
         # The keys here are RSA of 2048 bits, not admitted from 2029-01-01 either: the digest is judged first (SPEC §3.2),
         # and the SHA-256 token of the same path carries the reason of the key
-        key = "a certificate of the path holds a key not admitted on 2029-01-01 (weak_key; SPEC §3.2, rule 6 of omega-nucleo-comune 0.9.0)"
+        key = "a certificate of the path holds a key not admitted on 2029-01-01 (weak_key; SPEC §3.2, rule 6 of omega-nucleo-comune 0.9.1)"
         with mock.patch.object(A, "_check_day", return_value="2029-01-01"):
             for token, want in ((sha224, late), (with_digest_oid(self.key_id_reply("sha256"), "608648016503040204"), late),
                                 (base, key), (self.key_id_reply("sha256"), key)):

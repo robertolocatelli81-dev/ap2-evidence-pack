@@ -733,7 +733,7 @@ python3 test_ap2_restriction.py        # 1.7.0: SPEC §11, the restriction recor
 python3 test_ap2_chains.py             # 1.9.0: AP2 chains `~~`, receipts over the issuer JWT, --require-binding — goodmeta vectors, AP2 SDK chains, 400 generated chains, the hop rules in both verifiers, both verifiers (red on 1.8.x)
 python3 test_ap2_ed25519_order.py     # 1.13.0: SPEC §5, an Ed25519 key of mixed order or an R of small order is a FAIL in both verifiers
 python3 test_ap2_tsa_token_digest.py   # 1.13.0: SPEC §3.2, a TSA token signed over SHA-1, MD5 or any digest outside SHA-2/SHA-3 is tsa_verified false, both forms of sid (red on 1.12.0); 1.14.0: the digests of 224 bits have a day
-python3 test_ap2_path_keys.py          # 1.14.0: SPEC §3.2 and §6 step 7, every key of a TSA path and of an x5c chain admitted on its day (rule 6 of omega-nucleo-comune 0.9.0, eddsa_point and rsa_key included; red on 1.13.0)
+python3 test_ap2_path_keys.py          # 1.14.0: SPEC §3.2 and §6 step 7, every key of a TSA path and of an x5c chain admitted on its day (rule 6 of omega-nucleo-comune 0.9.1, eddsa_point and rsa_key included; red on 1.13.0)
 python3 test_ap2_tsa_ess_ids.py        # 1.9.0: a TSA token whose ESS attribute lists more than one ESSCertID (RFC 2634 §5.4 / RFC 5035), with a local TSA (red on 1.8.x)
 python3 test_ap2_secrets.py            # 1.11.2: a canary in every input that takes a key or a URL, searched in every output of both verifiers and of build
 python3 test_ap2_depth.py              # 1.7.1: generated chains of nested disclosures around 512 and 1000 levels, up to 20000 — library, build, both verifiers; the 64 MiB bound at the byte for build, and stamp and sign_evidence on a pack 200 bytes under it (red on 1.7.0)

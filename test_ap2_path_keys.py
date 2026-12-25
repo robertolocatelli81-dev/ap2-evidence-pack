@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Roberto Locatelli
 """1.14.0, SPEC §3.2 "The keys of the path" and §6 step 7: every key of a TSA path and of an x5c chain is admitted on its
-day (rule 6 of omega-nucleo-comune 0.9.0, run from ap2_nucleo/). Generated: each kind of key in each position (the root
+day (rule 6 of omega-nucleo-comune 0.9.1, run from ap2_nucleo/). Generated: each kind of key in each position (the root
 the relying party supplies, the intermediate, the TSA's own or the x5c leaf), the other keys on P-256; the TSA token in
 both forms of `sid` (`openssl ts -verify`, and `key_id_token_problem` step by step). Weak certificates off the path, a
 weak twin of the intermediate, a weak anchor beside an admitted one, a second certificate of the intermediate that leads
@@ -69,7 +69,7 @@ def key(kind, name):
 
 
 def admitted(kind, day):
-    """rule 6 of omega-nucleo-comune 0.9.0 written out here, for the kinds of this file: the oracle of the generated tests"""
+    """rule 6 of omega-nucleo-comune 0.9.1 written out here, for the kinds of this file: the oracle of the generated tests"""
     if kind == "rsa3072_e3" or kind in ("p224", "secp256k1"):
         return False
     if kind.startswith("rsa"):
@@ -187,7 +187,7 @@ class PathKeys(unittest.TestCase):
         return ok, diag.get("weak")
 
     def weak(self, day):
-        return "a certificate of the path holds a key not admitted on %s (weak_key; SPEC §3.2, rule 6 of omega-nucleo-comune 0.9.0)" % day
+        return "a certificate of the path holds a key not admitted on %s (weak_key; SPEC §3.2, rule 6 of omega-nucleo-comune 0.9.1)" % day
 
     def test_every_kind_in_every_position_of_a_tsa_path(self):
         for kind, admitted in KINDS.items():
@@ -369,7 +369,7 @@ class PathKeys(unittest.TestCase):
         taken (OpenSSL 3.0.22). The root is given as it is, with its outer length not in the shortest form (openssl reads
         it), and in a block X509 CERTIFICATE; refused in the three checks, by the reason eddsa_point and not weak_key"""
         note = ("a certificate given holds an Ed25519 or Ed448 key under which anyone signs (eddsa_point; SPEC §3.2, "
-                "rule 6 of omega-nucleo-comune 0.9.0)")
+                "rule 6 of omega-nucleo-comune 0.9.1)")
         self.assertLess(len(note), 160)
         for alg, point in (("ed25519", bytes([1]) + bytes(31)), ("ed448", (1 << 455).to_bytes(57, "little"))):
             sig = point + bytes(len(point))
@@ -404,7 +404,7 @@ class PathKeys(unittest.TestCase):
         three checks, by the reason rsa_key and not weak_key; the real chain passes"""
         core = A._nucleo_openssl
         note = ("a certificate given holds an RSA key that fails NIST SP 800-89 5.3.3 (rsa_key; SPEC §3.2, rule 6 of "
-                "omega-nucleo-comune 0.9.0)")
+                "omega-nucleo-comune 0.9.1)")
         self.assertLess(len(note), 160)
         n, e = 2 ** 3217 - 1, 65537
         d = pow(e, -1, n - 1)
@@ -489,7 +489,7 @@ class PathKeys(unittest.TestCase):
         the x5c): verified, in the three checks, as with a weak key off the path. When the path itself is refused (another
         root of the same name) the reason left out is the answer, and it says "given", not "of the path" """
         note = ("a certificate given holds an Ed25519 or Ed448 key under which anyone signs (eddsa_point; SPEC §3.2, "
-                "rule 6 of omega-nucleo-comune 0.9.0)")
+                "rule 6 of omega-nucleo-comune 0.9.1)")
         KEYS.pop(("ed25519", "aside"), None)
         aside = cert("aside", "aside", "ed25519", "ed25519", "ca")
         raw = key("ed25519", "aside").public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)

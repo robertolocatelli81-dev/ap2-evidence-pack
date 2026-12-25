@@ -301,6 +301,17 @@ class Payments(unittest.TestCase):
                 ap2.evaluate_payments(path, prior=prior)
             self.assertIn("prior", str(cm.exception))
         ap2.evaluate_payments(path, prior={"p0.0": dict(ok, last_iat=t), "p1.0": dict(ok, last_iat=t)})   # control
+        for prior in ({"": ok}, {"p0.0": dict(ok, last_iat=253402300800)}):   # refused by the shape, before the pack is read
+            with self.subTest(prior=prior), self.assertRaises(ValueError) as cm:
+                ap2._check_prior_shape(prior)
+            self.assertIn("is not uses, total_minor", str(cm.exception))
+        later = self.p.build(self.open_({"type": "payment.budget", "currency": "EUR", "max": 100}), [(closed_pay(1), t), (closed_pay(2), t + 10)], name="later")
+        with self.assertRaises(ValueError) as cm:   # later than the FIRST payment of the pack, not only than the last
+            ap2.evaluate_payments(later, prior={"p0.0": dict(ok, last_iat=t + 5)})
+        self.assertIn("last_iat is later than the first payment", str(cm.exception))
+        big = self.p.build(self.open_({"type": "payment.budget", "currency": "EUR", "max": 2 ** 51}), [(closed_pay(1), t)], name="big")
+        r = ap2.evaluate_payments(big, prior={"p0.0": dict(ok, currency="USD")})   # a maximum out of range is said first (§14.4)
+        self.assertEqual(reasons(r, "p0.1"), [("payment.budget", "not_evaluated", "amount_out_of_range")])
 
     def test_prior_command_line(self):
         t = ts("2026-03-01T00:00:00Z")
@@ -313,7 +324,12 @@ class Payments(unittest.TestCase):
         rc, out, _ = cli("--prior", f"p0.0=2,5000,EUR,{t}")
         self.assertEqual((rc, json.loads(out)["budgets"][0]["prior"]), (0, {"uses": 2, "total_minor": 5000, "currency": "EUR", "last_iat": t}))
         self.assertEqual(cli("--prior=p0.0=2,5001,EUR")[0], 1)
-        for args in (["--prior", "p0.0=2,5000"], ["--prior", "p0.0=-2,5000,EUR"], ["--prior", "p0.0=2,5000,EUR,x"], ["--prior", "p0.0=\u0662,5000,EUR"],
+        rc, out, _ = cli("--prior", "p0.0=1,0,EUR,0")   # a last_iat of 0 is a time, not an absent one
+        self.assertEqual((rc, json.loads(out)["budgets"][0]["prior"]["last_iat"]), (0, 0))
+        for args in (["--prior", "-p0.0=1,1,EUR"], ["--prior=-p0.0=1,1,EUR"], ["--prior", ""], ["--prior="]):
+            rc, out, err = cli(*args)
+            self.assertEqual((rc, out), (2, ""), args); self.assertIn("--prior needs a value (not empty, not starting with -)", err)
+        for args in (["--prior", "p0.0=1,1,EU=R"], ["--prior", "p0.0=2,5000"], ["--prior", "p0.0=-2,5000,EUR"], ["--prior", "p0.0=2,5000,EUR,x"], ["--prior", "p0.0=\u0662,5000,EUR"],
                      ["--prior", "p0.0=2,5000,EUR,1,1"], ["--prior", "x=1,1,EUR"], ["--prior"], ["--prior", "p0.0=1,1,EUR", "--prior", "p0.0=1,1,EUR"]):
             rc, out, err = cli(*args)
             self.assertEqual((rc, out), (2, ""), args); self.assertIn("prior", err)
@@ -859,6 +875,11 @@ class Payments(unittest.TestCase):
         self.assertEqual(self._node("evaluatePayments", "T.map((v) => { try { return evaluatePayments(%s, { acceptIntegralFloats: v === 'undefined' ? undefined : v }).valid; } "
                                     "catch (e) { return e.constructor.name; } })" % json.dumps(out), [1, "true", None, True, False, "undefined"]),
                          ["TypeError", "TypeError", "TypeError", True, True, True])
+        # 1.15.0: an option the JS verifier does not have (the reference's prior, merchant keys, one transaction, context) is refused
+        self.assertEqual(self._node("evaluatePayments, verifyEvidence", "T.map((k) => [evaluatePayments, verifyEvidence].map((f) => { try { return f(%s, { [k]: {} }).valid; } "
+                                    "catch (e) { return e.constructor.name + ': ' + e.message.slice(0, 41); } }))" % json.dumps(out),
+                                    ["prior", "merchantKeys", "oneTransaction", "context", "ucpMerchantKeys", "accept_integral_floats"]),
+                         [["TypeError: an option this verifier does not have (it"] * 2] * 6)
         self.assertIs(ap2.evaluate_payments(out, accept_integral_floats=True)["accept_integral_floats"], True)
         self.assertNotIn("accept_integral_floats", ap2.evaluate_payments(out))
         self.assertEqual(self._node("evaluatePayments", "T.map((v) => evaluatePayments(%s, { acceptIntegralFloats: v }).accept_integral_floats ?? null)" % json.dumps(out),

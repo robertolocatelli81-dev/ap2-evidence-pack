@@ -43,6 +43,9 @@ The UCP nested binding of a closed checkout mandate (SPEC §16, sources read on 
   recurrence count them, and the result repeats the statement. Without it the results are those of 1.14.0, which see
   the payments of the pack only. Of the 104 third-party vectors of SPEC §15.4, three state an earlier spend: with it 69
   agree (67 before), 14 are laxer (16 before).
+- JavaScript verifier, as a library: `verifyEvidence` and `evaluatePayments` refuse an option they do not have
+  (`TypeError`). Up to 1.14.0 it was passed over, so `evaluatePayments(pack, { prior: … })` would have answered as if
+  nothing had been stated.
 - SPEC §11.3: which form of an open mandate to keep, the one its issuer gave with every disclosure (a recommendation).
 - Test vector `spec/vectors/ap2_chains/sdk_transaction.json`: one whole transaction by the AP2 SDK (both chains, both
   receipts, public keys, the SDK's own answers), and the script that makes one.
