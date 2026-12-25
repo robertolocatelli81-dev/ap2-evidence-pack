@@ -2761,8 +2761,11 @@ with an entry that is `contradicted` without a key, and returns `ucp_binding`.
 repeat; the file rules of §15.1). The caller says two things: this is the business's public key, and the closed checkout
 mandate `NAME` was made for a UCP checkout. `context.checks` gets `{"artifact", "check": "ucp_binding", "state",
 "reason"}`: `verified` only when the entry of §16.2 is; otherwise `failed` with that entry's reason (`not_ucp_checkout`
-included), `artifact_not_verified` or `not_closed_checkout_mandate`, and `policy.unmet` lists `context`. A JWK that is
-empty, not an object or has a private member is a caller's error.
+included), `artifact_not_verified` or `not_closed_checkout_mandate`, and `policy.unmet` lists `context`. As a pinned
+producer set implies `require_producer` (§5), a key given asks for the business's signature on every UCP checkout of the
+pack: each other entry of §16.2 with `merchant_key_not_given` gets, after the names given, a check `failed` with that
+reason, and `policy.unmet` lists `context`. A JWK that is empty, not an object or has a private member is a caller's
+error.
 
 ### 16.4 `payments`
 

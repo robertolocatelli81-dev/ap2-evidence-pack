@@ -3663,6 +3663,10 @@ def check_context(context: Dict, art_results: List[Dict], verified_arts: List[Di
         u = of_mandate.get(name) or {"state": None, "reason": "not_closed_checkout_mandate" if name in by_name else "artifact_not_verified"}
         ok = u["state"] == "verified"
         checks.append({"artifact": name, "check": "ucp_binding", "state": "verified" if ok else "failed", "reason": u["reason"]})
+    if context.get("ucp_merchant_keys"):   # SPEC §16.3: a key given asks for the business's signature on every UCP checkout
+        for u in sorted(ucp, key=lambda x: x["mandate"]):
+            if u["mandate"] not in context["ucp_merchant_keys"] and u["reason"] == "merchant_key_not_given":
+                checks.append({"artifact": u["mandate"], "check": "ucp_binding", "state": "failed", "reason": u["reason"]})
     if "at" in context:
         at = context["at"]
         for r in art_results:

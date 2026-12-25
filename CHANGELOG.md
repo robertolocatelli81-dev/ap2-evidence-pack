@@ -15,7 +15,8 @@ The UCP nested binding of a closed checkout mandate (SPEC §16, sources read on 
 - `verify --ucp-merchant-key NAME=FILE` (library: `context.ucp_merchant_keys`; reference only): under the business's ES256
   key both its signatures are checked, the second over the RFC 8785 form of the checkout without `ap2`
   (`merchant_signature_invalid`, `merchant_authorization_invalid`); a mandate that is not `verified` is
-  `policy.unmet` `context`.
+  `policy.unmet` `context`. A key given asks for that signature on every UCP checkout of the pack: one without its key
+  is `failed`, `merchant_key_not_given`, and the pack is not `valid` (SPEC §16.3).
 - `payments`: the check `ucp_binding` on a UCP checkout. Without `--merchant-key` it is `not_evaluated`, so `met` is false
   where 1.14.0 could say true; other checkouts are judged as before.
 - Measured on the six vectors of vishkaty/ucp-conformance (MIT, copied in `spec/vectors/ucp_conformance/`): 1.14.0 accepts

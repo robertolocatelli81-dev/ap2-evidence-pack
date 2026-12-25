@@ -130,6 +130,24 @@ class ThirdPartyVectors(Base):
         self.assertEqual((r["valid"], r["ucp_binding"], r["context"]["met"]),
                          (True, [{"mandate": "m.1", "state": "verified", "reason": None, "kid": "merchant-2026"}], True))
 
+    def test_a_key_given_for_one_checkout_asks_for_all(self):
+        """SPEC §16.3: an honest checkout and one with the terms changed, the key given only for the honest one: the
+        other is a failed check (merchant_key_not_given) and the pack is not valid; with both keys it is contradicted."""
+        good, bad = _load("nested_ucp.valid"), _load("nested_ucp.tampered_terms")
+        out = os.path.join(self.d, "two.json")
+        with mock.patch.object(ap2, "ucp_bindings", lambda *a: []):   # a producer that does not follow §16
+            ap2.build_evidence([{"name": "a", "sd_jwt": good["wire"]}, {"name": "b", "sd_jwt": bad["wire"]}], out,
+                               keys={"a": _pub(good["user_public_jwk"]), "b": _pub(bad["user_public_jwk"])})
+        self.assertTrue(ap2.verify_evidence(out)["valid"])   # without any key: SPEC §16.5
+        r = ap2.verify_evidence(out, context={"ucp_merchant_keys": {"a.1": self.KEY}})
+        self.assertEqual((r["valid"], r["policy"]["unmet"]), (False, ["context"]))
+        self.assertEqual([(x["artifact"], x["state"], x["reason"]) for x in r["context"]["checks"]],
+                         [("a.1", "verified", None), ("b.1", "failed", "merchant_key_not_given")])
+        r = ap2.verify_evidence(out, context={"ucp_merchant_keys": {"a.1": self.KEY, "b.1": self.KEY}})
+        self.assertEqual([(u["mandate"], u["state"], u["reason"]) for u in r["ucp_binding"]],
+                         [("a.1", "verified", None), ("b.1", "contradicted", "merchant_authorization_invalid")])
+        self.assertFalse(r["valid"])
+
     def test_the_fifteen_altered_copies_are_refused(self):
         n = 0
         chains = {name: _load(name) for name in VALID}
@@ -445,7 +463,11 @@ class Generated(Base):
         self.assertEqual(_js(self, out)[1]["ucp_binding"], res["ucp_binding"])
         r = ap2.verify_evidence(out, context={"ucp_merchant_keys": {"a.1": self.mkey}})
         self.assertEqual([(u["mandate"], u["state"]) for u in r["ucp_binding"]], [("a.1", "verified"), ("c.1", "not_evaluated")])
-        self.assertTrue(r["valid"])
+        # a key given asks for the business's signature on every UCP checkout of the pack (SPEC §16.3): c.1 has none
+        self.assertFalse(r["valid"])
+        self.assertEqual(r["policy"]["unmet"], ["context"])
+        self.assertEqual([(x["artifact"], x["state"], x["reason"]) for x in r["context"]["checks"]],
+                         [("a.1", "verified", None), ("c.1", "failed", "merchant_key_not_given")])
         r = ap2.verify_evidence(out, context={"ucp_merchant_keys": {"c.1": self.mkey, "b.1": self.mkey, "a.1": self.mkey}})   # the checks by name, whatever the order given
         self.assertEqual([(x["artifact"], x["state"]) for x in r["context"]["checks"]], [("a.1", "verified"), ("b.1", "failed"), ("c.1", "verified")])
         # the mandate as the payload itself (SPEC §11.1), no chain
