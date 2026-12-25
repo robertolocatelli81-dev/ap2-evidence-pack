@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.15.0 — unreleased
+## 1.15.0 — 2026-12-26
 
 The UCP nested binding of a closed checkout mandate (SPEC §16, sources read on 2026-12-25). A pack that 1.14.0 called
 `valid` can be refused; the format of a pack is unchanged.

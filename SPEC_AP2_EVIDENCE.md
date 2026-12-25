@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright 2026 Roberto Locatelli -->
 
-# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.15.0 (2026-12-25, unreleased)
+# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.15.0 (2026-12-26)
 
 > Revision 1.15.0 (2026-12-25; UCP, AP2 and the IETF draft read that day, versions in §16): §16 (new), the UCP nested
 > binding — a closed checkout mandate whose `checkout_jwt` holds a UCP checkout must hold the business's
