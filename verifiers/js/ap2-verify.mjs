@@ -57,7 +57,7 @@ function integralLiteral(m) {
 // 1.7.2 (SPEC §3.1): null = the default (a literal with a fraction or an exponent in a token is that artifact's error); an
 // array = acceptIntegralFloats was asked: an integral one is read as its integer and its text recorded here.
 let INTEGRAL_READ = null;
-function parseStrict(text, inToken = false) {
+function parseStrict(text, inToken = false, decimals = false) {   // decimals: 1.15.0 (SPEC §16.1), the payload of a UCP checkout_jwt
   let i = 0, depth = 0;
   const ws = () => { while (i < text.length && " \t\n\r".includes(text[i])) i++; };
   const err = (m) => { throw new Refused(m + " at " + i); };
@@ -82,6 +82,7 @@ function parseStrict(text, inToken = false) {
     if (c === '"') return str();
     if (text.startsWith("true", i)) { i += 4; return true; } if (text.startsWith("false", i)) { i += 5; return false; } if (text.startsWith("null", i)) { i += 4; return null; }
     const m = /^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?/.exec(text.slice(i)); if (!m) err("value");
+    if (decimals && (m[2] || m[3])) { const d = Number(m[0]); if (!Number.isFinite(d)) err("a number outside binary64"); i += m[0].length; return d; }
     if (m[2] || m[3]) { if (!inToken) err("float " + m[0]); const shown = m[0].length <= 30 ? m[0] : m[0].slice(0, 30) + "…";
       const v = integralLiteral(m); if (v === null) err("float " + shown + " in the SD-JWT: not an integer within +/-(2^53-1)");   // 1.9.0: said first, also without the option (which does not read it)
       if (INTEGRAL_READ === null) err("float " + shown + " in the SD-JWT needs accept_integral_floats"); INTEGRAL_READ.push(shown); i += m[0].length; return v; }
@@ -106,7 +107,7 @@ const HONEST_SCOPE_SHA256_1_0 = "431877e44b759e99d306f79dd52739f08bd94bc05d70a6a
 const B64URL = /^[A-Za-z0-9_-]+$/;
 function b64uDecode(s) { if (typeof s !== "string" || !s || !B64URL.test(s) || s.length % 4 === 1) throw new Refused("invalid base64url segment"); const raw = Buffer.from(s, "base64url"); if (b64u(raw) !== s) throw new Refused("non-canonical base64url"); return raw; }
 const b64Strict = (s) => { if (typeof s !== "string" || !s || s.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(s)) return null; const raw = Buffer.from(s, "base64"); return raw.toString("base64") === s ? raw : null; };
-function jsonOf(buf) { const t = UTF8.decode(buf); return parseStrict(t, true); }   // 1.7.2: the SD-JWT layer reads integral literals
+function jsonOf(buf, decimals = false) { const t = UTF8.decode(buf); return parseStrict(t, true, decimals); }   // 1.7.2: the SD-JWT layer reads integral literals
 
 // ---- SD-JWT ----
 function parseSdJwt(compact) {
@@ -499,6 +500,34 @@ function checkMandateType(declared, resolved, prevDeclared) {   // 1.12.0 — SP
   if (content.vct !== declared) throw new Refused("vct_mismatch: declared " + declared + ", the Mandate Content has " + JSON.stringify(content.vct).slice(0, 40) + " (SPEC §2.2)");
   if (prevDeclared !== null && prevDeclared !== undefined && (!prevDeclared.endsWith(".open.1") || prevDeclared.split(".")[1] !== declared.split(".")[1]))
     throw new Refused("mandate_type_chain: " + declared + " cannot follow " + prevDeclared + " (SPEC §2.2)");
+}
+// ---- UCP nested binding (SPEC §16, 1.15.0): the reference's ucp_binding without a merchant key, which this verifier does not take ----
+const UCP_ALGS = ["ES256", "ES384", "ES512", "EdDSA", "Ed25519"];
+function ucpBinding(content, hides) {
+  const cj = Object.hasOwn(content, "checkout_jwt") ? content.checkout_jwt : undefined; const end = (state, reason, more = {}) => ({ state, reason, ...more });
+  if (cj === undefined && hides) return end("not_evaluated", "undisclosed_digests");
+  let co = null; if (isStr(cj) && /^[\x00-\x7f]*$/.test(cj) && cj.split(".").length === 3) { try { co = jsonOf(b64uDecode(cj.split(".")[1]), true); } catch { co = null; } }
+  if (!isObj(co)) return end("not_evaluated", "checkout_jwt_malformed");
+  if (!Object.hasOwn(co, "ucp") && !Object.hasOwn(co, "ap2")) return end("not_evaluated", "not_ucp_checkout");
+  const hashHidden = !Object.hasOwn(content, "checkout_hash") && hides;
+  if (!hashHidden && content.checkout_hash !== b64u(sha256(Buffer.from(cj, "ascii")))) return end("contradicted", "checkout_hash_mismatch");
+  const ap2 = Object.hasOwn(co, "ap2") ? co.ap2 : {};
+  if (isObj(ap2) && !Object.hasOwn(ap2, "merchant_authorization")) return end("contradicted", "merchant_authorization_missing");
+  const auth = isObj(ap2) ? ap2.merchant_authorization : null; let header, ignored;
+  try {
+    const m = isStr(auth) ? /^([A-Za-z0-9_-]+)\.\.([A-Za-z0-9_-]+)$/.exec(auth) : null; if (m === null) throw new Refused("not a detached JWS");
+    header = jsonOf(b64uDecode(m[1])); b64uDecode(m[2]);
+    if (!isObj(header) || !["alg", "kid"].every((k) => Object.hasOwn(header, k) && isStr(header[k]) && header[k] !== "")) throw new Refused("alg and kid are required");
+    ignored = joseHeaderIgnored(header, "merchant_authorization").concat(Object.keys(ap2).filter((k) => k !== "merchant_authorization").sort(cmp).map((k) => "ap2." + k));
+  } catch { return end("contradicted", "merchant_authorization_malformed"); }
+  const more = { kid: header.kid, ...(ignored.length ? { ignored } : {}) };
+  if (!UCP_ALGS.includes(header.alg)) return end("contradicted", "merchant_authorization_alg_not_allowed", more);
+  return end("not_evaluated", hashHidden ? "undisclosed_digests" : "merchant_key_not_given", more);
+}
+function ucpBindings(arts) {
+  const out = []; for (const a of arts) { const content = mandateForm(a.resolved)[1];
+    if (isObj(content) && Object.hasOwn(content, "vct") && content.vct === "mandate.checkout.1") out.push({ mandate: a.name, ...ucpBinding(content, a.hidden.has(content)) }); }
+  return out;
 }
 function receiptReferences(arts) {   // 1.12.0 — SPEC §4.1, the reference's receipt_references: both definitions, never one chosen
   const byIssuerJwt = new Map(), bySdHash = new Map(); const add = (m, k, n) => { if (m.has(k)) m.get(k).push(n); else m.set(k, [n]); };
@@ -1306,7 +1335,7 @@ function verifyEvidenceInner(path, opts) {
       Object.assign(ignored, kb._ignored ?? {}); delete kb._ignored; const ign = {}; for (const k of Object.keys(ignored).sort(cmp)) if (ignored[k].length) ign[k] = ignored[k];   // SPEC §9.2: only the non-empty slots
       artResults.push({ name: a.name, signature_ok: sigOk, claims_match: claimsOk, kb_jwt: kb, provenance_class: a.key?.provenance_class, self_asserted: selfAsserted, ignored: ign, ...(prov.ident ? { x5c_leaf: prov.ident } : {}), ...(chainHop ? { chain_hop: chainHop } : {}), ...(mtChecked !== null ? { mandate_type: mtChecked } : {}), ...(statusRep ? { status: statusRep } : {}), ...(census.reserved ? { reserved_names_in_clear: { "...": census.reserved } } : {}) });
       allOk = allOk && sigOk && claimsOk && kb.verified !== false; forBindings.push({ name: a.name, compact: parsed.compact, resolved });
-      if (sigOk && claimsOk) verifiedArts.push({ name: a.name, compact: parsed.compact, resolved });   // 1.12.0 — SPEC §4.1
+      if (sigOk && claimsOk) verifiedArts.push({ name: a.name, compact: parsed.compact, resolved, hidden: census.hidden });   // 1.12.0 — SPEC §4.1
       if (sigOk && claimsOk && typeof a.name === "string") chainSeen.set(a.name, { compact: parsed.compact, resolved, mandateType: Object.hasOwn(a, "mandate_type") ? a.mandate_type : null });
     } catch (e) { artResults.push({ name: a?.name, error: String(e.message ?? e) }); allOk = false; }
     if (read0 !== null) artResults[artResults.length - 1].integral_literals_read = INTEGRAL_READ.slice(read0);
@@ -1364,14 +1393,15 @@ function verifyEvidenceInner(path, opts) {
   // 1.8.0 — SPEC §12.3: NB1-NB3. The upper bound is a TSA-VERIFIED genTime; this verifier cannot check a TSA signature
   // (no openssl), so it never has one: NB3 is at best not_evaluated:no_verified_time_anchor here (declared, as tsa_verified)
   const nbRep = "not_before" in ev ? checkNotBefore(ev.not_before, ev, artResults, null) : null;
+  const ucp = ucpBindings(verifiedArts);   // 1.15.0 — SPEC §16: always, no option turns it off
   const refs = receiptReferences(verifiedArts);   // 1.12.0 — SPEC §4.1: only when an artifact that verified carries `reference`
   return { digest_ok: digestOk, artifacts: artResults, producer_signatures: producer, pq_protected: producer.pq_protected ?? false, bindings_ok: bindingsOk, ...(notRecorded !== null && notRecorded.length ? { bindings_not_recorded: notRecorded } : {}), rfc3161: rfc, anchors: anchorResults, anchors_verified: anchorsVerified, provenance_classes: classes,
     // r10: ANY — one reconciled artifact must not clear the flag for the others; r7: a label alone never clears it,
     // a missing class is a refusal; r8: this verifier cannot validate x5c chains, so chain_verified is always null (declared)
     self_asserted_only: artResults.length === 0 || artResults.some((r) => r.self_asserted !== false), chain_verified: null, policy_ok: policyOk,
-    valid: Boolean(artResults.length && digestOk && allOk && bindingsOk && rfc.verified !== false && policyOk && (nbRep === null || nbRep.state !== "failed")), honest_scope: ev.honest_scope ?? null,
+    valid: Boolean(artResults.length && digestOk && allOk && bindingsOk && rfc.verified !== false && policyOk && (nbRep === null || nbRep.state !== "failed") && ucp.every((u) => u.state !== "contradicted")), honest_scope: ev.honest_scope ?? null,
     admission: "admitted", refusal_class: null, states_vocabulary: STATES_VOCABULARY, states, policy: { met: unmet.length === 0, unmet: POLICY_UNMET.filter((u) => unmet.includes(u)), ...(bindingMissing ? { require_binding_missing: bindingMissing } : {}) },
-    mldsa_backend: HAVE_MLDSA, ...(nbRep === null ? {} : { not_before: nbRep }), ...(refs.length ? { receipt_references: refs } : {}),
+    mldsa_backend: HAVE_MLDSA, ...(nbRep === null ? {} : { not_before: nbRep }), ...(ucp.length ? { ucp_binding: ucp } : {}), ...(refs.length ? { receipt_references: refs } : {}),
     ...(tsaCertBytes ? { tsa_cert_sha256: createHash("sha256").update(tsaCertBytes).digest("hex") } : {}) };   // 1.10.0 — SPEC §6.9: of the bytes the check read
 }
 // ---- payment evaluation (SPEC §14, 1.12.0): the reference's evaluate_payments, rule for rule ----
@@ -1539,6 +1569,8 @@ function evalCheckout(o, c, res, hidden) {   // the reference's _eval_checkout
     else r("checkout_jwt", "checkout_jwt", "verified", "merchant_signature_not_verified");
     if (!Object.hasOwn(c, "checkout_hash") && hidden.has(c)) r("checkout_hash", "checkout_hash", "not_evaluated", "undisclosed_digests");
     else if (c.checkout_hash !== b64u(sha256(Buffer.from(cj, "ascii")))) r("checkout_hash", "checkout_hash", "contradicted", "checkout_hash_mismatch");
+    const u = ucpBinding(c, hidden.has(c));   // 1.15.0 — SPEC §16.4
+    if (!["not_ucp_checkout", "checkout_jwt_malformed"].includes(u.reason)) r("ucp_binding", "checkout_jwt", u.state, u.reason);
   }
   const cons = o.constraints;
   if (!Array.isArray(cons)) { r("constraints", "constraints", "contradicted", "constraints_malformed"); return; }

@@ -279,6 +279,7 @@ def run(cmd, path, flags):
                json.dumps(r.get("bindings_not_recorded"), sort_keys=True),   # 1.9.0 — SPEC §4: found over the issuer JWT, not recorded
                # 1.12.0 — SPEC §2.2: each artifact's checked mandate_type, or the reason of its error
                tuple(_reason_head(a["error"]) if "error" in a else a.get("mandate_type") for a in (r.get("artifacts") or [])),
+               json.dumps(r.get("ucp_binding"), sort_keys=True),   # 1.15.0 — SPEC §16
                json.dumps(r.get("receipt_references"), sort_keys=True),   # 1.12.0 — SPEC §4.1: both definitions of `reference`
                # 1.12.0 — SPEC §2.3: each artifact's status at the snapshot's time (or not captured), or the reason of its error
                tuple(_reason_head(a["error"]) if "error" in a else json.dumps(a.get("status"), sort_keys=True) for a in (r.get("artifacts") or [])))

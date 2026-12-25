@@ -79,6 +79,20 @@
       "why": "IT-Wallet remote flow, transaction_data and transaction_data_hashes in the KB-JWT (SPEC §15.2)"
     },
     {
+      "id": "ucp-ap2-mandates",
+      "kind": "github-commit",
+      "ref": "Universal-Commerce-Protocol/ucp@main:docs/specification/payment/extensions/ap2-mandates.md",
+      "pinned": "75a2c38cf66833b442cdcf356db07edd091dc26b",
+      "why": "UCP, the AP2 Mandates extension: the nested binding of a checkout mandate (SPEC §16)"
+    },
+    {
+      "id": "ucp-conformance-ap2-vectors",
+      "kind": "github-commit",
+      "ref": "vishkaty/ucp-conformance@main:conformance/selfcheck/fixtures/ap2/golden",
+      "pinned": "0d8ec8f8d56f54f67ed94343afe56899e9924048",
+      "why": "the third-party chains copied in spec/vectors/ucp_conformance (SPEC §16)"
+    },
+    {
       "id": "iso4217-list-one",
       "kind": "url-sha256",
       "ref": "https://www.six-group.com/dam/download/financial-information/data-center/iso-currrency/lists/list-one.xml",

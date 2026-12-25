@@ -58,7 +58,8 @@ REASONS = {"digest_mismatch", "artifact_invalid", "binding_mismatch", "kb_signat
            "key_purpose_not_signing"}     # 1.10.0 — SPEC §6 step 7, §6.9: issuer_identity, a leaf not issued for signing
 UNMET = ("require_producer", "require_pq", "require_anchor", "min_anchors", "trusted_producer_keys", "trust_set_complete")
 REPORT_KEYS = {"ignored", "refused",
-               "errors", "mandate_types", "statuses", "receipt_references", "payments"}   # 1.12.0 — SPEC §7
+               "errors", "mandate_types", "statuses", "receipt_references", "payments",   # 1.12.0 — SPEC §7
+               "ucp_binding"}   # 1.15.0 — SPEC §16.2
 NORMATIVE_KEYS = {"valid", "digest_ok", "bindings_ok", "policy_ok", "pq_protected", "producer_present", "producer_ok",
                   "producer_trusted", "rfc3161_claimed", "rfc3161_verified", "self_asserted_only", "anchors_verified"}
 BACKENDS = {"ml-dsa-65": lambda: bool(sigsuite.MLDSA_AVAILABLE)}
@@ -127,7 +128,7 @@ def check_expected(exp, name: str, vdir: str = None) -> None:
         raise VectorSetError(f"{name}: normative must carry all twelve fields, missing {sorted(NORMATIVE_KEYS - set(exp['normative']))}")
     if "report" in exp:
         closed(exp["report"], REPORT_KEYS, "report")
-        for k in ("errors", "mandate_types", "statuses", "receipt_references"):
+        for k in ("errors", "mandate_types", "statuses", "receipt_references", "ucp_binding"):
             if k in exp["report"] and not isinstance(exp["report"][k], list):
                 raise VectorSetError(f"{name}: report.{k} must be a list (SPEC §7)")
         if "payments" in exp["report"]:
@@ -195,7 +196,7 @@ def reported(r: dict, payments=None) -> dict:
     """1.12.0 — SPEC §7: the members of a receipt the new `report` keys of an expected file state."""
     arts = r.get("artifacts") or []
     return {"errors": [error_reason(a.get("error")) for a in arts], "mandate_types": [a.get("mandate_type") for a in arts],
-            "statuses": [a.get("status") for a in arts], "receipt_references": r.get("receipt_references"),
+            "statuses": [a.get("status") for a in arts], "receipt_references": r.get("receipt_references"), "ucp_binding": r.get("ucp_binding"),
             "payments": None if payments is None else {k: payments.get(k) for k in ("evaluations", "budgets", "met")}}
 
 

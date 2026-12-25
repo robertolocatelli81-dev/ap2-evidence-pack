@@ -10,8 +10,8 @@ pinned, and a pinned set that holds none of the pack's keys — and every receip
 
   C1  no `contradicted` reason without a check that ran and failed (each reason is tied to the field that measured it);
   C2  no `verified` subject with a check that did not run (a TSA not checked, no pins, no trust anchor, a KB-JWT unknown);
-  C3  `valid` == admitted AND no subject but issuer_identity contradicted AND no producer entry SKIP AND policy.met — the
-      equation of SPEC §6.9. The equation pre-registered in the design (every subject, no SKIP clause) is counted too:
+  C3  `valid` == admitted AND no subject but issuer_identity contradicted AND no producer entry SKIP AND policy.met,
+      AND `not_before` not failed AND no `ucp_binding` contradicted (1.15.0) — the equation of SPEC §6.9. The equation pre-registered in the design (every subject, no SKIP clause) is counted too:
       its failures are REPORTED, they are what SPEC §6.9 corrects;
   C4  pins: a pinned set never creates or removes a contradiction; a set that holds none of the keys never yields a
       `verified` producer signature; pinning the right keys never lowers the producer state;
@@ -116,6 +116,7 @@ def check_receipt(r: dict, kw: dict, bind_match=None) -> list:
     contradicted = {n for n, s in st.items() if s["state"] == "contradicted"}
     skip = any(s.get("status") == "SKIP" for s in sigs)
     eq = (not (contradicted - {"issuer_identity"})) and not skip and r["policy"]["met"]
+    eq = eq and (r.get("not_before") or {}).get("state") != "failed" and all(u["state"] != "contradicted" for u in r.get("ucp_binding") or [])   # 1.15.0
     if eq != r["valid"]:
         v.append(f"C3 valid={r['valid']} but the equation gives {eq}")
     return v

@@ -37,6 +37,10 @@ Third-party material in this repository, not under the copyright above:
   the SIX website is protected by copyright law. Consequently, presentations, brochures, flyers, graphics, texts,
   designs, charts, etc., may not be reproduced or reused in any way or used for commercial purposes." So the list is
   read where SIX serves it and nothing of it is copied here: SOURCES.json holds its sha256 and its date.
+- spec/vectors/ucp_conformance/ (1.15.0): six AP2/UCP chains of vishkaty/ucp-conformance (commit
+  b9de3f755c0bbd4d6707e01a4c24b9170cf45186), Copyright (c) 2026 UCP Conformance Contributors, MIT, copied verbatim with
+  their LICENSE; the four spec/vectors/ap2/ucp_* vectors carry the checkout of one of them. SPEC §16 quotes a sentence of
+  the Universal Commerce Protocol specification (Apache-2.0); no file of it is copied.
 ap2_nucleo/ (1.13.0) is an unmodified copy of omega-nucleo-comune 0.9.0 (commit ff5f0e4, tag v0.9.0, Apache-2.0, same
 author; 0.7.0, commit c4f8a55, in 1.13.0), made by its nucleo_sync.py; its LICENSE, NOTICE and NUCLEO_MANIFEST.json (every
 file by SHA-256) are in that directory. ap2_evidence.py uses its weak_token_signature, and from 1.14.0 its LOOSE,

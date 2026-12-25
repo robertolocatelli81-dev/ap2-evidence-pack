@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.15.0 — unreleased
+
+The UCP nested binding of a closed checkout mandate (SPEC §16, sources read on 2026-12-25). A pack that 1.14.0 called
+`valid` can be refused; the format of a pack is unchanged.
+
+- `build` and `verify`, both verifiers: a closed AP2 checkout mandate whose `checkout_jwt` holds a UCP checkout must hold
+  the business's `ap2.merchant_authorization` (UCP v2026-08-25: "The checkout mandate **MUST** contain the full checkout
+  response including the `ap2.merchant_authorization` field"), and `checkout_hash` must be the hash of that
+  `checkout_jwt`. Up to 1.14.0 `build` and `verify` looked at neither. New receipt member `ucp_binding`, one entry for each
+  closed checkout mandate, always made; `checkout_hash_mismatch`, `merchant_authorization_missing`,
+  `merchant_authorization_malformed` and `merchant_authorization_alg_not_allowed` need no key and make the pack not `valid`.
+- `verify --ucp-merchant-key NAME=FILE` (library: `context.ucp_merchant_keys`; reference only): under the business's ES256
+  key both its signatures are checked, the second over the RFC 8785 form of the checkout without `ap2`
+  (`merchant_signature_invalid`, `merchant_authorization_invalid`); a mandate that is not `verified` is
+  `policy.unmet` `context`.
+- `payments`: the check `ucp_binding` on a UCP checkout. Without `--merchant-key` it is `not_evaluated`, so `met` is false
+  where 1.14.0 could say true; other checkouts are judged as before.
+- Measured on the six vectors of vishkaty/ucp-conformance (MIT, copied in `spec/vectors/ucp_conformance/`): 1.14.0 accepts
+  the three nested negatives; now two are refused without a key and the third (terms changed after the business signed)
+  under the key; the three valid chains are accepted and 15 of 15 altered copies refused, as before.
+- SPEC §6.9: the equation of `valid` names the two receipt members beside the five states, `ucp_binding` and `not_before`
+  (the second has decided `valid` since 1.8.0, §12.3, and was not in the equation); `verifiers/states_controls.py` checks it.
+- Not checked, and said in SPEC §16.5: the terms of the business's session, where its key comes from, ES384, ES512 and
+  EdDSA (`not_evaluated`), and any key in the JavaScript verifier.
+- Conformance set: 94 vectors (+ 4, `make_vectors_1150.py`).
+- CI: the macOS cells are a job of their own, `tests-macos`, at most five at a time.
+
 ## 1.14.0 — 2026-12-22
 
 Security: every key of a TSA path and of an x5c chain, and the digests of 224 bits of a TSA token's signature, have a

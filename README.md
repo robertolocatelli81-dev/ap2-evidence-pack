@@ -46,7 +46,7 @@ Mandate token of AP2's documentation (google-agentic-commerce/AP2 at `e1ea56d`, 
 `test_ap2_restriction.py`):
 
 ```bash
-pip install ap2-evidence-pack==1.14.0
+pip install ap2-evidence-pack==1.14.0   # the latest release; this tree is 1.15.0, unreleased
 git clone --depth 1 https://github.com/robertolocatelli81-dev/ap2-evidence-pack && cd ap2-evidence-pack/spec/vectors/beacon
 python3 -c "import json, ap2_nist_beacon as B; L=lambda f: json.load(open(f))['pulse']; c=open('cert_chain2.pem').read(); [print(B.verify_pair(L(a), L(b), c, B.PINNED)['reason'] or 'verified', a) for a, b in (('chain2_2030310.json', 'chain2_2030309.json'), ('chain2_2030309.json', 'chain2_2030310.json'))]"
 cd ../../.. && python3 -c "import base64, json, ap2_evidence as A, test_ap2_restriction as T; h = json.loads(base64.urlsafe_b64decode(T.AP2_PAY_OPEN.split('.')[0] + '==')); print(h); print(A.check_jose_header(h, 'example+sd-jwt', ['ES256'])); print(A.check_jose_profile(h, 'sd-jwt-vc', ['ES256']))"
@@ -264,6 +264,30 @@ not here: the JavaScript verifier has none of these options; spend made before t
 `aud`, `nonce` and the time; an IT-Wallet trust chain (the issuer's key is the one given with `--key` or an `x5c` chain
 under `--trust-anchor`); mdoc presentations.
 
+## UCP nested binding (SPEC §16, 1.15.0)
+
+A closed AP2 checkout mandate made for a UCP checkout must hold the checkout the business signed: `checkout_hash` names the
+`checkout_jwt`, and inside it `ap2.merchant_authorization` is the business's detached JWS over the rest of the checkout.
+Up to 1.14.0 only the chain around it was checked.
+
+```bash
+python3 ap2_evidence.py verify pack.json   # always checked, as far as no key is needed
+python3 ap2_evidence.py verify pack.json --ucp-merchant-key checkout.1=merchant_pub.json   # and both signatures of the business
+```
+
+- The receipt carries `ucp_binding`, one entry for each closed checkout mandate, with its state and reason. No option turns
+  it off.
+- Refused without a key, by `build` and by both verifiers: a wrong `checkout_hash`, a missing or malformed authorization, an
+  algorithm UCP and AP2 do not name.
+- Refused under the business's ES256 public key: a `checkout_jwt` or an authorization that key did not sign, so any term
+  changed afterwards. Without the key the entry says `merchant_key_not_given`, and the pack can be `valid`.
+
+Measured on 2026-12-25 on the six vectors of vishkaty/ucp-conformance: 1.14.0 accepts all six; this tree accepts the three
+valid chains, refuses two of the three nested negatives without a key and the third under the key, each with its reason, and
+refuses 15 of 15 altered copies of the valid chains, as 1.14.0 did. What is not here: the comparison with the terms of the
+business's session; where the key comes from (`/.well-known/ucp` is not read, and the key is not sealed in the pack); ES384,
+ES512 and EdDSA (`not_evaluated`); the UCP schema; the JavaScript verifier takes no key.
+
 ## Restriction record (1.7.0, SPEC §11)
 
 AP2 at `e1ea56d` has no way to restrict or revoke a mandate once issued. SPEC §11 defines this repository's own profile
@@ -389,8 +413,8 @@ python3 spec/vectors/ap2/run_ap2_conformance.py   # exit 0 = conformant
 
 | Implementation | Runtime / deps | Status |
 |---|---|---|
-| `ap2_evidence.py` | Python 3 + `cryptography`; `openssl` for `--tsa-cert` / `--trust-anchor` | reference — conformant 90/90 (1.12.0); ACVP ML-DSA-65 sigVer 15/15 |
-| `verifiers/js/ap2-verify.mjs` | Node with OpenSSL ≥ 3.5 for ML-DSA-65 (measured: Node 22.23.2 / OpenSSL 3.5.7 locally, Node 24 in CI), `node:crypto` only; on an older build ML-DSA-65 is SKIP = incomplete, never a pass, and the ML-DSA vectors are not measured (the JS conformance test skips, it does not pass); no TSA signature check — `tsa_verified` null, `time_anchor` `instrument_failure`; no x5c chain validation — `--trust-anchor` is a usage error (1.6.0) | independent — conformant on 83/90 (1.12.0) on every normative field, the `report` and the `states` block, through `run_ap2_conformance.run(verify_fn=…, payments_fn=…)` (`test_ap2_conformance.py`); the 7 vectors whose `requires` lists openssl are SKIP (1.6.0: the five under `tsa_cert` / `trust_anchor`, and `anchor_invalid`, which the differential oracle runs in both verifiers; 1.10.0: `issuer_x5c_key_purpose_not_signing`) |
+| `ap2_evidence.py` | Python 3 + `cryptography`; `openssl` for `--tsa-cert` / `--trust-anchor` | reference — conformant 94/94 (1.15.0); ACVP ML-DSA-65 sigVer 15/15 |
+| `verifiers/js/ap2-verify.mjs` | Node with OpenSSL ≥ 3.5 for ML-DSA-65 (measured: Node 22.23.2 / OpenSSL 3.5.7 locally, Node 24 in CI), `node:crypto` only; on an older build ML-DSA-65 is SKIP = incomplete, never a pass, and the ML-DSA vectors are not measured (the JS conformance test skips, it does not pass); no TSA signature check — `tsa_verified` null, `time_anchor` `instrument_failure`; no x5c chain validation — `--trust-anchor` is a usage error (1.6.0) | independent — conformant on 87/94 (1.15.0) on every normative field, the `report` and the `states` block, through `run_ap2_conformance.run(verify_fn=…, payments_fn=…)` (`test_ap2_conformance.py`); the 7 vectors whose `requires` lists openssl are SKIP (1.6.0: the five under `tsa_cert` / `trust_anchor`, and `anchor_invalid`, which the differential oracle runs in both verifiers; 1.10.0: `issuer_x5c_key_purpose_not_signing`) |
 
 **Closed schema (1.4.0, SPEC §9; 1.4.1).** Measured on 1.3.0 on 2026-10-10: a key nobody had defined, written inside
 `rfc3161_timestamp`, `producer_signatures` or a `signatures[i]` entry, was `valid: true` in both verifiers with nothing in
@@ -692,6 +716,7 @@ python3 test_ap2_issuer_mldsa.py       # 1.12.0: SPEC §2.4, RFC 9964 Appendix A
 python3 test_ap2_receipt_reference.py  # 1.12.0: SPEC §4.1, the two definitions of a receipt's reference, both verifiers
 python3 test_ap2_payments.py           # 1.12.0: SPEC §14, every receipt of the reference compared with the JS verifier's
 python3 test_ap2_context.py            # 1.13.0: SPEC §15, the transaction context, transaction_data, one transaction (red on commit 4daa063, before §15)
+python3 test_ap2_ucp_binding.py        # 1.15.0: SPEC §16, the UCP nested binding, third-party vectors and generated checkouts, both verifiers (red on 1.14.0)
 python3 test_ap2_restriction.py        # 1.7.0: SPEC §11, the restriction record profile (the two open mandates of AP2's documentation, decoded verbatim)
 python3 test_ap2_chains.py             # 1.9.0: AP2 chains `~~`, receipts over the issuer JWT, --require-binding — goodmeta vectors, AP2 SDK chains, 400 generated chains, the hop rules in both verifiers, both verifiers (red on 1.8.x)
 python3 test_ap2_ed25519_order.py     # 1.13.0: SPEC §5, an Ed25519 key of mixed order or an R of small order is a FAIL in both verifiers
@@ -732,6 +757,9 @@ Other people's work this repository uses or learned from, each under its own lic
   whose independent reader written from SPEC_AP2_EVIDENCE.md alone (comment of 2026-09-06) named the places where the
   text, not the reader, decided the answer (the RFC 3161 trust root among them); the `anchors` list of SPEC §3.3 (1.5.0) answers giskard09's point that a pack could carry one commitment and a
   nested one was silently ignored (comment of 2026-10-11).
+
+Vectors copied for SPEC §16: six AP2/UCP chains of vishkaty/ucp-conformance (MIT) in `spec/vectors/ucp_conformance/`; the rule
+is the Universal Commerce Protocol's (Apache-2.0).
 
 Third-party vectors read for SPEC §15.4 (not copied here): lifst-coder/ap2-evidence (Apache-2.0), which re-wraps vectors of
 goodmeta/ap2-conformance (Apache-2.0), NagaYu/kya-bench (Apache-2.0) and cuichangquan/ap2-mandate-verifier (MIT).

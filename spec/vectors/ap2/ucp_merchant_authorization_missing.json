@@ -1,0 +1,104 @@
+{
+ "artifacts": [
+  {
+   "header": {
+    "alg": "ES256",
+    "typ": "ap2-mandate+sd-jwt"
+   },
+   "kb_jwt": {
+    "present": false
+   },
+   "key": {
+    "jwk": {
+     "crv": "P-256",
+     "kty": "EC",
+     "x": "9VgXQx_CNvvZ0ES24MbN1fNQo614wk_PVx5CNZT5DxU",
+     "y": "XJ1jCU9wdOIkPSaYzmEGIbMkB7aooRsYFLNrG3A7wvQ"
+    },
+    "note": "key material supplied by the caller (caller vouches); the caller's choice is the policy, whatever the header carries",
+    "provenance_class": "supplied"
+   },
+   "name": "c.0",
+   "resolved_claims": {
+    "delegate_payload": [
+     {
+      "cnf": {
+       "jwk": {
+        "crv": "P-256",
+        "kty": "EC",
+        "x": "OLLMyWkPutvwuRy1Iuhoe1AYyIZuJ33FFV7YYsJP9ZY",
+        "y": "UsapY5X5rQfLQ5BC3DHcNhdE0jIg4-12C8DRppviKLc"
+       }
+      },
+      "constraints": [],
+      "vct": "mandate.checkout.open.1"
+     }
+    ],
+    "iat": 1767225600,
+    "iss": "user"
+   },
+   "sd_jwt_compact": "eyJhbGciOiAiRVMyNTYiLCAidHlwIjogImFwMi1tYW5kYXRlK3NkLWp3dCJ9.eyJpc3MiOiAidXNlciIsICJpYXQiOiAxNzY3MjI1NjAwLCAiZGVsZWdhdGVfcGF5bG9hZCI6IFt7Ii4uLiI6ICIwc0EzNVI3REpfeDZ6a1NIMzNNVkZoVkVKcmY5VjJlUUNRX1NiTVVmZVlnIn1dLCAiX3NkX2FsZyI6ICJzaGEtMjU2In0.QruJ-8JFVFxrCpEv5Y9WztTWQP00oHw2LsLA_lxT0zPipgqrckldFWScysoJhIHOSkLt_gN5TueAfZztmWJOvQ~WyJETXk3UzVFZmo4VSIsIHsidmN0IjogIm1hbmRhdGUuY2hlY2tvdXQub3Blbi4xIiwgImNvbnN0cmFpbnRzIjogW10sICJjbmYiOiB7Imp3ayI6IHsia3R5IjogIkVDIiwgImNydiI6ICJQLTI1NiIsICJ4IjogIk9MTE15V2tQdXR2d3VSeTFJdWhvZTFBWXlJWnVKMzNGRlY3WVlzSlA5WlkiLCAieSI6ICJVc2FwWTVYNXJRZkxRNUJDM0RIY05oZEUwaklnNC0xMkM4RFJwcHZpS0xjIn19fV0~",
+   "verified_at_build": {
+    "disclosures_ok": true,
+    "signature_ok": true
+   }
+  },
+  {
+   "header": {
+    "alg": "ES256",
+    "typ": "kb+sd-jwt"
+   },
+   "kb_jwt": {
+    "present": false
+   },
+   "key": {
+    "chain_from": "c.0",
+    "jwk": {
+     "crv": "P-256",
+     "kty": "EC",
+     "x": "OLLMyWkPutvwuRy1Iuhoe1AYyIZuJ33FFV7YYsJP9ZY",
+     "y": "UsapY5X5rQfLQ5BC3DHcNhdE0jIg4-12C8DRppviKLc"
+    },
+    "note": "the cnf.jwk of the previous hop of this AP2 chain, an artifact of this pack (SPEC §2.1)",
+    "provenance_class": "chain_cnf"
+   },
+   "name": "c.1",
+   "resolved_claims": {
+    "aud": "merchant",
+    "delegate_payload": [
+     {
+      "checkout_hash": "n5-4-HCvdwURM26FAE-6zWqchfGJU1ucBeA96EaxHKc",
+      "checkout_jwt": "eyJhbGciOiJFUzI1NiIsImtpZCI6Im1lcmNoYW50XzIwMjYifQ.eyJjdXJyZW5jeSI6IlVTRCIsImlkIjoiY2hrX2FwMl9maXh0dXJlIiwibGluZV9pdGVtcyI6W3siaWQiOiJsaV8xIiwiaXRlbSI6eyJpZCI6InNrdV8xIiwicHJpY2UiOjEwMDAsInRpdGxlIjoiV2lkZ2V0In0sInF1YW50aXR5IjoyLCJ0b3RhbHMiOlt7ImFtb3VudCI6MjAwMCwiZGlzcGxheV90ZXh0IjoiU3VidG90YWwiLCJ0eXBlIjoic3VidG90YWwifV19XSwibGlua3MiOlt7InR5cGUiOiJ0ZXJtc19vZl9zZXJ2aWNlIiwidXJsIjoiaHR0cHM6Ly9tZXJjaGFudC5leGFtcGxlL3RvcyJ9LHsidHlwZSI6InByaXZhY3lfcG9saWN5IiwidXJsIjoiaHR0cHM6Ly9tZXJjaGFudC5leGFtcGxlL3ByaXZhY3kifV0sInN0YXR1cyI6InJlYWR5X2Zvcl9jb21wbGV0ZSIsInRvdGFscyI6W3siYW1vdW50IjoyMDAwLCJkaXNwbGF5X3RleHQiOiJTdWJ0b3RhbCIsInR5cGUiOiJzdWJ0b3RhbCJ9LHsiYW1vdW50IjotMzAwLCJkaXNwbGF5X3RleHQiOiJQcm9tbyIsInR5cGUiOiJkaXNjb3VudCJ9LHsiYW1vdW50IjoxMzYsImRpc3BsYXlfdGV4dCI6IlRheCIsInR5cGUiOiJ0YXgifSx7ImFtb3VudCI6MTgzNiwiZGlzcGxheV90ZXh0IjoiVG90YWwiLCJ0eXBlIjoidG90YWwifV0sInVjcCI6eyJjYXBhYmlsaXRpZXMiOnsiZGV2LnVjcC5zaG9wcGluZy5jaGVja291dCI6W3sic2NoZW1hIjoiaHR0cHM6Ly91Y3AuZGV2L3NjaGVtYXMvc2hvcHBpbmcvY2hlY2tvdXQuanNvbiIsInZlcnNpb24iOiIyMDI2LTA0LTA4In1dfSwicGF5bWVudF9oYW5kbGVycyI6eyJkZXYudWNwLnBheW1lbnRzLmNhcmQiOlt7ImlkIjoiaGFuZGxlcl9jYXJkXzEiLCJ2ZXJzaW9uIjoiMjAyNi0wNC0wOCJ9XX0sInZlcnNpb24iOiIyMDI2LTA0LTA4In19.xIAy11oyosD5_P4az4FEgdneDMa5_Jt9t5PPzDOaIBzdT9tSSQ65JgzvmZhgrgZlks_Ztj3FwLJDmeDhMNZ0kQ",
+      "vct": "mandate.checkout.1"
+     }
+    ],
+    "iat": 1767225601,
+    "iss": "user",
+    "nonce": "n",
+    "sd_hash": "5JD1QsozKj40aU8tszm9Ty7Uim6KlEJBseC9GW_xzGM"
+   },
+   "sd_jwt_compact": "eyJhbGciOiAiRVMyNTYiLCAidHlwIjogImtiK3NkLWp3dCJ9.eyJpc3MiOiAidXNlciIsICJpYXQiOiAxNzY3MjI1NjAxLCAiZGVsZWdhdGVfcGF5bG9hZCI6IFt7Ii4uLiI6ICJ2YVRZTG1VeVlkblo4V0NJVENDNHYzbEIydnoyWmZYclBpUVVBX18xbkE0In1dLCAiX3NkX2FsZyI6ICJzaGEtMjU2IiwgImF1ZCI6ICJtZXJjaGFudCIsICJub25jZSI6ICJuIiwgInNkX2hhc2giOiAiNUpEMVFzb3pLajQwYVU4dHN6bTlUeTdVaW02S2xFSkJzZUM5R1dfeHpHTSJ9.Gx84YyTb0fvUTqjhcb7EYp3mQP8eOLdY8E-IoQCiZdLUgpbwQzrlOdJCVnfD7kCOizc9UegF9by5rHwrW_O11Q~WyJuQ2lBbnVrT3lTZyIsIHsidmN0IjogIm1hbmRhdGUuY2hlY2tvdXQuMSIsICJjaGVja291dF9qd3QiOiAiZXlKaGJHY2lPaUpGVXpJMU5pSXNJbXRwWkNJNkltMWxjbU5vWVc1MFh6SXdNallpZlEuZXlKamRYSnlaVzVqZVNJNklsVlRSQ0lzSW1sa0lqb2lZMmhyWDJGd01sOW1hWGgwZFhKbElpd2liR2x1WlY5cGRHVnRjeUk2VzNzaWFXUWlPaUpzYVY4eElpd2lhWFJsYlNJNmV5SnBaQ0k2SW5OcmRWOHhJaXdpY0hKcFkyVWlPakV3TURBc0luUnBkR3hsSWpvaVYybGtaMlYwSW4wc0luRjFZVzUwYVhSNUlqb3lMQ0owYjNSaGJITWlPbHQ3SW1GdGIzVnVkQ0k2TWpBd01Dd2laR2x6Y0d4aGVWOTBaWGgwSWpvaVUzVmlkRzkwWVd3aUxDSjBlWEJsSWpvaWMzVmlkRzkwWVd3aWZWMTlYU3dpYkdsdWEzTWlPbHQ3SW5SNWNHVWlPaUowWlhKdGMxOXZabDl6WlhKMmFXTmxJaXdpZFhKc0lqb2lhSFIwY0hNNkx5OXRaWEpqYUdGdWRDNWxlR0Z0Y0d4bEwzUnZjeUo5TEhzaWRIbHdaU0k2SW5CeWFYWmhZM2xmY0c5c2FXTjVJaXdpZFhKc0lqb2lhSFIwY0hNNkx5OXRaWEpqYUdGdWRDNWxlR0Z0Y0d4bEwzQnlhWFpoWTNraWZWMHNJbk4wWVhSMWN5STZJbkpsWVdSNVgyWnZjbDlqYjIxd2JHVjBaU0lzSW5SdmRHRnNjeUk2VzNzaVlXMXZkVzUwSWpveU1EQXdMQ0prYVhOd2JHRjVYM1JsZUhRaU9pSlRkV0owYjNSaGJDSXNJblI1Y0dVaU9pSnpkV0owYjNSaGJDSjlMSHNpWVcxdmRXNTBJam90TXpBd0xDSmthWE53YkdGNVgzUmxlSFFpT2lKUWNtOXRieUlzSW5SNWNHVWlPaUprYVhOamIzVnVkQ0o5TEhzaVlXMXZkVzUwSWpveE16WXNJbVJwYzNCc1lYbGZkR1Y0ZENJNklsUmhlQ0lzSW5SNWNHVWlPaUowWVhnaWZTeDdJbUZ0YjNWdWRDSTZNVGd6Tml3aVpHbHpjR3hoZVY5MFpYaDBJam9pVkc5MFlXd2lMQ0owZVhCbElqb2lkRzkwWVd3aWZWMHNJblZqY0NJNmV5SmpZWEJoWW1sc2FYUnBaWE1pT25zaVpHVjJMblZqY0M1emFHOXdjR2x1Wnk1amFHVmphMjkxZENJNlczc2ljMk5vWlcxaElqb2lhSFIwY0hNNkx5OTFZM0F1WkdWMkwzTmphR1Z0WVhNdmMyaHZjSEJwYm1jdlkyaGxZMnR2ZFhRdWFuTnZiaUlzSW5abGNuTnBiMjRpT2lJeU1ESTJMVEEwTFRBNEluMWRmU3dpY0dGNWJXVnVkRjlvWVc1a2JHVnljeUk2ZXlKa1pYWXVkV053TG5CaGVXMWxiblJ6TG1OaGNtUWlPbHQ3SW1sa0lqb2lhR0Z1Wkd4bGNsOWpZWEprWHpFaUxDSjJaWEp6YVc5dUlqb2lNakF5Tmkwd05DMHdPQ0o5WFgwc0luWmxjbk5wYjI0aU9pSXlNREkyTFRBMExUQTRJbjE5LnhJQXkxMW95b3NENV9QNGF6NEZFZ2RuZURNYTVfSnQ5dDVQUHpET2FJQnpkVDl0U1NRNjVKZ3p2bVpoZ3JnWmxrc19adGozRndMSkRtZURoTU5aMGtRIiwgImNoZWNrb3V0X2hhc2giOiAibjUtNC1IQ3Zkd1VSTTI2RkFFLTZ6V3FjaGZHSlUxdWNCZUE5NkVheEhLYyJ9XQ~",
+   "verified_at_build": {
+    "disclosures_ok": true,
+    "signature_ok": true
+   }
+  }
+ ],
+ "bindings": [
+  {
+   "claim": "sd_hash",
+   "commits_to": "c.0",
+   "encoding": "b64url",
+   "in": "c.1"
+  }
+ ],
+ "created_utc": "2026-12-24T23:29:20Z",
+ "evidence_digest_sha256": "41aad364b56cff0881b790a8fa7c861f4c69e8d2d696515bf6292de37c712496",
+ "evidence_format": "ap2-evidence-pack/1.0",
+ "honest_scope": "Proves: these exact SD-JWT artifacts, with the snapshotted key material (see each key's provenance_class), verified at build time; the RFC 3161 token (if present) binds this digest to a TimeStampResp, and attests the TSA's clock only once the relying party has verified the TSA's signature (--tsa-cert): a self-issued token satisfies the binding alone. Does NOT prove the issuer authorised the key beyond what the provenance class states, does NOT confer eIDAS qualified-archive legal presumption, and does NOT by itself validate x5c chains to a trust anchor — that is an act of the relying party at verification time, with `--trust-anchor`, reported in `chain_verified` and in each artifact's `x5c_leaf` (SPEC §6.7): the x5c bytes are sealed inside the signed header, the validation RESULT never is — and never proves the truth of the recorded transaction itself. When a producer signature is present, it protects the SEALED CONTENT (the file minus the digest, the anchor block and the signatures themselves - so a removed or downgraded time anchor is caught only under a require-anchor policy), and authenticity ONLY for a relying party that has PINNED the producer public key out of band (an embedded key alone proves consistency, not authenticity), across the retention window (hybrid: a classical signature + FIPS-204 ML-DSA-65, surviving the quantum transition per NIST IR 8547); it does NOT retro-protect the underlying ES256 mandate signature - for the existed-before-a-quantum-adversary claim you still need a trusted time anchor (RFC 3161 / RFC 4998 renewal). 'valid' means each artifact verifies and the SEALED CONTENT is intact — NOT that the file as a whole is unaltered (the anchor block lies outside the digest), NOT that the mandates form a bound chain (read `bindings`) nor that self-asserted keys prove issuer identity (read `provenance_classes`/`self_asserted_only`). KB-JWT holder binding is verified when the issuer payload carries cnf.jwk; without cnf.jwk it is recorded as present-but-unverifiable, never painted green. KB-JWT aud/nonce/iat are RECORDED for the auditor, not validated — their expected values are transaction context this tool cannot know offline.",
+ "rfc3161_timestamp": {
+  "anchored": false,
+  "note": "no TSA provided"
+ },
+ "subject": "ap2 conformance vector (1.15.0)"
+}

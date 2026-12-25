@@ -349,7 +349,7 @@ class ExpectedContext(Base):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 ap2.verify_evidence(out, context=bad)
         self.assertGreater(refused, 80)
-        self.assertEqual(ap2.CONTEXT_KEYS, ("at", "aud", "nonce", "transaction_data"))
+        self.assertEqual(ap2.CONTEXT_KEYS, ("at", "aud", "nonce", "transaction_data", "ucp_merchant_keys"))
         self.assertEqual(ap2.POLICY_UNMET[-1], "context")
 
 

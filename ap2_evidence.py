@@ -75,6 +75,7 @@ for _pqc in ("pqcrypto", "ap2_pqcrypto"):        # the clone has pqcrypto/; the 
         sys.path.insert(0, os.path.join(_HERE, _pqc))
         break
 import sigsuite as _sigsuite  # noqa: E402  (crypto-agile hybrid classical + ML-DSA-65 producer signatures)
+from ap2_nucleo import canonical as _nucleo_canonical  # noqa: E402  (1.15.0: canonical_json_jcs, RFC 8785)
 from ap2_nucleo import files as _nucleo_files  # noqa: E402  (1.14.0: private_tmpdir)
 from ap2_nucleo import openssl as _nucleo_openssl  # noqa: E402  (1.13.0: the copy of omega-nucleo-comune, 0.9.0 from 1.14.0, beside this file)
 try:   # SPEC §12, 1.8.0: the NIST Beacon pulse check. A copy of this file without it (cryptovalid-opencore vendors
@@ -211,6 +212,14 @@ def _token_number(text: str):
     return v
 
 
+def _decimal(text: str) -> float:
+    """1.15.0 (SPEC §16.1): a number of a UCP checkout written with a fraction or an exponent, the binary64 value RFC 8785 canonicalises."""
+    v = float(text)
+    if v in (float("inf"), float("-inf")):
+        raise Ap2EvidenceError("a number outside binary64")
+    return v
+
+
 def _bounded_int(text: str) -> int:
     # 1.12.0: the length first (-9007199254740991 has 17 characters): int() of a long literal is refused past 4300 digits by
     # some Pythons, with another reason, and takes quadratic time on those that do not (3.9.13, 3.10.6: 3 million digits, 5 s)
@@ -270,17 +279,18 @@ def _has_lone_surrogate(text: str) -> bool:
     return False
 
 
-def loads_strict(text: str, token: bool = False):
+def loads_strict(text: str, token: bool = False, decimals: bool = False):
     """Strict JSON for the evidence file: no duplicate keys, no floats, integers within +/-(2^53-1), no NaN/Infinity,
     nesting <= 512 by linear pre-scan, no lone UTF-16 surrogate escape. Raises Ap2EvidenceError.
     `token=True` (1.7.2, SPEC §3.1): the JSON of an SD-JWT segment, where a literal with a fraction or an exponent whose
-    value is an integer within the range is read as that integer (`10.0` -> 10); any other such literal is refused."""
+    value is an integer within the range is read as that integer (`10.0` -> 10); any other such literal is refused.
+    `decimals=True` (1.15.0, SPEC §16.1): the payload of a UCP checkout_jwt, where such a literal is a number."""
     if _nesting_depth(text) > MAX_JSON_DEPTH:
         raise Ap2EvidenceError(f"json_too_deep: nesting exceeds {MAX_JSON_DEPTH}")
     if _has_lone_surrogate(text):
         raise Ap2EvidenceError("lone_surrogate: unpaired UTF-16 surrogate escape")
     try:
-        return json.loads(text, object_pairs_hook=_no_dup_pairs, parse_float=_token_number if token else _no_float,
+        return json.loads(text, object_pairs_hook=_no_dup_pairs, parse_float=_decimal if decimals else _token_number if token else _no_float,
                           parse_int=_bounded_int, parse_constant=_no_constant)
     except RecursionError as e:
         raise Ap2EvidenceError("json_too_deep") from e
@@ -370,7 +380,7 @@ def read_evidence_file(path: str):
 _B64URL = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
 
 
-def _loads_segment(raw: bytes, what: str):
+def _loads_segment(raw: bytes, what: str, decimals: bool = False):
     """JWT-level JSON (header, payload, disclosure, KB-JWT) under the SAME profile as the evidence file (SPEC §3.1): strict
     UTF-8, no BOM, no duplicate keys, no floats/NaN, bounded integers, bounded depth. 1.1.0 r2: the reference used
     `json.loads` here (last duplicate key wins, BOM skipped) while the JS verifier was strict — a signed payload
@@ -381,7 +391,7 @@ def _loads_segment(raw: bytes, what: str):
         raise Ap2EvidenceError(f"{what} is not valid UTF-8") from e
     if text.startswith("\ufeff"):
         raise Ap2EvidenceError(f"{what} starts with a BOM")
-    return loads_strict(text, token=True)
+    return loads_strict(text, token=True, decimals=decimals)
 
 
 def _b64url_decode(s: str) -> bytes:
@@ -3005,7 +3015,7 @@ def _verify_one(parsed: Dict, key: Dict) -> Dict:
     c: Dict = {}
     resolved = resolve_disclosures(parsed["payload"], parsed["disclosures"], census=c)
     return {"signature_ok": sig_ok, "resolved_claims": resolved, "reserved_names_in_clear": c["reserved_names_in_clear"],
-            "disclosures_ok": True}     # resolve_disclosures raised otherwise
+            "hidden": c["hidden"], "disclosures_ok": True}     # resolve_disclosures raised otherwise
 
 
 def _create_exclusive(d: str, prefix: str, mode: int):
@@ -3289,7 +3299,11 @@ def _build_evidence(artifacts: List[Dict], out_path: str,
                                               "disclosures_ok": True},
                         **({"mandate_type": mandate_types[a["name"]]} if a["name"] in mandate_types else {})})
         for_bindings.append({"name": a["name"], "compact": parsed["compact"],
-                             "resolved_claims": v["resolved_claims"]})
+                             "resolved_claims": v["resolved_claims"], "hidden": v["hidden"]})
+    ucp = ucp_bindings(for_bindings, {})   # 1.15.0 — SPEC §16: what no merchant key is needed to refute is refused at the source
+    for u in ucp:
+        if u["state"] == "contradicted":
+            raise Ap2EvidenceError(f"artifact {u['mandate']!r}: {u['reason']}: the UCP nested binding does not hold (SPEC §16) (build refused)")
     created = _utcnow()
     snapshots, not_captured = [], []   # 1.12.0 — SPEC §2.3: each Status List Token checked now, as verify will check it
     for e in entries:
@@ -3380,6 +3394,7 @@ def _build_evidence(artifacts: List[Dict], out_path: str,
                if any(_not_sealed(k, _sealed_jwk(k)) for k in status_keys.values()) else {}),
             **({"status_not_captured": not_captured} if not_captured else {}),
             **({"receipt_references": refs} if refs else {}),   # 1.12.0 (SPEC §4.1)
+            **({"ucp_binding": ucp} if ucp else {}),   # 1.15.0 (SPEC §16)
             **({"key_material_not_used": not_used} if not_used else {}),   # 1.7.3 (SPEC §2 (d))
             **({"key_members_not_sealed": not_sealed} if not_sealed else {}),   # 1.11.2 (SPEC §2)
             **({"reserved_names_in_clear": in_clear} if in_clear else {})}   # SPEC §6 step 2: reported, not refused
@@ -3538,7 +3553,7 @@ REFUSAL_CLASSES = ("format_unsupported", "unknown_member", "malformed")
 SUBJECTS = ("sealed_content", "holder_binding", "time_anchor", "producer_signature", "issuer_identity")
 POLICY_UNMET = ("require_producer", "require_pq", "require_anchor", "min_anchors", "require_binding", "trusted_producer_keys",
                 "trust_set_complete", "context")   # require_binding: 1.9.0; context: 1.13.0 (SPEC §15)
-CONTEXT_KEYS = ("at", "aud", "nonce", "transaction_data")   # SPEC §15.1: what a relying party may tell the verifier about the transaction
+CONTEXT_KEYS = ("at", "aud", "nonce", "transaction_data", "ucp_merchant_keys")   # SPEC §15.1: what a relying party may tell the verifier about the transaction
 TRANSACTION_DATA_HASHES = {"sha-256": "sha256", "sha-384": "sha384", "sha-512": "sha512"}   # IANA Named Information names -> hashlib
 
 
@@ -3578,14 +3593,18 @@ def _check_context_shape(context) -> None:
     for v in (td or {}).values():
         for x in v:
             _requested_hash_algs(x)
+    mk = context.get("ucp_merchant_keys")
+    if "ucp_merchant_keys" in context and not (isinstance(mk, dict) and mk and all(
+            isinstance(n, str) and n and isinstance(k, dict) and k and not any(m in k for m in _JWK_PRIVATE) for n, k in mk.items())):
+        raise ValueError("context.ucp_merchant_keys must be a non-empty object of artifact name -> public JWK, with no private member (SPEC §16.3)")
 
 
-def check_context(context: Dict, art_results: List[Dict], verified_arts: List[Dict]) -> Dict:
+def check_context(context: Dict, art_results: List[Dict], verified_arts: List[Dict], ucp: List[Dict]) -> Dict:
     """SPEC §15.2: the receipt member `context`. An expected `aud` or `nonce` is compared with the claim a VERIFIED
     signature covers: the KB-JWT's when the artifact carries one (and then only when the holder's signature verified),
     else the artifact's own payload (a hop of §2.1). `at`: RFC 7519 §4.1.4 and §4.1.5 on `exp` and `nbf` of every
     verified artifact and of each object of its `delegate_payload`, and no `iat` later than `at` (theirs, and a
-    verified KB-JWT's)."""
+    verified KB-JWT's). `ucp_merchant_keys` (SPEC §16.3): the UCP nested binding of each name (`ucp`) must be verified."""
     by_name = {v["name"]: v["resolved_claims"] for v in verified_arts if isinstance(v["resolved_claims"], dict)}
     kb = {r.get("name"): r.get("kb_jwt") or {} for r in art_results}
     checks = []
@@ -3639,6 +3658,11 @@ def check_context(context: Dict, art_results: List[Dict], verified_arts: List[Di
                 row["reason"] = "transaction_data_hashes_mismatch"   # each hash "maps to the respective transaction data object": in order
             else:
                 row["state"] = "verified"
+    of_mandate = {u["mandate"]: u for u in ucp}
+    for name in sorted(context.get("ucp_merchant_keys") or {}):   # 1.15.0 — SPEC §16.3
+        u = of_mandate.get(name) or {"state": None, "reason": "not_closed_checkout_mandate" if name in by_name else "artifact_not_verified"}
+        ok = u["state"] == "verified"
+        checks.append({"artifact": name, "check": "ucp_binding", "state": "verified" if ok else "failed", "reason": u["reason"]})
     if "at" in context:
         at = context["at"]
         for r in art_results:
@@ -4472,7 +4496,7 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
             for_bindings.append({"name": a.get("name"), "compact": parsed["compact"],
                                  "resolved_claims": resolved})
             if sig_ok and claims_ok:
-                verified_arts.append({"name": a["name"], "compact": parsed["compact"], "resolved_claims": resolved})
+                verified_arts.append({"name": a["name"], "compact": parsed["compact"], "resolved_claims": resolved, "hidden": _census["hidden"]})
             if sig_ok and claims_ok and isinstance(a.get("name"), str):
                 chain_seen[a["name"]] = {"compact": parsed["compact"], "resolved": resolved, "mandate_type": a.get("mandate_type")}
         except Ap2WriteError:   # this process could not run a check (no writable temporary file): not the artifact's error
@@ -4551,9 +4575,10 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
     # 1.10.0 (SPEC §6 step 6, §6.9): a pinned producer set implies require_producer — a pack whose block is ABSENT does not
     # meet it (`trusted_producer_keys` unmet, `policy_ok` false). Up to 1.9.0 only a PRESENT block was held to the set:
     # measured 2026-11-20, the block removed from a pack whose key was pinned gave `valid: true`, `unmet: []`, both verifiers.
+    ucp = ucp_bindings(verified_arts, (context or {}).get("ucp_merchant_keys") or {})   # 1.15.0 — SPEC §16: always, no option turns it off
     ctx_rep = None
     if context is not None:   # 1.13.0 — SPEC §15.2
-        ctx_rep = check_context(context, art_results, verified_arts)
+        ctx_rep = check_context(context, art_results, verified_arts, ucp)
         if not ctx_rep["met"]:
             unmet.append("context")
     pin_absent = trusted_producer_keys is not None and not producer["present"]
@@ -4606,7 +4631,8 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
             "policy_ok": policy_ok,
             "valid": bool(art_results and digest_ok and all_ok and bindings_ok
                           and rfc.get("verified") is not False and policy_ok
-                          and (nb_rep is None or nb_rep["state"] != "failed")),   # 1.8.0 — SPEC §12.3
+                          and (nb_rep is None or nb_rep["state"] != "failed")   # 1.8.0 — SPEC §12.3
+                          and all(u["state"] != "contradicted" for u in ucp)),   # 1.15.0 — SPEC §16.2
             "honest_scope": ev.get("honest_scope"),
             "admission": "admitted", "refusal_class": None,   # 1.6.0 — SPEC §6.9
             "states_vocabulary": STATES_VOCABULARY, "states": states,
@@ -4619,6 +4645,8 @@ def _verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = F
         receipt["not_before"] = nb_rep
     if ctx_rep is not None:   # 1.13.0 — SPEC §15.2: only when the caller gave a context
         receipt["context"] = ctx_rep
+    if ucp:   # 1.15.0 — SPEC §16.2: one entry for each closed checkout mandate that verified
+        receipt["ucp_binding"] = ucp
     refs = receipt_references(verified_arts)   # 1.12.0 — SPEC §4.1: only when an artifact that verified carries `reference`
     if refs:
         receipt["receipt_references"] = refs
@@ -5585,6 +5613,9 @@ def _eval_checkout(o: Dict, c: Dict, res: List[Dict], hidden: set, merchant_key:
             r("checkout_hash", "checkout_hash", "not_evaluated", "undisclosed_digests")
         elif c.get("checkout_hash") != _sha256_b64url(cj.encode("ascii")):
             r("checkout_hash", "checkout_hash", "contradicted", "checkout_hash_mismatch")
+        u = ucp_binding(c, id(c) in hidden, merchant_key)   # 1.15.0 — SPEC §16.4
+        if u["reason"] not in ("not_ucp_checkout", "checkout_jwt_malformed"):
+            r("ucp_binding", "checkout_jwt", u["state"], u["reason"])
     cons = o.get("constraints")
     if not isinstance(cons, list):
         r("constraints", "constraints", "contradicted", "constraints_malformed"); return
@@ -5809,6 +5840,84 @@ def _merchant_signature(cj: str, jwk: Dict) -> Tuple[str, str]:
     except Ap2EvidenceError:
         ok = False
     return ("verified", "merchant_signature_verified") if ok else ("contradicted", "merchant_signature_invalid")
+
+
+# SPEC §16 (1.15.0): the algorithms UCP or AP2 name for a business's signature and this verifier does not check
+_UCP_ALGS_NOT_CHECKED = ("ES384", "ES512", "EdDSA", "Ed25519")
+_DETACHED_JWS = re.compile(r"([A-Za-z0-9_-]+)\.\.([A-Za-z0-9_-]+)")
+
+
+def ucp_binding(content: Dict, hides: bool, merchant_key: Optional[Dict] = None) -> Dict:
+    """SPEC §16.1: the UCP nested binding of one closed checkout mandate, {"state", "reason", "kid"?, "ignored"?}. `content`
+    is its Mandate Content, `hides` whether that object holds a digest with no disclosure. The first contradiction is the
+    answer; without `merchant_key` the state is never `verified`."""
+    out: Dict = {"state": "not_evaluated", "reason": None}
+
+    def end(state, reason=None):
+        return dict(out, state=state, reason=reason)
+    cj = content.get("checkout_jwt")
+    if "checkout_jwt" not in content and hides:
+        return end("not_evaluated", "undisclosed_digests")
+    co = None
+    if isinstance(cj, str) and cj.isascii() and cj.count(".") == 2:
+        try:
+            co = _loads_segment(_b64url_decode(cj.split(".")[1]), "checkout_jwt payload", decimals=True)
+        except Ap2EvidenceError:
+            pass
+    if not isinstance(co, dict):
+        return end("not_evaluated", "checkout_jwt_malformed")
+    if "ucp" not in co and "ap2" not in co:
+        return end("not_evaluated", "not_ucp_checkout")
+    if "checkout_hash" not in content and hides:
+        out["reason"] = "undisclosed_digests"
+    elif content.get("checkout_hash") != _sha256_b64url(cj.encode("ascii")):
+        return end("contradicted", "checkout_hash_mismatch")
+    ap2 = co.get("ap2", {})
+    if isinstance(ap2, dict) and "merchant_authorization" not in ap2:
+        return end("contradicted", "merchant_authorization_missing")
+    auth = ap2["merchant_authorization"] if isinstance(ap2, dict) else None
+    m = _DETACHED_JWS.fullmatch(auth) if isinstance(auth, str) else None
+    try:
+        if m is None:
+            raise Ap2EvidenceError("not a detached JWS")
+        header, sig = _loads_segment(_b64url_decode(m.group(1)), "merchant_authorization header"), _b64url_decode(m.group(2))
+        if not isinstance(header, dict) or not all(isinstance(header.get(k), str) and header[k] for k in ("alg", "kid")):
+            raise Ap2EvidenceError("alg and kid are required")
+        ignored = _jose_header_ignored(header, "merchant_authorization") + sorted("ap2." + k for k in ap2 if k != "merchant_authorization")
+    except Ap2EvidenceError:
+        return end("contradicted", "merchant_authorization_malformed")
+    out["kid"] = header["kid"]
+    if ignored:   # signed by nobody (a member of `ap2`) or not understood (a header parameter): named, never judged
+        out["ignored"] = ignored
+    if header["alg"] != "ES256" and header["alg"] not in _UCP_ALGS_NOT_CHECKED:
+        return end("contradicted", "merchant_authorization_alg_not_allowed")
+    if merchant_key is None:
+        out["reason"] = out["reason"] or "merchant_key_not_given"
+        return out
+    state, reason = _merchant_signature(cj, merchant_key)
+    if state == "contradicted":
+        return end(state, reason)
+    if state == "not_evaluated" or header["alg"] != "ES256":
+        out["reason"] = out["reason"] or "merchant_alg_not_es256"
+        return out
+    body = _nucleo_canonical.canonical_json_jcs({k: v for k, v in co.items() if k != "ap2"})
+    try:
+        ok = verify_es256((m.group(1) + "." + _b64url(body)).encode("ascii"), sig, merchant_key)
+    except Ap2EvidenceError:
+        ok = False
+    if not ok:
+        return end("contradicted", "merchant_authorization_invalid")
+    return out if out["reason"] else end("verified")
+
+
+def ucp_bindings(arts: List[Dict], merchant_keys: Dict[str, Dict]) -> List[Dict]:
+    """SPEC §16.2: `ucp_binding` of every closed checkout mandate among `arts` ({name, resolved_claims, hidden}), by name."""
+    out = []
+    for a in arts:
+        content = _mandate_form(a["resolved_claims"])[1] if isinstance(a["resolved_claims"], dict) else None
+        if isinstance(content, dict) and content.get("vct") == "mandate.checkout.1":
+            out.append({"mandate": a["name"], **ucp_binding(content, any(h is content for h in a["hidden"]), merchant_keys.get(a["name"]))})
+    return out
 
 
 def _evaluate_payments(ev: Dict, out: Dict, one_transaction: bool, merchant_keys: Dict) -> None:
@@ -6249,6 +6358,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
     v.add_argument("--expect-aud", action="append", default=None, metavar="NAME=VALUE", help="context (SPEC §15): artifact NAME must carry this aud under a verified signature (its KB-JWT's, or its own payload for a chain hop); may repeat")
     v.add_argument("--expect-nonce", action="append", default=None, metavar="NAME=VALUE", help="context (SPEC §15): artifact NAME must carry this nonce, as --expect-aud; may repeat")
     v.add_argument("--transaction-data", action="append", default=None, metavar="NAME=FILE", help="context (SPEC §15, OpenID4VP 1.0 Appendix B.3.3, IT-Wallet): FILE holds the JSON array of strings sent as transaction_data; the verified KB-JWT of artifact NAME must carry their hashes in transaction_data_hashes, in order; may repeat")
+    v.add_argument("--ucp-merchant-key", action="append", default=None, metavar="NAME=FILE", help="context (SPEC §16.3): the business's ES256 public JWK; the closed checkout mandate NAME must hold a UCP checkout whose nested binding verifies under it (checkout_hash, checkout_jwt, ap2.merchant_authorization); may repeat; unmet: policy.unmet context, not valid")
     v.add_argument("--tsa-cert", help="PEM certificate (or chain) of the TSA: verify the token's signature and chain with openssl ts -verify (without it, the TSA is NOT verified — declared)")
     v.add_argument("--accept-integral-floats", action="store_true", help="1.7.2 (SPEC §3.1): read a number of a token written with a fraction or an exponent whose value is an integer within +/-(2^53-1) (10.0, as the AP2 SDK writes a budget) as that integer, and say so in the result; without it such a token is refused")
     rs = sub.add_parser("restriction", allow_abbrev=False, add_help=False)   # SPEC §11 (1.7.0)
@@ -6287,19 +6397,36 @@ def _main(argv: Optional[List[str]] = None) -> int:
         tok = raw[i]
         if tok in ("--trusted-producer-key", "--key", "--jwks-url", "--tsa", "--subject", "--tsa-cert", "--trust-anchor", "--min-anchors",
                    "--require-binding", "--mandate-type", "--status-token", "--status-fetch", "--status-key",
-                                    "--at", "--expect-aud", "--expect-nonce", "--transaction-data", "--merchant-key"):
+                                    "--at", "--expect-aud", "--expect-nonce", "--transaction-data", "--merchant-key", "--ucp-merchant-key"):
             val = raw[i + 1] if i + 1 < len(raw) else None
             if val is None or val == "" or val.startswith("-"):
                 p.error(f"{tok} needs a value (not empty, not starting with -)")   # 1.11.2: not repeated, a key can start with -
             i += 2; continue
         if tok.split("=", 1)[0] in ("--trusted-producer-key", "--key", "--jwks-url", "--tsa", "--subject", "--tsa-cert", "--trust-anchor", "--min-anchors",
                                     "--require-binding", "--mandate-type", "--status-token", "--status-fetch", "--status-key",
-                                    "--at", "--expect-aud", "--expect-nonce", "--transaction-data", "--merchant-key") and "=" in tok:
+                                    "--at", "--expect-aud", "--expect-nonce", "--transaction-data", "--merchant-key", "--ucp-merchant-key") and "=" in tok:
             val = tok.split("=", 1)[1]
             if val == "" or val.startswith("-"):
                 p.error(f"{tok.split('=', 1)[0]} needs a value (not empty, not starting with -)")
         i += 1
     a = p.parse_args(raw)
+
+    def _jwk_files(flag, specs):   # NAME=FILE, each name once, each file a JWK (--merchant-key, --ucp-merchant-key)
+        keys = {}
+        for spec in specs:
+            name, sep, path = spec.partition("=")
+            if not sep or not name or not path:
+                p.error(f"{flag} expects NAME=FILE")
+            if name in keys:
+                p.error(f"{flag}: {_nameable(name)} is given twice")
+            try:
+                keys[name] = _loads_segment(_read_option_file(path), flag)
+            except (OSError, ValueError, Ap2EvidenceError):
+                p.error(f"{flag}: cannot read a JWK from the file given for {_nameable(name)}")
+            if not isinstance(keys[name], dict) or not keys[name]:
+                p.error(f"{flag}: the file given is not a non-empty JSON object (a JWK)")
+        return keys
+
     if a.cmd == "build":
         # r5: every name=path pair is validated as a pair, and a file that cannot be read is a usage error (exit 2),
         # never the FileNotFoundError traceback `--key foo` / a missing artifact file used to produce
@@ -6464,6 +6591,8 @@ def _main(argv: Optional[List[str]] = None) -> int:
                 context["transaction_data"][name] = _loads_segment(_read_option_file(path), "--transaction-data")
             except (OSError, ValueError, Ap2EvidenceError):
                 p.error(f"--transaction-data: cannot read a JSON array from the file given for {_nameable(name)}")
+        if a.ucp_merchant_key:
+            context["ucp_merchant_keys"] = _jwk_files("--ucp-merchant-key", a.ucp_merchant_key)
         if context:
             try:
                 _check_context_shape(context)
@@ -6527,19 +6656,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
                 p.error(f"--tsa-cert: cannot read {a.tsa_cert!r} (no PEM certificate in it)")
         more = {}
         if a.cmd == "payments":
-            mkeys = {}
-            for spec in a.merchant_key or []:
-                name, sep, path = spec.partition("=")
-                if not sep or not name or not path:
-                    p.error("--merchant-key expects NAME=FILE")
-                if name in mkeys:
-                    p.error(f"--merchant-key: {_nameable(name)} is given twice")
-                try:
-                    mkeys[name] = _loads_segment(_read_option_file(path), "--merchant-key")
-                except (OSError, ValueError, Ap2EvidenceError):
-                    p.error(f"--merchant-key: cannot read a JWK from the file given for {_nameable(name)}")
-                if not isinstance(mkeys[name], dict) or not mkeys[name]:
-                    p.error("--merchant-key: the file given is not a non-empty JSON object (a JWK)")
+            mkeys = _jwk_files("--merchant-key", a.merchant_key or [])
             more = {"one_transaction": a.one_transaction, "merchant_keys": mkeys or None}
         try:
             r = (verify_restrictions if a.cmd == "restriction" else evaluate_payments)(

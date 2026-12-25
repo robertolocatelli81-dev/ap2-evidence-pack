@@ -175,7 +175,7 @@ class TestReceiptShape(unittest.TestCase):
 
     def test_valid_equation_on_every_vector(self):
         """SPEC §6.9: valid == no subject but issuer_identity contradicted AND no SKIP entry AND policy.met (admitted), with
-        C1/C2/C5 on every vector; the design's equation fails exactly on the two vectors SPEC §6.9 names."""
+        C1/C2/C5 on every vector; the design's equation fails exactly on the vectors listed below."""
         sys.path.insert(0, VEC)
         import run_ap2_conformance as rc
         design_fail = []
@@ -193,7 +193,8 @@ class TestReceiptShape(unittest.TestCase):
         if ap2._sigsuite.MLDSA_AVAILABLE:   # without the backend every ML-DSA-65 entry is SKIP: more packs fall outside the design's equation
             # 1.10.0: issuer_x5c_key_purpose_not_signing is valid with issuer_identity contradicted, as issuer_x5c_chain_broken
             self.assertEqual(design_fail, (["issuer_x5c_chain_broken", "issuer_x5c_key_purpose_not_signing"] if shutil.which("openssl") else [])
-                             + ["producer_backend_missing"])
+                             + ["producer_backend_missing"]
+                             + ["ucp_checkout_hash_mismatch", "ucp_merchant_authorization_alg", "ucp_merchant_authorization_missing"])   # 1.15.0: beside the states
 
     @unittest.skipUnless(HAVE_NODE, "node absent")
     def test_js_refuses_trust_anchor_and_takes_trust_set_complete(self):

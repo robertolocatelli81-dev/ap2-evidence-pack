@@ -51,3 +51,17 @@ spec/vectors/ap2/status_sub_mismatch.json:jwt:68
 # `gitleaks git`: 1.8.0 (b8cec57) added kb_jwt_exp_string.json, a KB-JWT vector of the same kind (claims iat, exp as a
 # string, aud, nonce, sd_hash; a holder key generated for the vector); the file is no longer in the tree, the commit stays.
 b8cec578bc4735ef3b4cb02a272304342db577f6:spec/vectors/ap2/kb_jwt_exp_string.json:jwt:43
+# 1.15.0: AP2/UCP chains, each hop a complete JWT: four of vishkaty/ucp-conformance (public test vectors, MIT, test keys) and
+# the four ucp_* vectors, signed by keys generated for them and discarded. Public keys only; each token is the test object.
+spec/vectors/ap2/ucp_binding_no_key.json:jwt:71
+spec/vectors/ap2/ucp_binding_no_key.json:jwt:80
+spec/vectors/ap2/ucp_checkout_hash_mismatch.json:jwt:71
+spec/vectors/ap2/ucp_checkout_hash_mismatch.json:jwt:80
+spec/vectors/ap2/ucp_merchant_authorization_alg.json:jwt:71
+spec/vectors/ap2/ucp_merchant_authorization_alg.json:jwt:80
+spec/vectors/ap2/ucp_merchant_authorization_missing.json:jwt:71
+spec/vectors/ap2/ucp_merchant_authorization_missing.json:jwt:80
+spec/vectors/ucp_conformance/nested_ucp.hash_mismatch.json:jwt:4
+spec/vectors/ucp_conformance/nested_ucp.missing_mauth.json:jwt:4
+spec/vectors/ucp_conformance/nested_ucp.tampered_terms.json:jwt:4
+spec/vectors/ucp_conformance/nested_ucp.valid.json:jwt:4

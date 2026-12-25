@@ -15,7 +15,7 @@ with open("ap2_evidence.py", encoding="utf-8", newline="") as fh:
     s = fh.read()
 n = len(s)
 if L == "file_json": s = s.replace("    ev = loads_strict(text)", "    ev = json.loads(text)")   # r5: at the USE SITE — patching loads_strict itself also ablated the JWT layer (_loads_segment delegates to it), so the layers were not isolated
-if L == "jwt_json": s = s.replace("def _loads_segment(raw: bytes, what: str):", "def _loads_segment(raw: bytes, what: str):\n    return json.loads(raw.decode('utf-8-sig'))\n\ndef _ablated_2(raw, what):")
+if L == "jwt_json": s = s.replace("def _loads_segment(raw: bytes, what: str, decimals: bool = False):", "def _loads_segment(raw: bytes, what: str, decimals: bool = False):\n    return json.loads(raw.decode('utf-8-sig'))\n\ndef _ablated_2(raw, what, decimals):")
 if L == "b64url": s = s.replace("def _b64url_decode(s: str) -> bytes:", "def _b64url_decode(s: str) -> bytes:\n    s = ''.join(str(s).split()).rstrip('=').replace('+', '-').replace('/', '_'); return base64.urlsafe_b64decode(s + '=' * (-len(s) % 4))\n\ndef _ablated_3(s):")
 if L == "jwk_len": s = s.replace("    if len(xb) != 32 or len(yb) != 32:", "    if False:")
 assert len(s) != n, "ablation anchor not found: " + L

@@ -40,7 +40,7 @@ jobs:
   tests:
     name: tests (python ${{ matrix.python }}, ${{ matrix.os }}, ${{ matrix.tools }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ startsWith(matrix.os, 'windows') && 150 || endsWith(matrix.os, '-intel') && 90 || 60 }}   # Windows 3.13: 55 minutes in run 45467635237; the Intel Macs: 41 to 56, and macos-26-intel cancelled at 60 in run 51193455905
+    timeout-minutes: ${{ startsWith(matrix.os, 'windows') && 150 || 60 }}   # Windows 3.13: 55 minutes in run 45467635237
     defaults:
       run:
         shell: bash
@@ -53,21 +53,15 @@ jobs:
         include:
           - {os: ubuntu-24.04, python: "3.9", tools: without-tools}
           - {os: ubuntu-24.04, python: "3.14", tools: without-tools}
-          - {os: macos-latest, python: "3.13", tools: with-tools}
           - {os: windows-latest, python: "3.13", tools: with-tools}
           - {os: windows-latest, python: "3.9", tools: with-tools}   # the declared floor, where os.fchmod does not exist
-          # the other processors, and the macOS before the latest: the oldest Python published for each and the newest
+          # the other processors: the oldest Python published for each and the newest
           - {os: ubuntu-24.04-arm, python: "3.9", tools: with-tools}
           - {os: ubuntu-24.04-arm, python: "3.14", tools: with-tools}
-          - {os: macos-latest, python: "3.9", tools: with-tools}
-          - {os: macos-latest, python: "3.14", tools: with-tools}
-          - {os: macos-15, python: "3.9", tools: with-tools}
-          - {os: macos-15-intel, python: "3.9", tools: with-tools}
-          - {os: macos-26-intel, python: "3.14", tools: with-tools}
           - {os: windows-latest, python: "3.14", tools: with-tools}
           - {os: windows-11-arm, python: "3.11", tools: with-tools}
           - {os: windows-11-arm, python: "3.14", tools: with-tools}
-    steps:
+    steps: &tests-steps
       # Git for Windows turns LF into CRLF by default (core.autocrlf=true): asked for on every system, so .gitattributes is
       # what keeps the committed bytes (1.11.1; up to 1.11.0 this step turned the conversion off)
       - name: check out with line-end conversion asked for
@@ -271,6 +265,27 @@ jobs:
           print("the wheel ships ap2_pqcrypto/ and no pqcrypto/")
           PY
 
+  tests-macos:
+    # the steps of `tests` on macOS, in a job of their own so that at most five run at a time
+    name: tests (python ${{ matrix.python }}, ${{ matrix.os }}, ${{ matrix.tools }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ endsWith(matrix.os, '-intel') && 90 || 60 }}   # the Intel Macs: 41 to 56 minutes, and macos-26-intel cancelled at 60 in run 51193455905
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        include:   # the latest macOS and the ones beside it, both processors: the oldest Python published for each and the newest
+          - {os: macos-latest, python: "3.13", tools: with-tools}
+          - {os: macos-latest, python: "3.9", tools: with-tools}
+          - {os: macos-latest, python: "3.14", tools: with-tools}
+          - {os: macos-15, python: "3.9", tools: with-tools}
+          - {os: macos-15-intel, python: "3.9", tools: with-tools}
+          - {os: macos-26-intel, python: "3.14", tools: with-tools}
+    steps: *tests-steps
+
   floor:
     # pyproject declares cryptography >= 48: the floor is measured, not asserted (ML-DSA-65 works from 48.0.0)
     runs-on: ubuntu-24.04
@@ -294,7 +309,7 @@ jobs:
     # clone cryptovalid-opencore master and run its AP2 tests against it — a skipped AP2 test is a red, not a green.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    needs: tests
+    needs: [tests, tests-macos]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
