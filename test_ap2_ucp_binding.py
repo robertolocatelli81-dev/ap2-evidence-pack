@@ -402,6 +402,74 @@ class Generated(Base):
             self.assertEqual((r["ucp_binding"][0]["state"], r["ucp_binding"][0]["reason"], r["policy"]["unmet"]), ("not_evaluated", "undisclosed_digests", ["context"]))
             self.assertEqual(_js(self, p)[1]["ucp_binding"], ap2.verify_evidence(p)["ucp_binding"])
 
+    def test_a_key_given_is_not_escaped_by_hiding_or_breaking_the_checkout(self):
+        """SPEC §16.3: the key given for an honest checkout `a`; the terms of `b` were changed after the business signed.
+        Hiding `checkout_hash`, `checkout_jwt` or `vct` of `b`, a `checkout_jwt` that cannot be read, or the same changed
+        terms shown without `ucp` and `ap2`, does not make the pack valid: the one who presents decides all of these."""
+        from test_ap2_evidence import _disclosure
+        changed = self.signed(); changed["totals"] = [{"type": "total", "amount": 1}]   # after the business signed
+        tampered = self.content(self.jwt(changed))
+        cases = (("clear", tampered, None, "merchant_key_not_given"), ("hash", tampered, "checkout_hash", "undisclosed_digests"),
+                 ("jwt", tampered, "checkout_jwt", "undisclosed_digests"), ("unreadable", self.content("a.b.c"), None, "checkout_jwt_malformed"),
+                 ("plain", self.content(self.jwt({k: v for k, v in changed.items() if k not in ("ucp", "ap2")})), None, "not_ucp_checkout"),
+                 ("vct", tampered, "vct", "undisclosed_digests"))
+        for label, content, hide, reason in cases:
+            wa, ra = self.chain(self.content(self.jwt(self.signed())))
+            usk, ujwk = _make_signer(); ask, ajwk = _make_signer()
+            root = self.m.token(usk, "ap2-mandate+sd-jwt", {"vct": "mandate.checkout.open.1", "constraints": [], "cnf": {"jwk": ajwk}})
+            shown = {k: v for k, v in content.items() if k != hide}
+            if hide:
+                shown["_sd"] = [ap2._disclosure_digest(_disclosure("s", hide, content[hide]))]
+            out = os.path.join(self.d, label + ".json")
+            with mock.patch.object(ap2, "ucp_bindings", lambda *a: []):   # a producer that does not follow §16
+                ap2.build_evidence([{"name": "a", "sd_jwt": wa}, {"name": "b", "sd_jwt": root[:-1] + "~~" + self.m.token(ask, "kb+sd-jwt", shown, root)}],
+                                   out, keys={"a": _pub(ra), "b": _pub(ujwk)})
+            self.assertTrue(ap2.verify_evidence(out)["valid"], label)   # without any key: SPEC §16.5
+            r = ap2.verify_evidence(out, context={"ucp_merchant_keys": {"a.1": self.mkey}})
+            checks = [(x["artifact"], x["state"], x["reason"]) for x in r["context"]["checks"]]
+            self.assertEqual((r["valid"], r["policy"]["unmet"], checks),
+                             (False, ["context"], [("a.1", "verified", None), ("b.1", "failed", reason)]), label)
+            self.assertEqual("b.1" in [u["mandate"] for u in r["ucp_binding"]], label != "vct", label)   # a hidden vct has no entry of §16.2
+            self.assertEqual({x["check"] for x in r["context"]["checks"]}, {"ucp_binding"}, label)
+            both = ap2.verify_evidence(out, context={"ucp_merchant_keys": {"a.1": self.mkey, "b.1": self.mkey}})   # a name given has one check, not two
+            self.assertEqual([x["artifact"] for x in both["context"]["checks"]], ["a.1", "b.1"], label)
+        # outside a chain (SPEC §11.1): the payload itself with its vct hidden, delegate_payload hidden, its one element hidden;
+        # an artifact that hides nothing, or shows another vct, is left alone
+        sk, jwk = _make_signer(); wa, ra = self.chain(self.content(self.jwt(self.signed())))
+        sd = lambda name, value: [ap2._disclosure_digest(_disclosure("s", name, value))]   # noqa: E731
+        element = {"...": ap2._disclosure_digest(_disclosure("s", None, tampered))}
+        singles = (("payload", dict({k: v for k, v in tampered.items() if k != "vct"}, _sd=sd("vct", tampered["vct"]), _sd_alg="sha-256"), True),
+                   ("member", {"iss": "x", "_sd": sd("delegate_payload", [tampered]), "_sd_alg": "sha-256"}, True),
+                   ("element", {"iss": "x", "delegate_payload": [element], "_sd_alg": "sha-256"}, True),
+                   ("nothing", {"iss": "x", "note": "y"}, False), ("payment", {"vct": "mandate.payment.1", "_sd": sd("x", 1), "_sd_alg": "sha-256"}, False))
+        for label, payload, fails in singles:
+            out = os.path.join(self.d, "single_" + label + ".json")
+            with mock.patch.object(ap2, "ucp_bindings", lambda *a: []):
+                ap2.build_evidence([{"name": "a", "sd_jwt": wa}, {"name": "m", "sd_jwt": _sign_jwt(sk, {"alg": "ES256"}, payload) + "~"}], out,
+                                   keys={"a": _pub(ra), "m": _pub(jwk)})
+            r = ap2.verify_evidence(out, context={"ucp_merchant_keys": {"a.1": self.mkey}})
+            self.assertEqual((r["valid"], [(x["artifact"], x["state"], x["reason"]) for x in r["context"]["checks"]][1:]),
+                             (not fails, [("m", "failed", "undisclosed_digests")] if fails else []), label)
+            named = ap2.verify_evidence(out, context={"ucp_merchant_keys": {"a.1": self.mkey, "m": self.mkey}})   # named: one check, its own reason
+            self.assertEqual([(x["artifact"], x["reason"]) for x in named["context"]["checks"]][1:], [("m", "not_closed_checkout_mandate")], label)
+        # the unnamed ones by name, whatever the pack's order; one that is contradicted is refused by §16.2, not here
+        def second(name, content):
+            usk, ujwk = _make_signer(); ask, ajwk = _make_signer()
+            root = self.m.token(usk, "ap2-mandate+sd-jwt", {"vct": "mandate.checkout.open.1", "constraints": [], "cnf": {"jwk": ajwk}})
+            return {"name": name, "sd_jwt": root[:-1] + "~~" + self.m.token(ask, "kb+sd-jwt", content, root)}, _pub(ujwk)
+        wa, ra = self.chain(self.content(self.jwt(self.signed())))
+        arts, keys = [{"name": "a", "sd_jwt": wa}], {"a": _pub(ra)}
+        for name, content in (("z", tampered), ("c", dict(tampered, checkout_hash="x")), ("b", tampered)):
+            art, key = second(name, content); arts.append(art); keys[name] = key
+        out = os.path.join(self.d, "order.json")
+        with mock.patch.object(ap2, "ucp_bindings", lambda *a: []):
+            ap2.build_evidence(arts, out, keys=keys)
+        r = ap2.verify_evidence(out, context={"ucp_merchant_keys": {"a.1": self.mkey}})
+        self.assertEqual([(u["mandate"], u["state"]) for u in r["ucp_binding"]],
+                         [("a.1", "verified"), ("z.1", "not_evaluated"), ("c.1", "contradicted"), ("b.1", "not_evaluated")])
+        self.assertEqual([(x["artifact"], x["state"], x["reason"]) for x in r["context"]["checks"]],
+                         [("a.1", "verified", None), ("b.1", "failed", "merchant_key_not_given"), ("z.1", "failed", "merchant_key_not_given")])
+
     def test_the_expectation_of_the_relying_party(self):
         wire, root = self.chain(self.content(self.jwt(self.signed())))
         p = self.pack(wire, root)

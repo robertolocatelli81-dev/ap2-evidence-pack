@@ -282,7 +282,10 @@ python3 ap2_evidence.py verify pack.json --ucp-merchant-key checkout.1=merchant_
 - Refused under the business's ES256 public key: a `checkout_jwt` or an authorization that key did not sign, so any term
   changed afterwards. Without the key the entry says `merchant_key_not_given`, and the pack can be `valid`: UCP requires
   the platform and the business to verify that signature, and a `valid` without the key is not that verification. Once
-  one key is given, every UCP checkout of the pack needs its own: one without it makes the pack not `valid`.
+  one key is given, every closed checkout mandate of the pack needs its own: one that is not named makes the pack not
+  `valid`, whatever its reason (`merchant_key_not_given`, a hidden `checkout_hash` or `checkout_jwt`, a `checkout_jwt`
+  that cannot be read, `not_ucp_checkout`), and so does an artifact that hides its `vct`: the one who presents the pack
+  decides all of these.
 - `payments`: a UCP checkout gets the check `ucp_binding`, under the key of `--merchant-key`. Without that key it is
   `not_evaluated`, so `met` is false (exit 1) where 1.14.0 could say true (exit 0).
 

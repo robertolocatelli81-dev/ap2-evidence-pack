@@ -2763,9 +2763,14 @@ mandate `NAME` was made for a UCP checkout. `context.checks` gets `{"artifact", 
 "reason"}`: `verified` only when the entry of §16.2 is; otherwise `failed` with that entry's reason (`not_ucp_checkout`
 included), `artifact_not_verified` or `not_closed_checkout_mandate`, and `policy.unmet` lists `context`. As a pinned
 producer set implies `require_producer` (§5), a key given asks for the business's signature on every UCP checkout of the
-pack: each other entry of §16.2 with `merchant_key_not_given` gets, after the names given, a check `failed` with that
-reason, and `policy.unmet` lists `context`. A JWK that is empty, not an object or has a private member is a caller's
-error.
+pack: each other entry of §16.2 that is `not_evaluated` gets, after the names given and by name, a check `failed` with
+that entry's reason (`merchant_key_not_given`, `undisclosed_digests`, `checkout_jwt_malformed`, `not_ucp_checkout`), and
+`policy.unmet` lists `context`. So does, with `undisclosed_digests`, a verified artifact that has no entry of §16.2 and
+whose Mandate Content does not show its `vct` while it holds a digest with no disclosure (or whose `delegate_payload` is
+not one object while the artifact holds such a digest): it may be a closed checkout mandate. No reason is left alone,
+because whoever presents the mandate decides each of them: what to disclose, and whether the checkout shown carries
+`ucp` or `ap2`. A pack that also holds checkouts that are not UCP's is therefore not `valid` under a key: verify those
+without one. A JWK that is empty, not an object or has a private member is a caller's error.
 
 ### 16.4 `payments`
 
