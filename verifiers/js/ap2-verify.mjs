@@ -1722,6 +1722,9 @@ function evaluateInto(ev, out) {
     const ag = aggregate([...grp.opens.keys()], grp.hash, content, [...grp.pays.values()]); out.budgets.push(ag.entry); grp.per = ag.per; }
   for (const [e, grp, h] of evals) { if (grp !== null) e.results.push(...grp.per.get(grp.pays.get(h).name)); e.state = stateOf(e.results); out.evaluations.push(e); }
   out.met = out.evaluations.length > 0 && out.evaluations.every((e) => e.state === "verified");
+  const said = new Set(out.evaluations.flatMap((e) => [e.closed, e.open]));
+  const unread = arts.filter((x) => x.hidden.size && !said.has(x.name)).map((x) => x.name);
+  if (unread.length) out.undisclosed = unread;   // SPEC §14.1: read as the type they show, and what they hide is said
 }
 function main(argv) {
   // 1.5.2 review: a usage line that stderr does not take (/dev/full) is 74, as in the Python CLI (console.error dropped the error and exited 2)

@@ -18,7 +18,10 @@ from test_ap2_mandate_type import CLOSED_PAY, OPEN_PAY, Mandates, _pub
 
 ap2 = U.ap2
 FORM, HIDDEN = "mandate_form_unsupported", "undisclosed_digests"
-OTHER = ("other_type", "no_type", "no_type_hides_below")   # not a mandate, and it shows it
+OTHER = ("other_type", "no_type", "no_type_hides_below",   # not a mandate, and it shows it
+         "other_type_hides_payload", "other_first_hides_second", "null_type_hides", "twin_hides_beside")   # read as the type they show (§14.1)
+
+HIDES = [x for x in OTHER if x != "no_type"]   # no entry, and what is hidden is said (`undisclosed`, SPEC §14.1, §16.3)
 
 
 def _hide(name, value):
@@ -40,6 +43,13 @@ def forms(content):
     yield "other_type", dict({"vct": "urn:example:id"}, **_hide("x", 1)), None, False   # it shows what it is (SPEC §16.5)
     yield "no_type", {"iss": "x", "note": {"a": 1}}, None, False
     yield "no_type_hides_below", {"iss": "x", "note": {"_sd": _hide("x", 1)["_sd"]}, "_sd_alg": "sha-256"}, None, False
+    # SPEC §14.1 "Not seen", §16.5: the type shown is the type read, whatever a digest with no disclosure holds
+    yield "other_type_hides_payload", dict({"iss": "x", "vct": "urn:example:id"}, **_hide("delegate_payload", [content])), None, False
+    yield "other_first_hides_second", {"iss": "x", "delegate_payload": [{"vct": "urn:example:id"}, element], "_sd_alg": "sha-256"}, None, False
+    yield "null_type_hides", {"iss": "x", "_sd_alg": "sha-256", "delegate_payload": [
+        dict({k: v for k, v in content.items() if k != "vct"}, vct=None, _sd=_hide("vct", content["vct"])["_sd"])]}, None, False
+    yield "twin_hides_beside", {"iss": "x", "_sd_alg": "sha-256", "delegate_payload": [{"a": 1}],   # an equal object is not the same object
+                                "beside": {"a": 1, "_sd": _hide("x", 1)["_sd"]}}, None, False
 
 
 class TypeUnread(U.Base):
@@ -79,10 +89,25 @@ class TypeUnread(U.Base):
                 self.assertEqual(mine, [(None, None, "not_evaluated", [("mandate_type", "vct", why)])] if why else [] if other
                                  else [(None, "payment", "not_evaluated", [("open_mandate", "closed", "open_mandate_not_in_pack")])])
                 self.assertEqual((r["valid"], r["met"]), (True, other))
+                self.assertEqual(r.get("undisclosed"), ["m"] if label in HIDES else None)
+        # under an open mandate the reason stays the one of 1.12.0 (§14.1): the last hop of a chain, its `vct` hidden
+        hidden = dict({k: v for k, v in CLOSED_PAY.items() if k != "vct"}, _sd=_hide("vct", CLOSED_PAY["vct"])["_sd"])
+        root, _, chain = Mandates(1).chain([OPEN_PAY, hidden])
+        paths.append(os.path.join(self.d, "under.json"))
+        ap2.build_evidence([{"name": "a", "sd_jwt": chain}], paths[-1], keys={"a": _pub(root)})
+        receipts.append(ap2.evaluate_payments(paths[-1]))
+        self.assertEqual([(e["closed"], e["open"], e["state"], e["results"][0]["reason"]) for e in receipts[-1]["evaluations"]],
+                         [("a.1", "a.0", "not_evaluated", "vct_unknown")])
+        # an open mandate that hides something is `open` of an entry: named there, not twice
+        root, _, chain = Mandates(1).chain([dict(OPEN_PAY, _sd=_hide("x", 1)["_sd"]), CLOSED_PAY])
+        paths.append(os.path.join(self.d, "open_hides.json"))
+        ap2.build_evidence([{"name": "a", "sd_jwt": chain}], paths[-1], keys={"a": _pub(root)})
+        receipts.append(ap2.evaluate_payments(paths[-1]))
+        self.assertEqual(([e["open"] for e in receipts[-1]["evaluations"]], receipts[-1].get("undisclosed")), (["a.0"], None))
         if not shutil.which("node"):
             self.skipTest("node absent: the JS verifier is not measured")
-        for label, r, j in zip([f[0] for f in forms(CLOSED_PAY)], receipts, self.js_payments(paths)):
-            self.assertEqual((j["met"], j["evaluations"]), (r["met"], r["evaluations"]), label)
+        for label, r, j in zip([f[0] for f in forms(CLOSED_PAY)] + ["under", "open_hides"], receipts, self.js_payments(paths)):
+            self.assertEqual((j["met"], j["evaluations"], j.get("undisclosed")), (r["met"], r["evaluations"], r.get("undisclosed")), label)
 
     def test_a_checkout_in_it_is_checked_and_a_key_given_asks_for_it(self):
         g = self.g
@@ -106,6 +131,7 @@ class TypeUnread(U.Base):
                     failed = [] if refuted or label in OTHER else [("failed", why or alone[1])]
                     self.assertEqual([(x["state"], x["reason"]) for x in r["context"]["checks"] if x["artifact"] == "m"], failed)
                     self.assertEqual(r["valid"], not (refuted or failed))
+                    self.assertEqual(r["context"].get("undisclosed"), ["m"] if label in HIDES else None)
                     r = ap2.verify_evidence(p, context={"ucp_merchant_keys": {"a.1": g.mkey, "m": g.mkey}})   # named: one check, failed
                     self.assertEqual([x["state"] for x in r["context"]["checks"] if x["artifact"] == "m"], ["failed"])
         two = {"iss": "x", "delegate_payload": [g.content(g.jwt(changed)), g.content(g.jwt(bare))]}   # the second is the one refuted
@@ -118,6 +144,43 @@ class TypeUnread(U.Base):
         self.assertEqual((r["valid"], [(u["state"], u["reason"]) for u in r["ucp_binding"]][1:]), (True, [("not_evaluated", FORM)]))
         if shutil.which("node"):
             self.assertEqual(U._js(self, p)[1]["ucp_binding"], r["ucp_binding"])
+        # §16.1, each a mutant of the first tests' own lines that lived (2026-12-25)
+        whole, bare_c = g.content(g.jwt(g.signed())), g.content(g.jwt(bare))
+        nohash = {k: v for k, v in whole.items() if k != "checkout_hash"}
+
+        def entries(payload, name, **kw):
+            p = self.beside(good, root, payload, name); r = ap2.verify_evidence(p, **kw)
+            if shutil.which("node") and not kw:
+                j = U._js(self, p)[1]
+                self.assertEqual((j["valid"], j.get("ucp_binding")), (r["valid"], r.get("ucp_binding")), name)
+            return r, [(u["state"], u["reason"]) for u in r.get("ucp_binding", []) if u["mandate"] == "m"]
+        # a key given for it is not used: the entry of a good checkout in that form is never `verified`
+        r, got = entries({"iss": "x", "delegate_payload": [whole, {}]}, "key_named", context={"ucp_merchant_keys": {"a.1": g.mkey, "m": g.mkey}})
+        self.assertEqual((r["valid"], got), (False, [("not_evaluated", FORM)]))
+        self.assertEqual([(x["state"], x["reason"]) for x in r["context"]["checks"] if x["artifact"] == "m"], [("failed", FORM)])
+        r, got = entries({"iss": "x", "delegate_payload": [g.content(g.jwt(changed)), {}]}, "key_named_changed",
+                         context={"ucp_merchant_keys": {"a.1": g.mkey, "m": g.mkey}})   # nor is it refuted under that key
+        self.assertEqual(got, [("not_evaluated", FORM)])
+        # §16.3: an artifact that hides something and is named with a key has its check, and is not in `undisclosed`; the
+        # others are, sorted, whatever the order of the pack
+        other = dict({"iss": "x", "vct": "urn:example:id"}, **_hide("x", 1))
+        r, got = entries(other, "other_named", context={"ucp_merchant_keys": {"a.1": g.mkey, "m": g.mkey}})
+        self.assertEqual(([x["reason"] for x in r["context"]["checks"] if x["artifact"] == "m" and x["state"] == "failed"], r["context"].get("undisclosed")),
+                         (["not_closed_checkout_mandate"], None))
+        ks, kj = _make_signer(); p = os.path.join(self.d, "sorted.json")
+        ap2.build_evidence([{"name": "a", "sd_jwt": good}] + [{"name": n, "sd_jwt": _sign_jwt(ks, {"alg": "ES256"}, dict(other, n=n)) + "~"} for n in ("z", "b")],
+                           p, keys={"a": _pub(root), "z": _pub(kj), "b": _pub(kj)})
+        self.assertEqual(ap2.verify_evidence(p, context={"ucp_merchant_keys": {"a.1": g.mkey}})["context"]["undisclosed"], ["b", "z"])
+        # nothing hidden there: an absent checkout_hash is a wrong one
+        r, got = entries({"iss": "x", "delegate_payload": [nohash, {}]}, "no_hash")
+        self.assertEqual((r["valid"], got), (False, [("contradicted", "checkout_hash_mismatch")]))
+        # the first refuted, in the order of the list
+        for i, (order, why) in enumerate((([bare_c, nohash], "merchant_authorization_missing"), ([nohash, bare_c], "checkout_hash_mismatch"))):
+            self.assertEqual(entries({"iss": "x", "delegate_payload": order}, "first%d" % i)[1], [("contradicted", why)])
+        # an object of another type in it is no checkout, whatever it holds
+        for i, vct in enumerate(("mandate.payment.1", "mandate.checkout.open.1", "urn:example:id", None, 1)):
+            r, got = entries({"iss": "x", "delegate_payload": [dict(bare_c, vct=vct), {}]}, "other%d" % i)
+            self.assertEqual((r["valid"], got), (True, []), vct)
         sk, jwk = _make_signer()   # build refuses it too (§16.2)
         with self.assertRaises(ap2.Ap2EvidenceError):
             ap2.build_evidence([{"name": "m", "sd_jwt": _sign_jwt(sk, {"alg": "ES256"}, two) + "~"}], os.path.join(self.d, "b.json"), keys={"m": _pub(jwk)})

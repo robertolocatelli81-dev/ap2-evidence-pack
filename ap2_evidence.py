@@ -1479,6 +1479,11 @@ def _run_openssl(cmd: List[str], timeout: int, **kw):
     the input (measured 13/10/2026 with an openssl that answers after 20 s: a valid pack was `tsa_verified: false`,
     `valid: false`, exit 1 under `--require-anchor`)."""
     import subprocess
+    left = _SEARCH_RUNS.get()
+    if left is not None:   # 1.15.0: inside _other_path, whose runs of openssl are counted
+        if left[0] <= 0:
+            raise _Enough
+        left[0] -= 1
     try:
         r = subprocess.run(cmd, capture_output=True, timeout=timeout, **kw)
     except subprocess.TimeoutExpired as e:
@@ -1648,6 +1653,52 @@ def _issued_ones(exe: str, ders: List[bytes], anchors: str, at: List[str], d: st
         live = keep
 
 
+SEARCH_CERTIFICATES, SEARCH_CALLS = 32, 256   # of one _other_path: the certificates it looks at, the runs of openssl it makes
+_SEARCH_RUNS: ContextVar = ContextVar("ap2_search_runs", default=None)
+
+
+class _Enough(Exception):
+    """SEARCH_CALLS runs of openssl made"""
+
+
+def _other_path(exe: str, cert: Optional[bytes], pool: List[bytes], at: List[str], d: str, check):
+    """1.15.0 (SPEC §3.2, §6 step 7): the first answer of `check(path)` with exit 0, over the
+    paths up from `cert` (DER) through the untrusted certificates `pool`, each path given ALONE, the shortest first; None
+    when no path passes. `cert` None: the paths begin at each certificate of `pool` (a token, whose signer is one of its
+    certificates). openssl builds a chain on the first untrusted certificate of the issuer's name and does not go back:
+    two intermediates of one name, a second certificate of one whose path breaks a pathLenConstraint, or certificates
+    that issue each other in a loop hid the valid path beside them in one order. Nothing is trusted here: `check` is the
+    caller's whole check, run again. At most SEARCH_CERTIFICATES certificates and SEARCH_CALLS runs of openssl, those of
+    `check` included; past them None, and the refusal there was stands. `pool` is what was given, not what _issued_ones
+    keeps: with two intermediates of one name it drops the certificate below them when openssl tries the other first."""
+    pool = [c for c in dict.fromkeys(pool) if c != cert][:SEARCH_CERTIFICATES]
+    issuer, subject = os.path.join(d, "path_issuer.pem"), os.path.join(d, "path_subject.pem")
+    issuers: Dict[bytes, List[bytes]] = {}
+    paths: List[List[bytes]] = [[]] if cert is not None else [[c] for c in pool]   # grows while it is read
+    tok = _SEARCH_RUNS.set([SEARCH_CALLS])
+    try:
+        for path in paths:
+            r = check(path)
+            if r.returncode == 0:
+                return r
+            top = path[-1] if path else cert
+            if top not in issuers:
+                issuers[top] = []
+                _tmp_write(subject, _ski_pem(top))
+                for c in pool:
+                    if c != top:
+                        _tmp_write(issuer, _ski_pem(c))
+                        if _run_openssl([exe, "verify", *LOOSE, "-partial_chain", "-CAfile", issuer, "-no-CApath", "-no-CAstore"]
+                                        + at + [subject], 30).returncode == 0:
+                            issuers[top].append(c)
+            paths += [path + [c] for c in issuers[top] if c not in path]
+    except _Enough:
+        pass
+    finally:
+        _SEARCH_RUNS.reset(tok)
+    return None
+
+
 def _reply_with(reply: bytes, keep: List[bytes]) -> bytes:
     """a TimeStampResp, status granted, of the token of `reply` with, of its certificates, those of `keep` alone (the
     field `certificates` of SignedData is under no signature, RFC 5652 §5.1)"""
@@ -1797,9 +1848,10 @@ def _verify_x5c_chain(x5c: List[str], trust_anchor: str, at_time: Optional[str] 
                 r = run(some) if some else r
             if r.returncode != 0 and again:   # 1.14.0: once more, without the untrusted certificates that lead nowhere
                 live = _issued_ones(exe, untrusted, anchors, opts, d)
-                if len(live) < len(set(untrusted)):
-                    again_r = check(anchors, live, False)
-                    return again_r if again_r.returncode == 0 else r   # else the refusal of the certificates as given
+                again_r = check(anchors, live, False) if len(live) < len(set(untrusted)) else r
+                if again_r.returncode != 0:   # 1.15.0: each path up from the leaf, alone
+                    again_r = _other_path(exe, chain[0], untrusted, opts, d, lambda path: check(anchors, path, False))
+                return again_r or r   # else the refusal of the certificates as given
             return r
 
         def passed(r) -> bool:
@@ -2861,9 +2913,10 @@ def key_id_token_problem(der, digest_hex, ca_file, at, tmp, exe=None, *, day=Non
             r = run(some) if some else r
         if r.returncode != 0 and again:   # 1.14.0: once more, without the untrusted certificates that lead nowhere
             live = _issued_ones(exe, untrusted, anchors, opts[:2], tmp)
-            if len(live) < len(set(untrusted)):
-                again_r = check(anchors, live, False)
-                return again_r if again_r.returncode == 0 else r   # else the refusal of the certificates as given
+            again_r = check(anchors, live, False) if len(live) < len(set(untrusted)) else r
+            if again_r.returncode != 0:   # 1.15.0: each path up from the signer, alone
+                again_r = _other_path(exe, signer, untrusted, opts[:2], tmp, lambda path: check(anchors, path, False))
+            return again_r or r   # else the refusal of the certificates as given
         return r
     # 1.14.0 (SPEC §3.2, rule 6 of omega-nucleo-comune 0.9.1): openssl gets only the certificates whose key is admitted
     # on `day`; the signer's key is judged too
@@ -2982,10 +3035,11 @@ def _verify_rfc3161(tsr_b64: str, expected_digest_hex: str, timeout: int = 15, t
                 try:
                     certs = _ski_parts(_ski_token(reply))[2]
                     live = _issued_ones(exe, certs, anchors, at, d)
-                    if len(live) < len(set(certs)):
-                        again_r = check(anchors, _reply_with(reply, live), False)
-                        if again_r.returncode == 0:   # else the refusal of the token as given
-                            return again_r
+                    again_r = check(anchors, _reply_with(reply, live), False) if len(live) < len(set(certs)) else r
+                    if again_r.returncode != 0:   # 1.15.0: each path up from each certificate of the token, alone
+                        again_r = _other_path(exe, None, certs, at, d, lambda p: check(anchors, _reply_with(reply, p), False))
+                    if again_r is not None and again_r.returncode == 0:   # else the refusal of the token as given
+                        return again_r
                 except (ValueError, IndexError):
                     pass   # a token not read here: openssl's refusal stands
             return r
@@ -3616,6 +3670,7 @@ def check_context(context: Dict, art_results: List[Dict], verified_arts: List[Di
     by_name = {v["name"]: v["resolved_claims"] for v in verified_arts if isinstance(v["resolved_claims"], dict)}
     kb = {r.get("name"): r.get("kb_jwt") or {} for r in art_results}
     checks = []
+    unread: List[str] = []
     for claim in ("aud", "nonce"):
         for name, want in sorted((context.get(claim) or {}).items()):
             row = {"artifact": name, "check": claim, "state": "failed", "reason": None, "read_from": None}
@@ -3681,6 +3736,8 @@ def check_context(context: Dict, art_results: List[Dict], verified_arts: List[Di
                     left.append((v["name"], why))
         for name, reason in sorted(left):
             checks.append({"artifact": name, "check": "ucp_binding", "state": "failed", "reason": reason})
+        said = set(named) | set(of_mandate) | {n for n, _ in left}   # SPEC §16.3: read as the type it shows, and what it hides is said
+        unread = sorted(v["name"] for v in verified_arts if v["hidden"] and v["name"] not in said)
     if "at" in context:
         at = context["at"]
         for r in art_results:
@@ -3712,7 +3769,7 @@ def check_context(context: Dict, art_results: List[Dict], verified_arts: List[Di
                     break
             checks.append({"artifact": name, "check": "time", "state": "failed" if reason else "verified", "reason": reason, "claims": times})
     return {**({"at": context["at"]} if "at" in context else {}), "checks": checks,
-            "met": all(c["state"] == "verified" for c in checks)}
+            **({"undisclosed": unread} if unread else {}), "met": all(c["state"] == "verified" for c in checks)}
 
 
 def _refusal_receipt(msg: str, cls: str) -> Dict:
@@ -6083,6 +6140,10 @@ def _evaluate_payments(ev: Dict, out: Dict, one_transaction: bool, merchant_keys
         e["state"] = _state_of(e["results"])
         out["evaluations"].append(e)
     out["met"] = bool(out["evaluations"]) and all(e["state"] == "verified" for e in out["evaluations"])
+    said = {n for e in out["evaluations"] for n in (e["closed"], e["open"])}
+    unread = [x["name"] for x in arts if x["keep"] and x["name"] not in said]
+    if unread:   # SPEC §14.1: read as the type they show, and what they hide is said
+        out["undisclosed"] = unread
     stray = sorted(n for n in merchant_keys if n not in by_name or by_name[n]["vct"] != "mandate.checkout.1")
     if stray:   # a key for something that is not a closed checkout of this pack is the caller's error, never a key not used in silence
         raise ValueError(f"merchant_keys: {_nameable(stray[0])} is not a closed checkout mandate of this pack (SPEC §15.3)")

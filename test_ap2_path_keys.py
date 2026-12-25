@@ -84,16 +84,17 @@ KINDS = {"rsa1024": (False, False, False), "secp256k1": (False, False, False), "
          "bp256": (True, True, True), "ed25519": (True, True, True)}
 
 
-def cert(cn, issuer_cn, kind, signer_kind, role, serial=None, until=2032):
+def cert(cn, issuer_cn, kind, signer_kind, role, serial=None, until=2032, own=None, by=None, pathlen=None):
     """a certificate of `cn` with the key of `kind`, signed by the key of `signer_kind`; role: ca, tsa or leaf. Valid
-    2018-01-01 to 2032-01-01, so that a proven time of 2019 or of 2028 is inside it (`until`: to the first day of another year)"""
-    pub = key(kind, cn).public_key()
+    2018-01-01 to 2032-01-01, so that a proven time of 2019 or of 2028 is inside it (`until`: to the first day of another year).
+    `own`, `by`: the name its key and its signer's key are kept under, when not `cn` and `issuer_cn` (two keys of one name)"""
+    pub = key(kind, own or cn).public_key()
     b = (x509.CertificateBuilder()
          .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)]))
          .issuer_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, issuer_cn)]))
          .public_key(pub).serial_number(serial or x509.random_serial_number())
          .not_valid_before(datetime.datetime(2018, 1, 1)).not_valid_after(datetime.datetime(until, 1, 1))
-         .add_extension(x509.BasicConstraints(ca=role == "ca", path_length=None), critical=True)
+         .add_extension(x509.BasicConstraints(ca=role == "ca", path_length=pathlen), critical=True)
          .add_extension(x509.SubjectKeyIdentifier.from_public_key(pub), critical=False))
     usage = dict(digital_signature=role != "ca", content_commitment=False, key_encipherment=False, data_encipherment=False,
                  key_agreement=False, key_cert_sign=role == "ca", crl_sign=role == "ca", encipher_only=False,
@@ -101,7 +102,7 @@ def cert(cn, issuer_cn, kind, signer_kind, role, serial=None, until=2032):
     b = b.add_extension(x509.KeyUsage(**usage), critical=True)
     if role == "tsa":
         b = b.add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.TIME_STAMPING]), critical=True)
-    sk = key(signer_kind, issuer_cn)
+    sk = key(signer_kind, by or issuer_cn)
     return b.sign(sk, None if isinstance(sk, (ed25519.Ed25519PrivateKey, ed448.Ed448PrivateKey)) else hashes.SHA256())
 
 
@@ -341,6 +342,63 @@ class PathKeys(unittest.TestCase):
         self.assertGreaterEqual(len(asked), 6)   # two certificates, in three checks
         for a in asked:
             self.assertIn("-attime", a)
+
+    def test_every_path_up_from_the_signer_is_tried(self):
+        """1.15.0 (SPEC §3.2, §6 step 7): openssl builds on the first certificate of the issuer's name and does not go back.
+        Two intermediates of one name and two keys, both under the root, or one level above the signer's; a second certificate of the intermediate under a
+        CA whose pathLenConstraint that path breaks; two CAs that certify each other, the intermediate with pathlen 0.
+        The valid path is found in every order of the certificates, in the TSA check (both forms of sid) and in the x5c
+        check. On fcab593 and on 1.14.0 each case was refused in one order at least (measured 2026-12-25, OpenSSL 3.0.22).
+        Controls: each case is refused in some order when the search may run openssl no more; a path that is not there is
+        refused; a certificate past the first SEARCH_CERTIFICATES is not looked at."""
+        import itertools
+        root = cert("root", "root", "p256", "p256", "ca")
+        tsa, leaf = cert("end", "sub", "p256", "p256", "tsa"), cert("end", "sub", "p256", "p256", "leaf")
+        cases = {
+            "two keys of one name": [cert("sub", "root", "p256", "p256", "ca", own="twin"), cert("sub", "root", "p256", "p256", "ca")],
+            "two keys of one name, a level up": [cert("mid", "root", "p256", "p256", "ca", own="twin"), cert("mid", "root", "p256", "p256", "ca"),
+                                                 cert("sub", "mid", "p256", "p256", "ca")],
+            "a path that breaks a pathlen": [cert("sub", "mid", "p256", "p256", "ca"), cert("mid", "root", "p256", "p256", "ca", pathlen=0),
+                                             cert("sub", "root", "p256", "p256", "ca")],
+            "a loop": [cert("sub", "far", "p256", "p256", "ca", pathlen=0), cert("far", "sub", "p256", "p256", "ca"),
+                       cert("sub", "root", "p256", "p256", "ca", pathlen=0)]}
+
+        def in_order(reply, ders):   # the token's certificates in that order: the field is under no signature (RFC 5652 §5.1)
+            ci = A._ski_items(A._ski_one(A._ski_token(reply), "ContentInfo", 0x30), "ContentInfo")
+            sd = A._ski_items(A._ski_one(ci[1][1], "SignedData", 0x30), "SignedData")
+            body = b"".join(A._ski_tlv(t, b"".join(ders) if t == 0xA0 and i > 2 else v) for i, (t, v) in enumerate(sd))
+            return _tlv(0x30, _tlv(0x30, b"\x02\x01\x00") + _tlv(0x30, _tlv(ci[0][0], ci[0][1]) + _tlv(0xA0, _tlv(0x30, body))))
+        for label, certs in cases.items():
+            made, refused = self.tokens(tsa, certs), [0, 0, 0]   # the two forms of sid, the x5c chain
+            for order in itertools.permutations(certs):
+                at = (label, [certs.index(c) for c in order])
+                replies = [in_order(r, [der(tsa)] + [der(c) for c in order]) for r in made]
+                self.assertEqual(self.tsa(replies, pem(root)), [(True, None)] * 2, at)
+                self.assertEqual(self.x5c([leaf] + list(order), pem(root)), (True, None), at)
+                with mock.patch.object(A, "SEARCH_CALLS", 0):   # the search is what finds it, in each of the three checks
+                    for i, v in enumerate([v for v, _ in self.tsa(replies, pem(root))] + [self.x5c([leaf] + list(order), pem(root))[0]]):
+                        refused[i] += v is False
+            self.assertTrue(all(refused), (label, refused))
+        old = {n: cert(n, i, "p256", "p256", r, until=2020, own=o) for n, i, r, o in (   # which certificate issued which is asked at the proven time
+            ("root", "root", "ca", None), ("twin", "root", "ca", "twin"), ("sub", "root", "ca", None), ("end", "sub", "leaf", None))}
+        old["twin"] = cert("sub", "root", "p256", "p256", "ca", until=2020, own="twin")
+        self.assertEqual(self.x5c([old["end"], old["twin"], old["sub"]], pem(old["root"]), at_time="20190601120000Z"), (True, None))
+        self.assertIs(self.x5c([old["end"], old["twin"], old["sub"]], pem(old["root"]))[0], False)   # at the clock they have ended
+        twin_tsa, twin_leaf = (cert("end", "sub", "p256", "p256", r, by="twin") for r in ("tsa", "leaf"))   # no certificate under the root holds that key
+        only = [cert("sub", "root", "p256", "p256", "ca"), cert("sub", "far", "p256", "p256", "ca", own="twin")]
+        for order in (only, only[::-1]):
+            self.assertEqual([v for v, _ in self.tsa(self.tokens(twin_tsa, order), pem(root))], [False, False])
+            self.assertIs(self.x5c([twin_leaf] + order, pem(root))[0], False)
+        diag = {}   # and the refusal is the one of the certificates as given (§6.9: a signature inside the chain does not verify)
+        self.assertIs(A._verify_x5c_chain([base64.b64encode(der(c)).decode() for c in [twin_leaf] + only], self.put("anchors.pem", pem(root)), diag=diag), False)
+        self.assertEqual(diag.get("broken"), "certificate signature failure")
+        many = [cert("sub", "root", "p256", "p256", "ca", own="other%d" % i) for i in range(A.SEARCH_CERTIFICATES)]
+        self.assertIs(self.x5c([leaf] + many + [cases["two keys of one name"][1]], pem(root))[0], False)   # the 33rd is the one
+        self.assertIs(self.x5c([leaf] + many[1:] + [cases["two keys of one name"][1]], pem(root))[0], True)   # the 32nd
+        for runs, found in ((33, False), (34, True)):   # the leaf alone, 32 times who issued it, the path: 34 runs of openssl
+            with mock.patch.object(A, "SEARCH_CALLS", runs):
+                self.assertIs(self.x5c([leaf] + many[1:] + [cases["two keys of one name"][1]], pem(root))[0], found, runs)
+        self.assertEqual((A.SEARCH_CERTIFICATES, A.SEARCH_CALLS), (32, 256))
 
     def test_the_digest_of_the_token_is_judged_before_the_keys(self):
         """SPEC §3.2: rule 5 before rule 6 and before openssl. A path of P-256 keys, admitted on every day, and a token

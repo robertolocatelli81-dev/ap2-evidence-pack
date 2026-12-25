@@ -3,11 +3,13 @@
 
 # ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.15.0 (2026-12-26)
 
-> Revision 1.15.0 (2026-12-25; UCP, AP2 and the IETF draft read that day, versions in §16): §16 (new), the UCP nested
+> Revision 1.15.0 (2026-12-26; UCP, AP2 and the IETF draft read on 2026-12-25, versions in §16): §16 (new), the UCP nested
 > binding — a closed checkout mandate whose `checkout_jwt` holds a UCP checkout must hold the business's
 > `ap2.merchant_authorization`, and `checkout_hash` must name that `checkout_jwt`: refuted without any key, the pack is
 > not `valid` (receipt member `ucp_binding`); under the business's key (`context.ucp_merchant_keys`) both signatures are
 > checked. The format of a pack is unchanged; four vectors are added. A pack 1.14.0 called `valid` can be refused.
+> §14.1: an artifact whose type cannot be read has an entry, so a pack 1.14.0 called `met` can be not `met`. §3.2 and
+> §6 step 7: a check of a TSA path or of an x5c chain that is refused is made again on each path up from the signer.
 
 > Revision 1.14.0 (2026-12-22; the rules are rules 5 and 6 of omega-nucleo-comune 0.9.0, whose sources are read and dated
 > there): §3.2, every certificate of the TSA path (the TSA's own, each intermediate, the root of `--tsa-cert`) holds a
@@ -909,9 +911,15 @@ on the path (its twin) is not chosen in its place. openssl builds its chain on t
 issuer's name and does not go back: a check that is refused is made again without the untrusted certificates that no
 certificate given has issued, and so on up, and the file of admitted certificates of `--tsa-cert` holds only those that
 still reach a root of it, so that a second certificate of an intermediate under a root that is not given, or under one
-left out for its key, does not hide the valid path beside it (§6 step 7 the same). Certificates that issue each other
-in a loop can still hide it, as up to 1.13.0: the answer is then the refusal, or the key not admitted when the token
-and the file as given pass. Three cases are not filtered: a `--tsa-cert` file with a `TRUSTED
+left out for its key, does not hide the valid path beside it (§6 step 7 the same). From 1.15.0 a check that is still
+refused is made again on each path up from the signer through the untrusted certificates as given (in `openssl ts
+-verify`, up from each certificate of the token), each path alone, the shortest first: two intermediates of one name
+with two keys, a second certificate of an intermediate whose path breaks a `pathLenConstraint`, and certificates that
+issue each other in a loop no longer hide the valid path beside them (up to 1.14.0 each was refused in one order of the
+certificates at least; with two intermediates of one name the filter above dropped the certificate below them). The
+search looks at 32 certificates and runs openssl 256 times at most; past them the answer is the refusal there was, or
+the key not admitted when the token and the file as given pass. Nothing more is trusted: each answer is the whole check
+on a subset of what was given. Three cases are not filtered: a `--tsa-cert` file with a `TRUSTED
 CERTIFICATE` block (openssl's trust settings, which a subset would drop) and a certificate not admitted, a file none of
 whose certificates is admitted, and a file openssl does not read; nothing is then given to openssl in its filtered form, and the check on the file as given
 decides as above (passing = the key not admitted). In the subjectKeyIdentifier form the signer certificate that `openssl
@@ -2417,10 +2425,23 @@ An artifact whose content's `vct` is not one of the four types of §2.2 (absent,
 and not passed over: when an open mandate is up its chain, or when its `vct` begins with `mandate.`, it is one entry with
 `kind` `null`, `open` the nearest open mandate above it (or `null`) and the result `mandate_type` / `not_evaluated` /
 `vct_unknown`, so a pack with a payment of a type this profile does not know is never `met`. From 1.15.0 the same entry,
-with `open` `null`, is made for any other artifact whose type cannot be read: `mandate_form_unsupported` when its
-`delegate_payload` is not a list of exactly one object, `undisclosed_digests` when a digest with no disclosure may hold
-that content or its `vct`. Up to 1.14.0 a closed payment written that way beside a good chain was passed over and the pack
-was `met`. An artifact that shows a `vct` of another kind, or shows that it has none, has no entry.
+with `open` `null`, is made for any other artifact whose type cannot be read. Its `delegate_payload` is not a list of
+exactly one object: `undisclosed_digests` when the artifact holds a digest with no disclosure anywhere, else
+`mandate_form_unsupported`. Its Mandate Content shows no `vct` and holds a digest with no disclosure: `undisclosed_digests`.
+Up to 1.14.0 a closed payment written that way beside a good chain was passed over and the pack was `met`. The rule does
+not ask what the artifact is: a receipt, or any artifact with no `vct`, that holds a digest with no disclosure at its top
+level (a member left out, a decoy digest) has that entry too, and a pack with one is not `met` where 1.14.0 could say
+`met`. An artifact that shows a `vct` of another kind (`null` or a value that is no string included), or shows that it
+has none, has no entry.
+
+Not seen, here and in §16: an artifact is read as the type it shows. A token signed with a `vct` of another kind at the
+top level and its `delegate_payload` behind a digest of the payload (the two readings of §11.1) is a payment with that
+disclosure and has no entry without it; one whose `delegate_payload` shows one object of another kind and holds a second
+element behind a digest has the entry `mandate_form_unsupported` with that disclosure and none without it. Nothing then
+says that a payment is there, as nothing says it of a payment left out of the pack: `met` speaks of the payments the
+pack shows. What can be said is said: member `undisclosed`, the names, in the order of the pack, of the artifacts that
+hold a digest with no disclosure anywhere and are neither `closed` nor `open` of an entry; it is absent when there are
+none, and it does not change `met` (an identity credential that hides a claim is there too, and so is a decoy digest).
 
 `met` says nothing of a mandate's status: a pack whose `status_snapshots` (§2.3) show the open mandate `invalid` can be
 `met`. The state and its time are in the `verify` receipt, and the relying party reads them there.
@@ -2684,7 +2705,9 @@ takes ASCII digits with no sign and no leading zero.
     ASCII string and it names none; `not_evaluated` / `checkout_not_in_pack` when the pack holds none (a `checkout_jwt`
     that is no ASCII string is no checkout to name; §14.5 contradicts it); `not_evaluated` / `undisclosed_digests` when
     the member is hidden. Only SHA-256 is computed (the schema: "the same as the sd_hash field ... or sha256 if absent").
-  - member `receipts`: one entry for each artifact that is no AP2 mandate and carries a string `reference`,
+  - member `receipts`: one entry for each artifact that shows no `vct` in its Mandate Content (§11.1; `null`, and an
+    artifact with no Mandate Content, included) and carries a string `reference` at the top level of its payload (an
+    artifact that shows a `vct` of any kind is no receipt here),
     `{"receipt", "mandate", "kind", "state", "reasons"}`. `mandate` is the closed mandate its `reference` names under
     either definition of §4.1, `kind` that mandate's family; with none, `not_evaluated` / `mandate_not_in_pack`.
     Otherwise the claims are read against AP2's schema of that kind at `e1ea56d` (`payment_receipt.json`,
@@ -2757,8 +2780,9 @@ authorization reattached to its payload, a UCP checkout with no `ap2` member, an
 It applies to every artifact that verified (§6) and whose Mandate Content (§11.1) has the `vct` `mandate.checkout.1`. The
 first line below that applies is the answer; `not_evaluated` never means that the binding holds. An artifact whose
 `delegate_payload` is not a list of exactly one object has no Mandate Content (§11.1); each object in it (or itself, when
-it is an object) whose `vct` is `mandate.checkout.1` is checked without a key: the artifact has one entry, the first
-`contradicted` of them, else `not_evaluated` / `mandate_form_unsupported`.
+it is an object) whose `vct` is `mandate.checkout.1` is checked without a key, also when a key is given for that
+artifact: when there is one, the artifact has one entry, the first `contradicted` of them in the order of the list, else
+`not_evaluated` / `mandate_form_unsupported`. An object in it that hides its `vct` is not such an object.
 
 | condition, in this order | state | reason |
 |---|---|---|
@@ -2810,7 +2834,9 @@ pack: each other entry of §16.2 that is `not_evaluated` gets, after the names g
 that entry's reason (`merchant_key_not_given`, `undisclosed_digests`, `checkout_jwt_malformed`, `not_ucp_checkout`,
 `mandate_form_unsupported`), and `policy.unmet` lists `context`. So does a verified artifact that has no entry of §16.2
 and whose type cannot be read, with the reason of §14.1 (`undisclosed_digests`, `mandate_form_unsupported`): it may be a
-closed checkout mandate. No reason is left alone,
+closed checkout mandate. Each other verified artifact that holds a digest with no disclosure anywhere, has no entry of
+§16.2 and is not named with a key is read as the type it shows (§14.1), and its name is in `context.undisclosed`, sorted;
+the member is absent when there are none, and it does not change `met` or `valid`. No reason is left alone,
 because whoever presents the mandate decides each of them: what to disclose, and whether the checkout shown carries
 `ucp` or `ap2`. A pack that also holds checkouts that are not UCP's is therefore not `valid` under a key: verify those
 without one. A JWK that is empty, not an object or has a private member is a caller's error.
@@ -2828,7 +2854,7 @@ false. A checkout that is not UCP's has no such check.
   in the pack.
 - The UCP schema of the checkout, and signatures other than ES256.
 - What a digest with no disclosure holds in an artifact that shows its `vct`, a `delegate_payload` included: the artifact
-  is read as the type it shows.
+  is read as the type it shows, and only named (§14.1, §16.3, `undisclosed`).
 - Without a key, any signature of the business: terms changed after it signed are seen only under the key. A pack that
   is `valid` with `merchant_key_not_given` has not had the verification UCP requires of the platform and of the business:
   `valid` then says that the pack is whole and that nothing in it is refuted, not that the checkout is the business's.

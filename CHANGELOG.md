@@ -5,9 +5,14 @@
 **A mandate whose type cannot be read is no longer passed over.** Up to 1.14.0 `payments` could answer `met` for a pack
 that held, beside a good chain, a closed payment written as `delegate_payload: [payment, {}]`, as an object instead of a
 list, or with its `vct` hidden: it had no entry. It has one now, `not_evaluated` with `mandate_form_unsupported` or
-`undisclosed_digests`, and the pack is not `met` (SPEC §14.1; both verifiers). The checks of §16 below follow the same rule:
-a UCP checkout in such a form is refused for what it refutes by itself, and under a key given it is a failed check. Who
-writes such a mandate must hold its signing key. Tests: `test_ap2_type_unread.py`.
+`undisclosed_digests`, and the pack is not `met` (SPEC §14.1; both verifiers). The rule does not ask what the artifact
+is: a receipt, or any artifact with no `vct`, that holds a digest with no disclosure at its top level has that entry
+too, so such a pack, `met` in 1.14.0, is not `met` now. The checks of §16 below follow the same rule: a UCP checkout in
+a `delegate_payload` that is not a list of one object is refused for what it refutes by itself, and under a key given
+each of the three forms is a failed check. Not closed, and said in SPEC §14.1 and §16.5: an artifact is read as the type
+it shows, so a token signed with a `vct` at the top level and its `delegate_payload` behind a digest has no entry when
+that disclosure is left out; the new member `undisclosed`, in `payments` and, under a business's key, in `context`,
+names each artifact that hides something and has no entry, and leaves the answer as it is. Who writes such a mandate must hold its signing key. Tests: `test_ap2_type_unread.py`.
 
 The UCP nested binding of a closed checkout mandate (SPEC §16, sources read on 2026-12-25). A pack that 1.14.0 called
 `valid` can be refused; the format of a pack is unchanged.
@@ -24,8 +29,8 @@ The UCP nested binding of a closed checkout mandate (SPEC §16, sources read on 
   (`merchant_signature_invalid`, `merchant_authorization_invalid`); a mandate that is not `verified` is
   `policy.unmet` `context`. A key given asks for that signature on every closed checkout mandate of the pack: one that
   is not named and not refuted is `failed` with its reason (`merchant_key_not_given`, `undisclosed_digests`,
-  `checkout_jwt_malformed`, `not_ucp_checkout`), an artifact that hides its `vct` is `failed`, `undisclosed_digests`, and
-  the pack is not `valid` (SPEC §16.3).
+  `checkout_jwt_malformed`, `not_ucp_checkout`, `mandate_form_unsupported`), an artifact whose type cannot be read is
+  `failed` (`undisclosed_digests`, `mandate_form_unsupported`), and the pack is not `valid` (SPEC §16.3).
 - `payments`: the check `ucp_binding` on a UCP checkout. Without `--merchant-key` it is `not_evaluated`, so `met` is false
   where 1.14.0 could say true; other checkouts are judged as before.
 - Measured on the six vectors of vishkaty/ucp-conformance (MIT, copied in `spec/vectors/ucp_conformance/`): 1.14.0 accepts
@@ -42,6 +47,17 @@ The UCP nested binding of a closed checkout mandate (SPEC §16, sources read on 
   1.14.0 on 2026-12-25 (Python 3.11.2, processor time): 4000 such lines (109 KiB) took 3.5 s in the first and 3.1 s in the
   second, 16000 (437 KiB) 60 s and 57 s, and 2.3 s in the expression of the JavaScript verifier. Now 16000 take 8 ms and
   1 ms, and the blocks found are the same. Test: `test_ap2_pem_search.py`.
+- `verify --tsa-cert` and `--trust-anchor`: every path up from the signer is tried (SPEC §3.2, §6 step 7; reference
+  only, the JavaScript verifier runs no openssl). openssl builds its chain on the first untrusted certificate of the
+  issuer's name and does not go back; 1.14.0 took away the certificates that lead nowhere and said that a loop was not
+  covered. Measured on 1.14.0 and on this tree before the change, on 2026-12-25 with OpenSSL 3.0.22: a valid token and a
+  valid x5c chain were refused, in one order of the certificates at least, with two intermediates of one name and two
+  keys under the root (the filter of 1.14.0 dropped the certificate below them), with a second certificate of the
+  intermediate under a CA whose `pathLenConstraint` that path breaks, and with two CAs certified by each other when the
+  intermediate has `pathLenConstraint` 0. Now a check that is still refused is made again on each path up from the
+  signer, given alone, the shortest first: 32 certificates and 256 runs of openssl at most, past which the refusal
+  stands. Nothing more is trusted: each answer is the whole check on a subset of what was given. Test:
+  `test_ap2_path_keys.py`.
 - `ap2_nucleo/` is omega-nucleo-comune 0.9.1 (tag v0.9.1, commit 7500c14): the point checks of Ed25519 and Ed448 keys
   count in the bound of work of a call, so in a token the key after 1024 Ed25519 or 256 Ed448 keys is `not_read`, where
   the time grew with their number.
