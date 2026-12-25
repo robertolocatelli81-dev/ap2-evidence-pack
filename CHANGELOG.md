@@ -9,8 +9,9 @@ The UCP nested binding of a closed checkout mandate (SPEC §16, sources read on 
   the business's `ap2.merchant_authorization` (UCP v2026-08-25: "The checkout mandate **MUST** contain the full checkout
   response including the `ap2.merchant_authorization` field"), and `checkout_hash` must be the hash of that
   `checkout_jwt`. Up to 1.14.0 `build` and `verify` looked at neither. New receipt member `ucp_binding`, one entry for each
-  closed checkout mandate, always made; `checkout_hash_mismatch`, `merchant_authorization_missing`,
-  `merchant_authorization_malformed` and `merchant_authorization_alg_not_allowed` need no key and make the pack not `valid`.
+  closed checkout mandate that verified, always made; `checkout_hash_mismatch`, `merchant_authorization_missing`,
+  `merchant_authorization_malformed` (a signature that has not the length of its algorithm included) and
+  `merchant_authorization_alg_not_allowed` need no key and make the pack not `valid`.
 - `verify --ucp-merchant-key NAME=FILE` (library: `context.ucp_merchant_keys`; reference only): under the business's ES256
   key both its signatures are checked, the second over the RFC 8785 form of the checkout without `ap2`
   (`merchant_signature_invalid`, `merchant_authorization_invalid`); a mandate that is not `verified` is
@@ -23,7 +24,8 @@ The UCP nested binding of a closed checkout mandate (SPEC §16, sources read on 
 - SPEC §6.9: the equation of `valid` names the two receipt members beside the five states, `ucp_binding` and `not_before`
   (the second has decided `valid` since 1.8.0, §12.3, and was not in the equation); `verifiers/states_controls.py` checks it.
 - Not checked, and said in SPEC §16.5: the terms of the business's session, where its key comes from, ES384, ES512 and
-  EdDSA (`not_evaluated`), and any key in the JavaScript verifier.
+  EdDSA (`not_evaluated`), and any key in the JavaScript verifier. UCP requires the platform and the business to verify
+  the business's signature: a pack that is `valid` with `merchant_key_not_given` has not had that verification.
 - Conformance set: 94 vectors (+ 4, `make_vectors_1150.py`).
 - CI: the macOS cells are a job of their own, `tests-macos`, at most five at a time.
 

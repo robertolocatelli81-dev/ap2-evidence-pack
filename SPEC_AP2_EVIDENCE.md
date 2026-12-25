@@ -1474,8 +1474,11 @@ valid, §5).
 **`valid` and the states.** `valid` keeps its §6 step 8 definition. On every admitted receipt it equals: no subject but
 `issuer_identity` is `contradicted`, AND no producer entry is `SKIP` (`backend_missing`), AND `policy.met`, AND the two
 receipt members beside the states hold no failure: `not_before` is not `failed` (§12.3, 1.8.0; written here in 1.15.0) and
-no entry of `ucp_binding` is `contradicted` (§16.2, 1.15.0). Two terms are
-not those of the equation the design of this revision pre-registered (every subject; no `SKIP` term), and both come from
+no entry of `ucp_binding` is `contradicted` (§16.2, 1.15.0). Four terms are
+not those of the equation the design of this revision pre-registered (every subject; no `SKIP` term; no receipt member
+beside the states). The two receipt members are the ones just named: the pre-registered equation also fails on the three
+vectors of §16 that are not `valid` and hold no contradicted subject (`ucp_checkout_hash_mismatch`,
+`ucp_merchant_authorization_missing`, `ucp_merchant_authorization_alg`; `test_ap2_states.py`). The other two come from
 rules of earlier revisions this one does not change: an x5c chain never decided `valid` (§6 step 7: a flag, not a failure
 — vector `issuer_x5c_chain_broken` is valid with `issuer_identity` contradicted, and since 1.10.0 also
 `issuer_x5c_key_purpose_not_signing`), and §5 makes a block with a `SKIP` entry
@@ -1759,6 +1762,7 @@ run. `74` with nothing or a cut JSON means the receipt was not written. Read the
 |---|---|---|
 | `contradicted` on `sealed_content`, `holder_binding`, `time_anchor` or `producer_signature` | a check ran and failed: the sealed content is not what was sealed, an artifact or a KB-JWT does not verify, a claimed anchor does not bind this digest, a producer signature fails; `valid` is `false` whatever the policy | do not rely on the pack; the submitting party may supply a conformant one |
 | no state `contradicted`, and an entry of `ucp_binding` `contradicted` (§16, 1.15.0) | the pack holds what was sealed, and the UCP checkout in that closed checkout mandate is not shown to be the business's: its `reason` says which check failed; `valid` is `false` | do not rely on the terms of that checkout as terms the business signed |
+| an entry of `ucp_binding` `not_evaluated` (§16, 1.15.0) | nothing about that checkout: the business's signatures were not checked here (`merchant_key_not_given`, `merchant_alg_not_es256`), the mandate hides the member (`undisclosed_digests`), or the checkout is not UCP's or cannot be read (`not_ucp_checkout`, `checkout_jwt_malformed`); `valid` does not depend on it | for a UCP checkout, verify again with the business's key (`--ucp-merchant-key`, §16.3): UCP requires that signature to be verified, and until it is the terms are not shown to be the business's |
 | `contradicted` on `issuer_identity` (`chain_broken`) | a certificate signature inside an x5c chain fails; `valid` is unchanged (a chain never decides `valid`, §6 step 7) | do not rely on that key's certificate for the issuer's identity |
 | `not_evaluated` | the property was not established HERE — never a pass, never tampering | supply what the reason names and verify again: `instrument_failure` — a verifier and machine that can run the check; `backend_missing` — a verifier with ML-DSA-65; `self_asserted` or `key_unresolved` on the producer — the producer's key, obtained out of band and pinned; `tsa_not_checked` or `tsa_invalid` — the certificate of a TSA you trust (`--tsa-cert`); `no_trust_anchor`, `chain_unresolved` or `self_asserted` on the issuer — your trust anchor, or the out-of-band key comparison below; `holder_key_unknown` — the holder binding is not established by this pack; `not_present` — the pack carries no such element |
 | `verified` | the check ran and passed, within its scope: `producer_signature` — signed by a key YOU pinned (by a classical key alone when your set holds no `ml-dsa-65` key: `pq_protected` and `producer_signatures.scheme` say which); `time_anchor` — every token binds this digest and is signed by a TSA whose certificate you gave, at its `gen_time`; `issuer_identity` (`ca_certified`) — a CA under your anchor certified each key, never that the key is the issuer's: `x5c_leaf` names the certificate holder, which you match to the issuer | rely on that property, in that scope |
@@ -2689,13 +2693,19 @@ vishkaty/ucp-conformance whose chain is sound and whose nested binding is broken
   the main branch at `7358f35` (sha256 `cfcdbf1a…19cc`): "The checkout mandate **MUST** contain the full checkout response
   including the `ap2.merchant_authorization` field"; the authorization is a detached JWS (RFC 7515 Appendix F),
   `<header>..<signature>`, whose header carries `alg` and `kid`, over the JCS form (RFC 8785) of the checkout without its
-  `ap2` member; its key is published by the business in `/.well-known/ucp`.
+  `ap2` member; its key is published by the business in `/.well-known/ucp`. UCP makes the check of that signature a duty
+  of both parties, "The platform **MUST** verify the signature" before the checkout is shown to the user, and on
+  `complete` the business must "Confirm `ap2.merchant_authorization` in the embedded checkout is the business's own valid
+  signature"; it names no outcome in which an authorization nobody verified is accepted (`merchant_authorization_invalid`:
+  "The business authorization signature could not be verified").
 - AP2 v0.2.0, main at `e1ea56d`, `docs/ap2/checkout_mandate.md`: `checkout_hash` is the hash of `checkout_jwt` under the
   mandate's `_sd_alg` (here always SHA-256: §6 step 2 refuses any other); `checkout_jwt` is "the merchant-signed JWT", and
   "when used with the Universal Commerce Protocol this MUST be the Checkout object".
-- draft-ietf-oauth-delegate-sd-jwt-00 (2026-10-30, Internet-Draft, expires 2027-05-03; replaces
+- draft-ietf-oauth-delegate-sd-jwt-00 (posted 2026-10-30, Internet-Draft; the datatracker gives 2027-05-03 as its expiry,
+  the document, dated 2026-10-26, 2027-04-29; replaces
   draft-gco-oauth-delegate-sd-jwt-00): the chain (§2.1); it says nothing of the checkout.
-- vishkaty/ucp-conformance at `b9de3f7` (MIT): the vectors and the checks its harness makes.
+- vishkaty/ucp-conformance at `b9de3f7` (MIT; the six files are the same at its latest tag, v0.4.0, `0079738`): the
+  vectors and the checks its harness makes.
 
 **Direction, declared.** UCP pull request #1166 (open, head `d1ad6df`) would make the `checkout_jwt` itself the
 authorization reattached to its payload, a UCP checkout with no `ap2` member, and #466 (open, head `51f9e71`) would make
@@ -2716,6 +2726,7 @@ first line below that applies is the answer; `not_evaluated` never means that th
 | the checkout has no `ap2`, or `ap2` is an object without `merchant_authorization` | `contradicted` | `merchant_authorization_missing` |
 | `ap2` is not an object; the authorization is not a string `<header>..<signature>` in base64url; its header is not a JSON object with `alg` and `kid`, both non-empty strings, or carries `crit` | `contradicted` | `merchant_authorization_malformed` |
 | its `alg` is not `ES256`, `ES384`, `ES512`, `EdDSA` or `Ed25519` | `contradicted` | `merchant_authorization_alg_not_allowed` |
+| the signature has not the length of that `alg`: 64 octets for `ES256` and `Ed25519`, 96 for `ES384`, 132 for `ES512`, 64 or 114 for `EdDSA` (RFC 7518 §3.4, RFC 8032) | `contradicted` | `merchant_authorization_malformed` |
 | no key of the business is given | `not_evaluated` | `merchant_key_not_given` |
 | the signature of `checkout_jwt` does not verify under the key | `contradicted` | `merchant_signature_invalid` |
 | the `alg` of either signature is not `ES256` | `not_evaluated` | `merchant_alg_not_es256` |
@@ -2765,7 +2776,9 @@ false. A checkout that is not UCP's has no such check.
 - That the key is the one the business published in `/.well-known/ucp` that day: the caller gives it, and it is not sealed
   in the pack.
 - The UCP schema of the checkout, and signatures other than ES256.
-- Without a key, any signature of the business: terms changed after it signed are seen only under the key.
+- Without a key, any signature of the business: terms changed after it signed are seen only under the key. A pack that
+  is `valid` with `merchant_key_not_given` has not had the verification UCP requires of the platform and of the business:
+  `valid` then says that the pack is whole and that nothing in it is refuted, not that the checkout is the business's.
 - The JavaScript verifier takes no key: it makes the checks of §16.1 up to `merchant_key_not_given`.
 - `payments` reads the checkout's constraints under §3.1 alone: a checkout with a number written with a fraction is still
   `checkout_jwt_malformed` there (§14.5).

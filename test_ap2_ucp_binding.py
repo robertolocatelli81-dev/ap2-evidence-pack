@@ -156,11 +156,14 @@ class Generated(Base):
         self.msk, mjwk = _make_signer(); self.mkey = _pub(mjwk)
         self.m = Mandates(16)
 
-    def auth(self, checkout, header=None, sk=None):
+    def auth(self, checkout, header=None, sk=None, octets=None):
+        """The authorization of `checkout`; under a header that names another algorithm, or with `octets`, bytes of that length."""
         body = canonical_json_jcs({k: v for k, v in checkout.items() if k != "ap2"})
         h = _segment({"alg": "ES256", "kid": "m1"} if header is None else header)
-        sig = ap2._b64url(self.sign(sk or self.msk, (h + "." + ap2._b64url(body)).encode()))
-        return h + ".." + sig
+        sig = self.sign(sk or self.msk, (h + "." + ap2._b64url(body)).encode())
+        alg = header.get("alg") if isinstance(header, dict) else None
+        n = octets or (96 if alg == "ES384" else 132 if alg == "ES512" else 64)
+        return h + ".." + ap2._b64url(sig if n == 64 else (sig * 3)[:n])
 
     @staticmethod
     def sign(sk, data):
@@ -244,7 +247,7 @@ class Generated(Base):
         c = copy.deepcopy(CHECKOUT); good = self.auth(c)
         h, sig = good.split("..")
         for bad in (*HOSTILE, good + "\n", " " + good, good.replace("..", "."), good.replace("..", "..."), good.replace("..", "." + h + "."), h + "..", ".." + sig,
-                    good + "=", good + "..", h + ".." + sig + "\u0661"):
+                    good + "=", good + "..", h + ".." + sig + "\u0661", h + ".A" + sig, h + "A." + sig, h + "AA" + sig):   # two dots, not two characters
             want = "merchant_authorization_malformed"
             for key in (True, False):
                 self.assertEqual(self.verdict(self.content(self.jwt(dict(c, ap2={"merchant_authorization": bad}))), key=key), ("contradicted", want), repr(bad))
@@ -264,12 +267,29 @@ class Generated(Base):
         for alg in ("ES384", "ES512", "EdDSA", "Ed25519"):   # named by UCP or AP2, not checked here: never verified, never refused
             self.assertEqual(self.verdict(self.content(self.jwt(dict(c, ap2={"merchant_authorization": self.auth(c, dict(ok, alg=alg))})))),
                              ("not_evaluated", "merchant_alg_not_es256"))
+        # RFC 7518 §3.4, RFC 8032: octets that are no signature of the algorithm named are refuted without a key (a DER
+        # ECDSA signature, 70 to 72 octets, is the usual one)
+        sizes = {"ES256": (64,), "ES384": (96,), "ES512": (132,), "EdDSA": (64, 114), "Ed25519": (64,)}
+        self.assertEqual(ap2._UCP_SIGNATURE_OCTETS, sizes)
+        for alg, good in sizes.items():
+            for n in (1, 3, 63, 64, 65, 70, 71, 72, 95, 96, 97, 114, 131, 132, 133, 200):
+                a = self.auth(c, dict(ok, alg=alg), octets=n)
+                for key in (True, False):
+                    state, reason = self.verdict(self.content(self.jwt(dict(c, ap2={"merchant_authorization": a}))), key=key)
+                    if n not in good:
+                        self.assertEqual((state, reason), ("contradicted", "merchant_authorization_malformed"), (alg, n, key))
+                    else:
+                        self.assertNotEqual(reason, "merchant_authorization_malformed", (alg, n, key))
+                        self.assertEqual(state, "verified" if key and alg == "ES256" else "not_evaluated", (alg, n, key))
         other = "e30." + self.jwt(self.signed()).split(".")[1] + ".AA"   # the checkout_jwt itself under a header that names no ES256
         for cj in (other, _segment({"alg": "ES384"}) + other[3:]):
             self.assertEqual(self.verdict(self.content(cj)), ("not_evaluated", "merchant_alg_not_es256"))
             self.assertEqual(self.verdict({k: v for k, v in self.content(cj).items() if k != "checkout_hash"}, hides=True), ("not_evaluated", "undisclosed_digests"))
         u = ap2.ucp_binding(self.content(self.jwt(dict(c, ap2={"merchant_authorization": self.auth(c, dict(ok, z=1, y=2)), "later": 1, "checkout_mandate": "x"}))), False, self.mkey)
         self.assertEqual(u, {"state": "verified", "reason": None, "kid": "m1", "ignored": ["y", "z", "ap2.checkout_mandate", "ap2.later"]})
+        long = "urn:example:business:key:2026-12-25/\u00e9"   # the kid as the header writes it, whole
+        u = ap2.ucp_binding(self.content(self.jwt(dict(c, ap2={"merchant_authorization": self.auth(c, dict(ok, kid=long))}))), False, self.mkey)
+        self.assertEqual(u, {"state": "verified", "reason": None, "kid": long})
 
     def test_the_mandate_around_the_checkout(self):
         cj = self.jwt(self.signed()); good = self.content(cj)
@@ -289,7 +309,7 @@ class Generated(Base):
                          ("contradicted", "merchant_authorization_missing"))   # what is refuted is said, whatever is hidden
         self.assertEqual(self.verdict(no_jwt), ("not_evaluated", "checkout_jwt_malformed"))
         for bad in [b for b in HOSTILE] + [cj + ".x", cj + "\u00e9", "a." + _segment(b"[]") + ".c", "a." + _segment(b"{") + ".c",
-                                           "a." + _segment(b'{"ucp": 1, "ucp": 2}') + ".c", "a." + _segment(b'{"ucp": 1e999}') + ".c",
+                                           "a." + _segment(b'{"ucp": 1, "ucp": 2}') + ".c", "a." + _segment(b'{"ucp": 1e999}') + ".c", "a." + _segment(b'{"ucp": -1e999}') + ".c",
                                            "a." + _segment(b'{"ucp": 9007199254740992}') + ".c", "a." + _segment(b'{"ucp": NaN}') + ".c"]:
             self.assertEqual(self.verdict(dict(good, checkout_jwt=bad)), ("not_evaluated", "checkout_jwt_malformed"), repr(bad))
         self.assertEqual(self.verdict(self.content(self.jwt({"id": "x", "merchant": {}}))), ("not_evaluated", "not_ucp_checkout"))
@@ -297,8 +317,9 @@ class Generated(Base):
         self.assertEqual(self.verdict(self.content(self.jwt(self.signed(), other))), ("contradicted", "merchant_signature_invalid"))
         c = dict(CHECKOUT, ap2={"merchant_authorization": self.auth(CHECKOUT, sk=other)})
         self.assertEqual(self.verdict(self.content(self.jwt(c))), ("contradicted", "merchant_authorization_invalid"))
-        c = dict(CHECKOUT, ap2={"merchant_authorization": self.auth(CHECKOUT).split("..")[0] + "..AAAA"})   # a signature of three bytes
+        c = dict(CHECKOUT, ap2={"merchant_authorization": self.auth(CHECKOUT)[:-4] + "AAAA"})   # 64 octets that are not its signature
         self.assertEqual(self.verdict(self.content(self.jwt(c))), ("contradicted", "merchant_authorization_invalid"))
+        self.assertEqual(self.verdict(self.content(self.jwt(c)), key=False), ("not_evaluated", "merchant_key_not_given"))
         for k in (_pub(ojwk), {"kty": "OKP"}, dict(self.mkey, crv="P-384")):
             u = ap2.ucp_binding(good, False, k)
             self.assertEqual((u["state"], u["reason"]), ("contradicted", "merchant_signature_invalid"))
@@ -313,15 +334,29 @@ class Generated(Base):
                  "alg": (dict(CHECKOUT, ap2={"merchant_authorization": self.auth(CHECKOUT, {"alg": "none", "kid": "m1"})}), "merchant_authorization_alg_not_allowed"),
                  "crit": (dict(CHECKOUT, ap2={"merchant_authorization": self.auth(CHECKOUT, {"alg": "ES256", "kid": "m1", "crit": ["x"], "x": 1})}), "merchant_authorization_malformed"),
                  "ignored": (dict(CHECKOUT, ap2={"merchant_authorization": self.auth(CHECKOUT, {"alg": "ES384", "kid": "m1", "\ufb33": 1, "\U0001f600": 1}), "b": 1, "a": 1}), None),
-                 "overflow": ('{"ucp": 1e999}', "checkout_jwt_malformed"), "plain": ({"id": "c"}, "not_ucp_checkout"), "ap2_only": ({"ap2": {}}, "merchant_authorization_missing"),
+                 "overflow": ('{"ucp": 1e999}', "checkout_jwt_malformed"), "overflow_below": ('{"ucp": -1e999, "ap2": {}}', "checkout_jwt_malformed"), "plain": ({"id": "c"}, "not_ucp_checkout"), "ap2_only": ({"ap2": {}}, "merchant_authorization_missing"),
                  "list": ("[]", "checkout_jwt_malformed"), "not_ascii": (good, "checkout_jwt_malformed")}
         ok = {"alg": "ES256", "kid": "m1"}
         for i, h in enumerate([{k: v for k, v in ok.items() if k != x} for x in ok] + [dict(ok, **{k: b}) for k in ok for b in ("", 1, None)] + [[]]):
             cases["header_%d" % i] = (dict(CHECKOUT, ap2={"merchant_authorization": self.auth(CHECKOUT, h)}), "merchant_authorization_malformed")
+        cases["no_hash"] = (good, "checkout_hash_mismatch")
+        cases["header_proto"] = (dict(CHECKOUT, ap2={"merchant_authorization": self.auth(CHECKOUT, {"alg": "ES256", "kid": "m1", "__proto__": 1, "constructor": 2})}), None)
+        for a in ("HS256", "RS256", "es256", "ES256K", "ML-DSA-65", "Ed448", "toString"):
+            cases["alg_" + a] = (dict(CHECKOUT, ap2={"merchant_authorization": self.auth(CHECKOUT, {"alg": a, "kid": "m1"})}), "merchant_authorization_alg_not_allowed")
+        for i, tail in enumerate(("=", "\n", ".", "..AA", " ")):   # nothing after the signature
+            cases["tail_%d" % i] = (dict(CHECKOUT, ap2={"merchant_authorization": self.auth(CHECKOUT) + tail}), "merchant_authorization_malformed")
+        cases["one_dot"] = (dict(CHECKOUT, ap2={"merchant_authorization": self.auth(CHECKOUT).replace("..", ".A")}), "merchant_authorization_malformed")
+        cases["der"] = (dict(CHECKOUT, ap2={"merchant_authorization": self.auth(CHECKOUT, octets=71)}), "merchant_authorization_malformed")   # no ES256 signature
+        cases["es384_64"] = (dict(CHECKOUT, ap2={"merchant_authorization": self.auth(CHECKOUT, {"alg": "ES384", "kid": "m1"}, octets=64)}), "merchant_authorization_malformed")
+        cases["ed448"] = (dict(CHECKOUT, ap2={"merchant_authorization": self.auth(CHECKOUT, {"alg": "EdDSA", "kid": "m1"}, octets=114)}), None)
+        cases["proto"] = (dict(CHECKOUT, ap2={"merchant_authorization": self.auth(CHECKOUT, {"alg": "__proto__", "kid": "m1"})}), "merchant_authorization_alg_not_allowed")
         for i, a in enumerate((1, "", "a.b.c", self.auth(CHECKOUT).split("..")[0] + "..A")):   # "A": no base64url text has that length
             cases["auth_%d" % i] = (dict(CHECKOUT, ap2={"merchant_authorization": a}), "merchant_authorization_malformed")
         for name, (payload, reason) in cases.items():
-            wire, root = self.chain(self.content(self.jwt(payload) + ("\u00e9" if name == "not_ascii" else "")))
+            content = self.content(self.jwt(payload) + ("\u00e9" if name == "not_ascii" else ""))
+            if name == "no_hash":   # absent and not hidden: the hash that is not there names nothing
+                del content["checkout_hash"]
+            wire, root = self.chain(content)
             p = self.pack(wire, root, name + ".json", unchecked=True)
             r, (rc, js) = ap2.verify_evidence(p), _js(self, p)
             u = r["ucp_binding"][0]
@@ -358,7 +393,8 @@ class Generated(Base):
             r = ap2.verify_evidence(path, context={"ucp_merchant_keys": {name: self.mkey}})   # a session that is not what UCP was negotiated for
             self.assertEqual((r["valid"], r["policy"]["unmet"], r["context"]["checks"][0]["reason"]), (False, ["context"], reason))
         priv = dict(self.mkey, d="AA")
-        for bad in (None, [], {}, "k", {"m.1": {}}, {"m.1": None}, {"": self.mkey}, {1: self.mkey}, {"m.1": priv}):
+        for bad in (None, [], {}, "k", {"m.1": {}}, {"m.1": None}, {"": self.mkey}, {1: self.mkey}, {"m.1": priv},
+                    *({"m.1": dict(self.mkey, **{m: "AA"})} for m in ap2._JWK_PRIVATE), {"m.1": self.mkey, "m.0": priv}):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 ap2.verify_evidence(p, context={"ucp_merchant_keys": bad})
         k = self.write("k.json", self.mkey)
@@ -369,6 +405,13 @@ class Generated(Base):
             rc, out, err = self.cli("verify", p, "--ucp-merchant-key", *args)
             self.assertEqual((rc, out), (2, ""), args)
             self.assertNotIn('"d"', err)
+        for args in (["--ucp-merchant-key", "-x"], ["--ucp-merchant-key=-x"], ["--ucp-merchant-key", ""], ["--ucp-merchant-key="], ["--ucp-merchant-key"]):
+            rc, out, err = self.cli("verify", p, *args)
+            self.assertEqual((rc, out), (2, ""), args)
+            self.assertIn("--ucp-merchant-key needs a value", err, args)
+        rc, out, err = self.cli("verify", p, "--ucp-merchant-key", "m.1=" + "SECRETKEY" * 8)   # a key given where the file's name goes is not repeated
+        self.assertEqual((rc, out), (2, ""))
+        self.assertNotIn("SECRETKEY", err)
 
     def test_payments_judges_it_too(self):
         wire, root = self.chain(self.content(self.jwt(self.signed())))
@@ -403,6 +446,8 @@ class Generated(Base):
         r = ap2.verify_evidence(out, context={"ucp_merchant_keys": {"a.1": self.mkey}})
         self.assertEqual([(u["mandate"], u["state"]) for u in r["ucp_binding"]], [("a.1", "verified"), ("c.1", "not_evaluated")])
         self.assertTrue(r["valid"])
+        r = ap2.verify_evidence(out, context={"ucp_merchant_keys": {"c.1": self.mkey, "b.1": self.mkey, "a.1": self.mkey}})   # the checks by name, whatever the order given
+        self.assertEqual([(x["artifact"], x["state"]) for x in r["context"]["checks"]], [("a.1", "verified"), ("b.1", "failed"), ("c.1", "verified")])
         # the mandate as the payload itself (SPEC §11.1), no chain
         ap2.build_evidence([{"name": "m", "sd_jwt": _sign_jwt(sk, {"alg": "ES256"}, self.content(self.jwt(self.signed()))) + "~"}], out, keys={"m": _pub(jwk)})
         self.assertEqual(ap2.verify_evidence(out)["ucp_binding"][0]["mandate"], "m")

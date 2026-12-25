@@ -4,8 +4,8 @@ Read as data by `test_ap2_ucp_binding.py` and `../ap2/make_vectors_1150.py`; not
 
 Source: vishkaty/ucp-conformance, commit `b9de3f755c0bbd4d6707e01a4c24b9170cf45186` (2026-12-23), MIT (`LICENSE`, read on
 2026-12-25), directory `conformance/selfcheck/fixtures/ap2/golden/`: six chains (the four `nested_ucp.*` from its
-`nested/`), copied verbatim. Their document `docs/ap2-vectors.md` describes how they are made, with the AP2 SDK at
-`e1ea56d` and test keys.
+`nested/`), copied verbatim; the six files are the same at its latest tag, v0.4.0 (`0079738`). Their document
+`docs/ap2-vectors.md` describes how they are made, with the AP2 SDK at `e1ea56d` and test keys.
 
 `merchant_public_jwk.json` is not a file of that repository: it is the public half of the test key its fixtures derive from
 the published seed `ap2-merchant-fixture` (`conformance/common/crypto.py`, `keypair`), computed here; both signatures of

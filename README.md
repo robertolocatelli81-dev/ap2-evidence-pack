@@ -275,12 +275,15 @@ python3 ap2_evidence.py verify pack.json   # always checked, as far as no key is
 python3 ap2_evidence.py verify pack.json --ucp-merchant-key checkout.1=merchant_pub.json   # and both signatures of the business
 ```
 
-- The receipt carries `ucp_binding`, one entry for each closed checkout mandate, with its state and reason. No option turns
-  it off.
+- The receipt carries `ucp_binding`, one entry for each closed checkout mandate that verified, with its state and reason.
+  No option turns it off.
 - Refused without a key, by `build` and by both verifiers: a wrong `checkout_hash`, a missing or malformed authorization, an
   algorithm UCP and AP2 do not name.
 - Refused under the business's ES256 public key: a `checkout_jwt` or an authorization that key did not sign, so any term
-  changed afterwards. Without the key the entry says `merchant_key_not_given`, and the pack can be `valid`.
+  changed afterwards. Without the key the entry says `merchant_key_not_given`, and the pack can be `valid`: UCP requires
+  the platform and the business to verify that signature, and a `valid` without the key is not that verification.
+- `payments`: a UCP checkout gets the check `ucp_binding`, under the key of `--merchant-key`. Without that key it is
+  `not_evaluated`, so `met` is false (exit 1) where 1.14.0 could say true (exit 0).
 
 Measured on 2026-12-25 on the six vectors of vishkaty/ucp-conformance: 1.14.0 accepts all six; this tree accepts the three
 valid chains, refuses two of the three nested negatives without a key and the third under the key, each with its reason, and

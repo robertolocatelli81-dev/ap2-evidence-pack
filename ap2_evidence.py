@@ -5842,8 +5842,9 @@ def _merchant_signature(cj: str, jwk: Dict) -> Tuple[str, str]:
     return ("verified", "merchant_signature_verified") if ok else ("contradicted", "merchant_signature_invalid")
 
 
-# SPEC §16 (1.15.0): the algorithms UCP or AP2 name for a business's signature and this verifier does not check
-_UCP_ALGS_NOT_CHECKED = ("ES384", "ES512", "EdDSA", "Ed25519")
+# SPEC §16 (1.15.0): the algorithms UCP or AP2 name for a business's signature, each with the length of its signature in
+# octets (RFC 7518 §3.4: R and S of the size of the curve; RFC 8032: Ed25519 64, Ed448 114). Only ES256 is checked.
+_UCP_SIGNATURE_OCTETS = {"ES256": (64,), "ES384": (96,), "ES512": (132,), "EdDSA": (64, 114), "Ed25519": (64,)}
 _DETACHED_JWS = re.compile(r"([A-Za-z0-9_-]+)\.\.([A-Za-z0-9_-]+)")
 
 
@@ -5889,8 +5890,10 @@ def ucp_binding(content: Dict, hides: bool, merchant_key: Optional[Dict] = None)
     out["kid"] = header["kid"]
     if ignored:   # signed by nobody (a member of `ap2`) or not understood (a header parameter): named, never judged
         out["ignored"] = ignored
-    if header["alg"] != "ES256" and header["alg"] not in _UCP_ALGS_NOT_CHECKED:
+    if header["alg"] not in _UCP_SIGNATURE_OCTETS:
         return end("contradicted", "merchant_authorization_alg_not_allowed")
+    if len(sig) not in _UCP_SIGNATURE_OCTETS[header["alg"]]:   # no signature of that algorithm: refuted without a key
+        return end("contradicted", "merchant_authorization_malformed")
     if merchant_key is None:
         out["reason"] = out["reason"] or "merchant_key_not_given"
         return out

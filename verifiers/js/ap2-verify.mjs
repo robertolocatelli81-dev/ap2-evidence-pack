@@ -502,7 +502,7 @@ function checkMandateType(declared, resolved, prevDeclared) {   // 1.12.0 — SP
     throw new Refused("mandate_type_chain: " + declared + " cannot follow " + prevDeclared + " (SPEC §2.2)");
 }
 // ---- UCP nested binding (SPEC §16, 1.15.0): the reference's ucp_binding without a merchant key, which this verifier does not take ----
-const UCP_ALGS = ["ES256", "ES384", "ES512", "EdDSA", "Ed25519"];
+const UCP_SIGNATURE_OCTETS = { ES256: [64], ES384: [96], ES512: [132], EdDSA: [64, 114], Ed25519: [64] };   // RFC 7518 §3.4, RFC 8032
 function ucpBinding(content, hides) {
   const cj = Object.hasOwn(content, "checkout_jwt") ? content.checkout_jwt : undefined; const end = (state, reason, more = {}) => ({ state, reason, ...more });
   if (cj === undefined && hides) return end("not_evaluated", "undisclosed_digests");
@@ -513,15 +513,16 @@ function ucpBinding(content, hides) {
   if (!hashHidden && content.checkout_hash !== b64u(sha256(Buffer.from(cj, "ascii")))) return end("contradicted", "checkout_hash_mismatch");
   const ap2 = Object.hasOwn(co, "ap2") ? co.ap2 : {};
   if (isObj(ap2) && !Object.hasOwn(ap2, "merchant_authorization")) return end("contradicted", "merchant_authorization_missing");
-  const auth = isObj(ap2) ? ap2.merchant_authorization : null; let header, ignored;
+  const auth = isObj(ap2) ? ap2.merchant_authorization : null; let header, ignored, sig;
   try {
     const m = isStr(auth) ? /^([A-Za-z0-9_-]+)\.\.([A-Za-z0-9_-]+)$/.exec(auth) : null; if (m === null) throw new Refused("not a detached JWS");
-    header = jsonOf(b64uDecode(m[1])); b64uDecode(m[2]);
+    header = jsonOf(b64uDecode(m[1])); sig = b64uDecode(m[2]);
     if (!isObj(header) || !["alg", "kid"].every((k) => Object.hasOwn(header, k) && isStr(header[k]) && header[k] !== "")) throw new Refused("alg and kid are required");
     ignored = joseHeaderIgnored(header, "merchant_authorization").concat(Object.keys(ap2).filter((k) => k !== "merchant_authorization").sort(cmp).map((k) => "ap2." + k));
   } catch { return end("contradicted", "merchant_authorization_malformed"); }
   const more = { kid: header.kid, ...(ignored.length ? { ignored } : {}) };
-  if (!UCP_ALGS.includes(header.alg)) return end("contradicted", "merchant_authorization_alg_not_allowed", more);
+  if (!Object.hasOwn(UCP_SIGNATURE_OCTETS, header.alg)) return end("contradicted", "merchant_authorization_alg_not_allowed", more);
+  if (!UCP_SIGNATURE_OCTETS[header.alg].includes(sig.length)) return end("contradicted", "merchant_authorization_malformed", more);   // no signature of that algorithm
   return end("not_evaluated", hashHidden ? "undisclosed_digests" : "merchant_key_not_given", more);
 }
 function ucpBindings(arts) {

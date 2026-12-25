@@ -83,7 +83,7 @@
       "kind": "github-commit",
       "ref": "Universal-Commerce-Protocol/ucp@main:docs/specification/payment/extensions/ap2-mandates.md",
       "pinned": "75a2c38cf66833b442cdcf356db07edd091dc26b",
-      "why": "UCP, the AP2 Mandates extension: the nested binding of a checkout mandate (SPEC §16)"
+      "why": "UCP, the AP2 Mandates extension: the nested binding of a checkout mandate (SPEC §16). The rules read are those of the release v2026-08-25 (87dd4b1); main is followed because the open pull requests #1166 and #466 would change them there first"
     },
     {
       "id": "ucp-conformance-ap2-vectors",
