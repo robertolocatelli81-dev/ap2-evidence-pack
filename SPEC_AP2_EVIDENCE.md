@@ -2416,7 +2416,11 @@ payment, counted once and named in `same_payment`.
 An artifact whose content's `vct` is not one of the four types of §2.2 (absent, or not a string, included) is not judged
 and not passed over: when an open mandate is up its chain, or when its `vct` begins with `mandate.`, it is one entry with
 `kind` `null`, `open` the nearest open mandate above it (or `null`) and the result `mandate_type` / `not_evaluated` /
-`vct_unknown`, so a pack with a payment of a type this profile does not know is never `met`.
+`vct_unknown`, so a pack with a payment of a type this profile does not know is never `met`. From 1.15.0 the same entry,
+with `open` `null`, is made for any other artifact whose type cannot be read: `mandate_form_unsupported` when its
+`delegate_payload` is not a list of exactly one object, `undisclosed_digests` when a digest with no disclosure may hold
+that content or its `vct`. Up to 1.14.0 a closed payment written that way beside a good chain was passed over and the pack
+was `met`. An artifact that shows a `vct` of another kind, or shows that it has none, has no entry.
 
 `met` says nothing of a mandate's status: a pack whose `status_snapshots` (§2.3) show the open mandate `invalid` can be
 `met`. The state and its time are in the `verify` receipt, and the relying party reads them there.
@@ -2751,7 +2755,10 @@ authorization reattached to its payload, a UCP checkout with no `ap2` member, an
 ### 16.1 The check
 
 It applies to every artifact that verified (§6) and whose Mandate Content (§11.1) has the `vct` `mandate.checkout.1`. The
-first line below that applies is the answer; `not_evaluated` never means that the binding holds.
+first line below that applies is the answer; `not_evaluated` never means that the binding holds. An artifact whose
+`delegate_payload` is not a list of exactly one object has no Mandate Content (§11.1); each object in it (or itself, when
+it is an object) whose `vct` is `mandate.checkout.1` is checked without a key: the artifact has one entry, the first
+`contradicted` of them, else `not_evaluated` / `mandate_form_unsupported`.
 
 | condition, in this order | state | reason |
 |---|---|---|
@@ -2800,10 +2807,10 @@ mandate `NAME` was made for a UCP checkout. `context.checks` gets `{"artifact", 
 included), `artifact_not_verified` or `not_closed_checkout_mandate`, and `policy.unmet` lists `context`. As a pinned
 producer set implies `require_producer` (§5), a key given asks for the business's signature on every UCP checkout of the
 pack: each other entry of §16.2 that is `not_evaluated` gets, after the names given and by name, a check `failed` with
-that entry's reason (`merchant_key_not_given`, `undisclosed_digests`, `checkout_jwt_malformed`, `not_ucp_checkout`), and
-`policy.unmet` lists `context`. So does, with `undisclosed_digests`, a verified artifact that has no entry of §16.2 and
-whose Mandate Content does not show its `vct` while it holds a digest with no disclosure (or whose `delegate_payload` is
-not one object while the artifact holds such a digest): it may be a closed checkout mandate. No reason is left alone,
+that entry's reason (`merchant_key_not_given`, `undisclosed_digests`, `checkout_jwt_malformed`, `not_ucp_checkout`,
+`mandate_form_unsupported`), and `policy.unmet` lists `context`. So does a verified artifact that has no entry of §16.2
+and whose type cannot be read, with the reason of §14.1 (`undisclosed_digests`, `mandate_form_unsupported`): it may be a
+closed checkout mandate. No reason is left alone,
 because whoever presents the mandate decides each of them: what to disclose, and whether the checkout shown carries
 `ucp` or `ap2`. A pack that also holds checkouts that are not UCP's is therefore not `valid` under a key: verify those
 without one. A JWK that is empty, not an object or has a private member is a caller's error.
@@ -2820,6 +2827,8 @@ false. A checkout that is not UCP's has no such check.
 - That the key is the one the business published in `/.well-known/ucp` that day: the caller gives it, and it is not sealed
   in the pack.
 - The UCP schema of the checkout, and signatures other than ES256.
+- What a digest with no disclosure holds in an artifact that shows its `vct`, a `delegate_payload` included: the artifact
+  is read as the type it shows.
 - Without a key, any signature of the business: terms changed after it signed are seen only under the key. A pack that
   is `valid` with `merchant_key_not_given` has not had the verification UCP requires of the platform and of the business:
   `valid` then says that the pack is whole and that nothing in it is refuted, not that the checkout is the business's.

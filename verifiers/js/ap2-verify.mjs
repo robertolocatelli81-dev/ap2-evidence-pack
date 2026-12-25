@@ -510,6 +510,11 @@ function mandateForm(resolved) {   // the reference's _mandate_form (SPEC §11.1
   if (!Object.hasOwn(resolved, "delegate_payload")) return ["payload", resolved];
   const dp = resolved.delegate_payload; return Array.isArray(dp) && dp.length === 1 && isObj(dp[0]) ? ["delegate_payload", dp[0]] : [null, null];
 }
+function typeUnread(resolved, hidden) {   // 1.15.0 — SPEC §14.1: the reference's _type_unread, why the type of an artifact cannot be read
+  const content = mandateForm(resolved)[1];
+  if (content === null) return hidden.size ? "undisclosed_digests" : "mandate_form_unsupported";
+  return !Object.hasOwn(content, "vct") && hidden.has(content) ? "undisclosed_digests" : null;
+}
 function checkMandateType(declared, resolved, prevDeclared) {   // 1.12.0 — SPEC §2.2, the reference's check_mandate_type
   const [form, content] = mandateForm(resolved);
   if (form === null) throw new Refused("vct_form_unsupported: delegate_payload is not a list of exactly one object (SPEC §2.2)");
@@ -544,6 +549,12 @@ function ucpBinding(content, hides) {
 }
 function ucpBindings(arts) {
   const out = []; for (const a of arts) { const content = mandateForm(a.resolved)[1];
+    if (content === null && isObj(a.resolved)) {   // §16.1: a form no reader takes; what each checkout in it refutes still counts
+      const dp = a.resolved.delegate_payload;
+      const found = (Array.isArray(dp) ? dp : [dp]).filter((x) => isObj(x) && Object.hasOwn(x, "vct") && x.vct === "mandate.checkout.1").map((x) => ucpBinding(x, a.hidden.has(x)));
+      if (found.length) out.push({ mandate: a.name, ...(found.find((u) => u.state === "contradicted") ?? { state: "not_evaluated", reason: "mandate_form_unsupported" }) });
+      continue;
+    }
     if (isObj(content) && Object.hasOwn(content, "vct") && content.vct === "mandate.checkout.1") out.push({ mandate: a.name, ...ucpBinding(content, a.hidden.has(content)) }); }
   return out;
 }
@@ -1688,7 +1699,8 @@ function evaluateInto(ev, out) {
     while (up !== null && byName.has(up) && !seen.has(up)) { seen.add(up); line.push(byName.get(up)); up = byName.get(up).from; }
     if (!AP2_MANDATE_TYPES.includes(x.vct)) {   // SPEC §14.1: a mandate of a type not known here is named, never passed over
       const above = line.find((o) => o.vct === "mandate.payment.open.1" || o.vct === "mandate.checkout.open.1");
-      if (above || (typeof x.vct === "string" && x.vct.startsWith("mandate."))) evals.push([{ closed: x.name, open: above ? above.name : null, kind: null, state: null, results: [{ check: "mandate_type", at: "vct", state: "not_evaluated", reason: "vct_unknown" }] }, null, null]);
+      const why = above || (typeof x.vct === "string" && x.vct.startsWith("mandate.")) ? "vct_unknown" : typeUnread(x.resolved, x.hidden);
+      if (why) evals.push([{ closed: x.name, open: above ? above.name : null, kind: null, state: null, results: [{ check: "mandate_type", at: "vct", state: "not_evaluated", reason: why }] }, null, null]);
       continue;
     }
     if (x.vct !== "mandate.payment.1" && x.vct !== "mandate.checkout.1") continue;

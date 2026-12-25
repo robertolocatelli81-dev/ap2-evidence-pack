@@ -786,7 +786,10 @@ class Payments(unittest.TestCase):
         for i, dp in enumerate((None, 1, [], [1], [{}, {}], {"vct": "mandate.payment.1"})):
             tok = _sign_jwt(usk, {"alg": "ES256"}, {"iss": "x", "vct": "mandate.payment.1", "delegate_payload": dp}) + "~"
             r = self.ev(self.open_(), [(closed_pay(1), 1700000000)], extra=[("odd", tok, {k: ujwk[k] for k in ("kty", "crv", "x", "y")})])
-            self.assertEqual([e["closed"] for e in r["evaluations"]], ["p0.1"], dp)
+            # until 1.14.0 `odd` had no entry and the pack was met (SPEC §14.1)
+            self.assertEqual([(e["closed"], [x["reason"] for x in e["results"] if x["check"] == "mandate_type"]) for e in r["evaluations"]],
+                             [("p0.1", []), ("odd", ["mandate_form_unsupported"])], dp)
+            self.assertFalse(r["met"])
 
     def test_another_valid_signature_is_not_another_mandate(self):
         """From an ES256 signature (r, s) anyone makes (r, n - s), valid too: the agent cannot get a second budget with it,

@@ -521,7 +521,7 @@ class Generated(Base):
             self.assertEqual(json.loads(js.stdout), {n: ap2.evaluate_payments(os.path.join(self.d, n)) for n in ("ucp.json", "p.json")})
 
     def test_two_mandates_and_a_mandate_that_is_not_one(self):
-        """Every closed checkout mandate of the pack has its own entry; another type has none."""
+        """Every closed checkout mandate of the pack has its own entry; another type has none; a type that cannot be read is a failed check."""
         a, ra = self.chain(self.content(self.jwt(self.signed())))
         b, rb = self.chain(self.content(self.jwt(self.signed()), vct="mandate.checkout.2"))
         out = os.path.join(self.d, "two.json")
@@ -537,9 +537,9 @@ class Generated(Base):
         self.assertFalse(r["valid"])
         self.assertEqual(r["policy"]["unmet"], ["context"])
         self.assertEqual([(x["artifact"], x["state"], x["reason"]) for x in r["context"]["checks"]],
-                         [("a.1", "verified", None), ("c.1", "failed", "merchant_key_not_given")])
+                         [("a.1", "verified", None), ("c.1", "failed", "merchant_key_not_given"), ("d", "failed", "mandate_form_unsupported")])
         r = ap2.verify_evidence(out, context={"ucp_merchant_keys": {"c.1": self.mkey, "b.1": self.mkey, "a.1": self.mkey}})   # the checks by name, whatever the order given
-        self.assertEqual([(x["artifact"], x["state"]) for x in r["context"]["checks"]], [("a.1", "verified"), ("b.1", "failed"), ("c.1", "verified")])
+        self.assertEqual([(x["artifact"], x["state"]) for x in r["context"]["checks"]], [("a.1", "verified"), ("b.1", "failed"), ("c.1", "verified"), ("d", "failed")])
         # the mandate as the payload itself (SPEC §11.1), no chain
         ap2.build_evidence([{"name": "m", "sd_jwt": _sign_jwt(sk, {"alg": "ES256"}, self.content(self.jwt(self.signed()))) + "~"}], out, keys={"m": _pub(jwk)})
         self.assertEqual(ap2.verify_evidence(out)["ucp_binding"][0]["mandate"], "m")

@@ -2,6 +2,13 @@
 
 ## 1.15.0 — 2026-12-26
 
+**A mandate whose type cannot be read is no longer passed over.** Up to 1.14.0 `payments` could answer `met` for a pack
+that held, beside a good chain, a closed payment written as `delegate_payload: [payment, {}]`, as an object instead of a
+list, or with its `vct` hidden: it had no entry. It has one now, `not_evaluated` with `mandate_form_unsupported` or
+`undisclosed_digests`, and the pack is not `met` (SPEC §14.1; both verifiers). The checks of §16 below follow the same rule:
+a UCP checkout in such a form is refused for what it refutes by itself, and under a key given it is a failed check. Who
+writes such a mandate must hold its signing key. Tests: `test_ap2_type_unread.py`.
+
 The UCP nested binding of a closed checkout mandate (SPEC §16, sources read on 2026-12-25). A pack that 1.14.0 called
 `valid` can be refused; the format of a pack is unchanged.
 

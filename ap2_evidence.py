@@ -3674,11 +3674,11 @@ def check_context(context: Dict, art_results: List[Dict], verified_arts: List[Di
     if context.get("ucp_merchant_keys"):   # SPEC §16.3: a key given asks for the business's signature on every closed checkout mandate of the pack
         named = context["ucp_merchant_keys"]   # what is presented decides every other reason (not_ucp_checkout too): none of them is left alone
         left = [(u["mandate"], u["reason"]) for u in ucp if u["mandate"] not in named and u["state"] == "not_evaluated"]
-        for v in verified_arts:   # no entry of §16.2, and a `vct` that may be behind a digest with no disclosure: it may be a closed checkout mandate
-            if v["name"] not in named and isinstance(v["resolved_claims"], dict):   # one with an entry shows its vct
-                content = _mandate_form(v["resolved_claims"])[1]
-                if (content is None and v["hidden"]) or (isinstance(content, dict) and "vct" not in content and any(h is content for h in v["hidden"])):
-                    left.append((v["name"], "undisclosed_digests"))
+        for v in verified_arts:   # no entry of §16.2 and a type that cannot be read: it may be a closed checkout mandate
+            if v["name"] not in named and v["name"] not in of_mandate and isinstance(v["resolved_claims"], dict):
+                why = _type_unread(v["resolved_claims"], v["hidden"])
+                if why:
+                    left.append((v["name"], why))
         for name, reason in sorted(left):
             checks.append({"artifact": name, "check": "ucp_binding", "state": "failed", "reason": reason})
     if "at" in context:
@@ -4903,6 +4903,15 @@ def _mandate_form(resolved: Dict) -> Tuple[Optional[str], Optional[Dict]]:
     return None, None
 
 
+def _type_unread(resolved, hidden: List) -> Optional[str]:
+    """1.15.0 (SPEC §14.1, §16.3): why the type of an artifact cannot be read, None when it can: `mandate_form_unsupported`
+    (`delegate_payload` is not a list of one object), `undisclosed_digests` (a digest with no disclosure may hold it)."""
+    content = _mandate_form(resolved)[1]
+    if content is None:
+        return "undisclosed_digests" if hidden else "mandate_form_unsupported"
+    return "undisclosed_digests" if "vct" not in content and any(h is content for h in hidden) else None
+
+
 def check_mandate_type(declared: str, resolved, prev_declared: Optional[str] = None) -> None:
     """1.12.0 — SPEC §2.2: the vct of the Mandate Content (§11.1 forms, the SDK's from_sd_jwt) against the mandate type the
     builder declared, as the AP2 SDK validates it against the payload type its caller chooses (the `Literal` vct of the
@@ -5965,6 +5974,14 @@ def ucp_bindings(arts: List[Dict], merchant_keys: Dict[str, Dict]) -> List[Dict]
     out = []
     for a in arts:
         content = _mandate_form(a["resolved_claims"])[1] if isinstance(a["resolved_claims"], dict) else None
+        if content is None and isinstance(a["resolved_claims"], dict):   # §16.1: a form no reader takes; what each checkout in it refutes still counts
+            dp = a["resolved_claims"]["delegate_payload"]
+            found = [ucp_binding(x, any(h is x for h in a["hidden"]), None) for x in (dp if isinstance(dp, list) else [dp])
+                     if isinstance(x, dict) and x.get("vct") == "mandate.checkout.1"]
+            if found:
+                out.append({"mandate": a["name"], **next((u for u in found if u["state"] == "contradicted"),
+                                                         {"state": "not_evaluated", "reason": "mandate_form_unsupported"})})
+            continue
         if isinstance(content, dict) and content.get("vct") == "mandate.checkout.1":
             out.append({"mandate": a["name"], **ucp_binding(content, any(h is content for h in a["hidden"]), merchant_keys.get(a["name"]))})
     return out
@@ -5997,10 +6014,12 @@ def _evaluate_payments(ev: Dict, out: Dict, one_transaction: bool, merchant_keys
             up = by_name[up]["from"]
         if x["vct"] not in AP2_MANDATE_TYPES:   # SPEC §14.1: a mandate of a type not known here is named, never passed over
             above = next((o["name"] for o in line if o["vct"] in ("mandate.payment.open.1", "mandate.checkout.open.1")), None)
-            if above is not None or (isinstance(x["vct"], str) and x["vct"].startswith("mandate.")):
+            why = "vct_unknown" if above is not None or (isinstance(x["vct"], str) and x["vct"].startswith("mandate.")) \
+                else _type_unread(x["resolved"], x["keep"])   # 1.15.0: a payment may be there, and it was passed over
+            if why:
                 evals.append(({"closed": x["name"], "open": above, "kind": None, "state": None,
                                "results": [{"check": "mandate_type", "at": "vct", "state": "not_evaluated",
-                                            "reason": "vct_unknown"}]}, None, None))
+                                            "reason": why}]}, None, None))
             continue
         if x["vct"] not in ("mandate.payment.1", "mandate.checkout.1"):
             continue

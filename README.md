@@ -728,6 +728,7 @@ python3 test_ap2_receipt_reference.py  # 1.12.0: SPEC §4.1, the two definitions
 python3 test_ap2_payments.py           # 1.12.0: SPEC §14, every receipt of the reference compared with the JS verifier's
 python3 test_ap2_context.py            # 1.13.0: SPEC §15, the transaction context, transaction_data, one transaction (red on commit 4daa063, before §15)
 python3 test_ap2_ucp_binding.py        # 1.15.0: SPEC §16, the UCP nested binding, third-party vectors and generated checkouts, both verifiers (red on 1.14.0)
+python3 test_ap2_type_unread.py        # 1.15.0: SPEC §14.1, §16.1: a mandate whose type cannot be read is named, never passed over, both verifiers (red on 1.14.0)
 python3 test_ap2_pem_search.py         # 1.15.0: the search for the certificates of a --tsa-cert / --trust-anchor file, linear in the file, both verifiers (test_time red on 1.14.0)
 python3 test_ap2_restriction.py        # 1.7.0: SPEC §11, the restriction record profile (the two open mandates of AP2's documentation, decoded verbatim)
 python3 test_ap2_chains.py             # 1.9.0: AP2 chains `~~`, receipts over the issuer JWT, --require-binding — goodmeta vectors, AP2 SDK chains, 400 generated chains, the hop rules in both verifiers, both verifiers (red on 1.8.x)
