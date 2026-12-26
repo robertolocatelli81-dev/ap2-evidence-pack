@@ -58,7 +58,7 @@ The UCP nested binding of a closed checkout mandate (SPEC §16, sources read on 
   signer, given alone, the shortest first: 32 certificates and 256 runs of openssl at most, past which the refusal
   stands. Nothing more is trusted: each answer is the whole check on a subset of what was given. Test:
   `test_ap2_path_keys.py`.
-- `ap2_nucleo/` is omega-nucleo-comune 0.9.1 (tag v0.9.1, commit 7500c14): the point checks of Ed25519 and Ed448 keys
+- `ap2_nucleo/` is omega-nucleo-comune 0.10.0 (tag v0.10.0, commit 4794457): the point checks of Ed25519 and Ed448 keys
   count in the bound of work of a call, so in a token the key after 1024 Ed25519 or 256 Ed448 keys is `not_read`, where
   the time grew with their number.
 - `payments --prior NAME=USES,TOTAL,CURRENCY[,LAST_IAT]` (library: `prior`; reference only; SPEC §14.7): the payments made
