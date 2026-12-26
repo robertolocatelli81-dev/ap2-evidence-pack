@@ -61,6 +61,10 @@ The UCP nested binding of a closed checkout mandate (SPEC §16, sources read on 
 - `ap2_nucleo/` is omega-nucleo-comune 0.10.0 (tag v0.10.0, commit 4794457): the point checks of Ed25519 and Ed448 keys
   count in the bound of work of a call, so in a token the key after 1024 Ed25519 or 256 Ed448 keys is `not_read`, where
   the time grew with their number.
+  Security, from the core 0.10.0 (its rule 8): of a DER structure 65536 elements at one level and 128 octets of an object
+  identifier are read, no more; a token with more is refused before any signature is checked (`the token's SignerInfo is
+  not read`). Measured on 2026-12-26 with `weak_token_signature` on a token of 16 MiB filled with elements of 2 octets:
+  with the core 0.9.1 no reason, 4.5 s and a peak of 860 MiB for the process; now the refusal, 0.3 s and 271 MiB.
 - `payments --prior NAME=USES,TOTAL,CURRENCY[,LAST_IAT]` (library: `prior`; reference only; SPEC §14.7): the payments made
   under an open payment mandate before those of the pack, stated by the one who runs the check. The budget and the
   recurrence count them, and the result repeats the statement. Without it the results are those of 1.14.0, which see

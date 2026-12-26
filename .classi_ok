@@ -16,4 +16,4 @@ C123 test_ap2_secrets.py:364 sostituisce ec.generate_private_key(curve), un argo
 C116 verifiers/states_controls.py:62 il None non salta il controllo: check_receipt con bind_match None su valid_signed dà «C2 sealed_content verified without digest and bindings» (misurato 22/12/2026)
 C115 test_ap2_x5c_purpose.py:316 la coppia è già asserita: (p["signing"], p["reason"]), signing è lo stato di leaf_key_purpose (misurato 22/12/2026)
 C68 README.md:49 il README installa 1.15.0, la versione di questo rilascio: su PyPI dopo il tag v1.15.0; da togliere a pubblicazione avvenuta (25/12/2026)
-C41 SPEC_AP2_EVIDENCE.md:14 nota di revisione della 1.14.0 (storia): quella revisione usava il nucleo 0.9.0; la copia di oggi (0.9.1) è detta in §3.2 e nel CHANGELOG
+C41 SPEC_AP2_EVIDENCE.md:14 nota di revisione della 1.14.0 (storia): quella revisione usava il nucleo 0.9.0; la copia di oggi (0.10.0) è detta in §3.2 e nel CHANGELOG
