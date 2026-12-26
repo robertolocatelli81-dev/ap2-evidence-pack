@@ -1,0 +1,112 @@
+{
+ "description": "SPEC §14.1: two artifacts that show a type of another kind and hide something, one of them a payment, beside a payment that is met — named in `undisclosed`, in the order of the pack; `met` does not change.",
+ "normative": {
+  "anchors_verified": 0,
+  "bindings_ok": true,
+  "digest_ok": true,
+  "policy_ok": true,
+  "pq_protected": false,
+  "producer_ok": null,
+  "producer_present": false,
+  "producer_trusted": null,
+  "rfc3161_claimed": false,
+  "rfc3161_verified": null,
+  "self_asserted_only": true,
+  "valid": true
+ },
+ "policy": {},
+ "report": {
+  "payments": {
+   "budgets": [
+    {
+     "budget": [],
+     "open": [
+      "p.0"
+     ],
+     "open_issuer_jwt_hash": "7MOnv_B8qtisKkpffTTziwTg_kx1bYvoLhnv_LvPv2s",
+     "order": "iat",
+     "payments": [
+      {
+       "amount": {
+        "amount": 5000,
+        "currency": "EUR"
+       },
+       "closed": "p.1",
+       "iat": 1767225601,
+       "issuer_jwt_hash": "xSbmNtuGf73S6ovfHKL8gJOvslG_PI0DzT9u3Indob4",
+       "same_payment": []
+      }
+     ],
+     "recurrence": []
+    }
+   ],
+   "evaluations": [
+    {
+     "closed": "p.1",
+     "kind": "payment",
+     "open": "p.0",
+     "results": [
+      {
+       "at": "payload.iat",
+       "check": "mandate_time",
+       "reason": null,
+       "state": "verified"
+      },
+      {
+       "at": "constraints[0]",
+       "check": "payment.amount_range",
+       "reason": null,
+       "state": "verified"
+      }
+     ],
+     "state": "verified"
+    }
+   ],
+   "met": true,
+   "undisclosed": [
+    "z",
+    "b"
+   ]
+  }
+ },
+ "states": {
+  "admission": "admitted",
+  "policy": {
+   "met": true,
+   "unmet": []
+  },
+  "refusal_class": null,
+  "subjects": {
+   "holder_binding": {
+    "reasons": [],
+    "state": "verified"
+   },
+   "issuer_identity": {
+    "reasons": [
+     "self_asserted",
+     "self_asserted",
+     "self_asserted",
+     "self_asserted"
+    ],
+    "state": "not_evaluated"
+   },
+   "producer_signature": {
+    "reasons": [
+     "not_present"
+    ],
+    "state": "not_evaluated"
+   },
+   "sealed_content": {
+    "reasons": [],
+    "state": "verified"
+   },
+   "time_anchor": {
+    "reasons": [
+     "not_present"
+    ],
+    "state": "not_evaluated"
+   }
+  }
+ },
+ "vector": "payments_undisclosed"
+}

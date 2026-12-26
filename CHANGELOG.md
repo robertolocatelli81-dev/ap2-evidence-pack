@@ -72,7 +72,7 @@ The UCP nested binding of a closed checkout mandate (SPEC §16, sources read on 
 - SPEC §11.3: which form of an open mandate to keep, the one its issuer gave with every disclosure (a recommendation).
 - Test vector `spec/vectors/ap2_chains/sdk_transaction.json`: one whole transaction by the AP2 SDK (both chains, both
   receipts, public keys, the SDK's own answers), and the script that makes one.
-- Conformance set: 94 vectors (+ 4, `make_vectors_1150.py`).
+- Conformance set: 95 vectors (+ 5, `make_vectors_1150.py`); the runner compares `payments.undisclosed` as well.
 - CI: the macOS cells are a job of their own, `tests-macos`, at most five at a time.
 
 ## 1.14.0 — 2026-12-22

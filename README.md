@@ -291,7 +291,8 @@ python3 ap2_evidence.py verify pack.json --ucp-merchant-key checkout.1=merchant_
   that cannot be read, `not_ucp_checkout`, a `delegate_payload` that is not a list of one object), and so does an artifact
   whose type cannot be read (a hidden `vct`, such a `delegate_payload`): the one who presents the pack decides all of
   these. An artifact is read as the type it shows: what a digest with no disclosure holds in one that shows a `vct` is not
-  seen (SPEC §14.1, §16.5).
+  seen, and the artifact is only named, in the member `undisclosed` of `payments` and, under a key, of `context`
+  (SPEC §14.1, §16.3, §16.5).
 - `payments`: a UCP checkout gets the check `ucp_binding`, under the key of `--merchant-key`. Without that key it is
   `not_evaluated`, so `met` is false (exit 1) where 1.14.0 could say true (exit 0).
 
@@ -426,8 +427,8 @@ python3 spec/vectors/ap2/run_ap2_conformance.py   # exit 0 = conformant
 
 | Implementation | Runtime / deps | Status |
 |---|---|---|
-| `ap2_evidence.py` | Python 3 + `cryptography`; `openssl` for `--tsa-cert` / `--trust-anchor` | reference — conformant 94/94 (1.15.0); ACVP ML-DSA-65 sigVer 15/15 |
-| `verifiers/js/ap2-verify.mjs` | Node with OpenSSL ≥ 3.5 for ML-DSA-65 (measured: Node 22.23.2 / OpenSSL 3.5.7 locally, Node 24 in CI), `node:crypto` only; on an older build ML-DSA-65 is SKIP = incomplete, never a pass, and the ML-DSA vectors are not measured (the JS conformance test skips, it does not pass); no TSA signature check — `tsa_verified` null, `time_anchor` `instrument_failure`; no x5c chain validation — `--trust-anchor` is a usage error (1.6.0) | independent — conformant on 87/94 (1.15.0) on every normative field, the `report` and the `states` block, through `run_ap2_conformance.run(verify_fn=…, payments_fn=…)` (`test_ap2_conformance.py`); the 7 vectors whose `requires` lists openssl are SKIP (1.6.0: the five under `tsa_cert` / `trust_anchor`, and `anchor_invalid`, which the differential oracle runs in both verifiers; 1.10.0: `issuer_x5c_key_purpose_not_signing`) |
+| `ap2_evidence.py` | Python 3 + `cryptography`; `openssl` for `--tsa-cert` / `--trust-anchor` | reference — conformant 95/95 (1.15.0); ACVP ML-DSA-65 sigVer 15/15 |
+| `verifiers/js/ap2-verify.mjs` | Node with OpenSSL ≥ 3.5 for ML-DSA-65 (measured: Node 22.23.2 / OpenSSL 3.5.7 locally, Node 24 in CI), `node:crypto` only; on an older build ML-DSA-65 is SKIP = incomplete, never a pass, and the ML-DSA vectors are not measured (the JS conformance test skips, it does not pass); no TSA signature check — `tsa_verified` null, `time_anchor` `instrument_failure`; no x5c chain validation — `--trust-anchor` is a usage error (1.6.0) | independent — conformant on 88/95 (1.15.0) on every normative field, the `report` and the `states` block, through `run_ap2_conformance.run(verify_fn=…, payments_fn=…)` (`test_ap2_conformance.py`); the 7 vectors whose `requires` lists openssl are SKIP (1.6.0: the five under `tsa_cert` / `trust_anchor`, and `anchor_invalid`, which the differential oracle runs in both verifiers; 1.10.0: `issuer_x5c_key_purpose_not_signing`) |
 
 **Closed schema (1.4.0, SPEC §9; 1.4.1).** Measured on 1.3.0 on 2026-10-10: a key nobody had defined, written inside
 `rfc3161_timestamp`, `producer_signatures` or a `signatures[i]` entry, was `valid: true` in both verifiers with nothing in

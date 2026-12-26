@@ -132,8 +132,8 @@ def check_expected(exp, name: str, vdir: str = None) -> None:
             if k in exp["report"] and not isinstance(exp["report"][k], list):
                 raise VectorSetError(f"{name}: report.{k} must be a list (SPEC §7)")
         if "payments" in exp["report"]:
-            closed(exp["report"]["payments"], {"evaluations", "budgets", "met"}, "report.payments")
-            if len(exp["report"]["payments"]) != 3:
+            closed(exp["report"]["payments"], {"evaluations", "budgets", "met", "undisclosed"}, "report.payments")
+            if not {"evaluations", "budgets", "met"} <= set(exp["report"]["payments"]):   # `undisclosed`: only when not empty (SPEC §14.2)
                 raise VectorSetError(f"{name}: report.payments must carry evaluations, budgets and met (SPEC §7)")
     if "states" not in exp:
         raise VectorSetError(f"{name}: missing the states block (SPEC §7, 1.6.0)")
@@ -197,7 +197,8 @@ def reported(r: dict, payments=None) -> dict:
     arts = r.get("artifacts") or []
     return {"errors": [error_reason(a.get("error")) for a in arts], "mandate_types": [a.get("mandate_type") for a in arts],
             "statuses": [a.get("status") for a in arts], "receipt_references": r.get("receipt_references"), "ucp_binding": r.get("ucp_binding"),
-            "payments": None if payments is None else {k: payments.get(k) for k in ("evaluations", "budgets", "met")}}
+            "payments": None if payments is None else {**{k: payments.get(k) for k in ("evaluations", "budgets", "met")},
+                                                              **({"undisclosed": payments["undisclosed"]} if "undisclosed" in payments else {})}}
 
 
 def states_block(r: dict) -> dict:

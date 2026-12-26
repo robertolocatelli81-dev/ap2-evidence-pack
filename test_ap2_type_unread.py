@@ -104,9 +104,18 @@ class TypeUnread(U.Base):
         ap2.build_evidence([{"name": "a", "sd_jwt": chain}], paths[-1], keys={"a": _pub(root)})
         receipts.append(ap2.evaluate_payments(paths[-1]))
         self.assertEqual(([e["open"] for e in receipts[-1]["evaluations"]], receipts[-1].get("undisclosed")), (["a.0"], None))
+        # every one of them, in the order of the pack: one that hides in two places, the last hop of a chain, one more
+        other = dict({"iss": "x", "vct": "urn:example:id"}, **_hide("x", 1))
+        ks, kj = _make_signer(); tok = lambda payload: _sign_jwt(ks, {"alg": "ES256"}, payload) + "~"
+        croot, _, c = Mandates(1).chain([{"vct": "urn:example:id"}, dict({"vct": "urn:example:id"}, _sd=_hide("x", 1)["_sd"])])
+        paths.append(os.path.join(self.d, "order.json"))
+        ap2.build_evidence([{"name": "z", "sd_jwt": tok(dict(other, deep={"_sd": _hide("y", 2)["_sd"]}))}, {"name": "c", "sd_jwt": c},
+                            {"name": "b", "sd_jwt": tok(other)}], paths[-1], keys={"z": _pub(kj), "c": _pub(croot), "b": _pub(kj)})
+        receipts.append(ap2.evaluate_payments(paths[-1]))
+        self.assertEqual((receipts[-1]["evaluations"], receipts[-1]["met"], receipts[-1].get("undisclosed")), ([], False, ["z", "c.1", "b"]))
         if not shutil.which("node"):
             self.skipTest("node absent: the JS verifier is not measured")
-        for label, r, j in zip([f[0] for f in forms(CLOSED_PAY)] + ["under", "open_hides"], receipts, self.js_payments(paths)):
+        for label, r, j in zip([f[0] for f in forms(CLOSED_PAY)] + ["under", "open_hides", "order"], receipts, self.js_payments(paths)):
             self.assertEqual((j["met"], j["evaluations"], j.get("undisclosed")), (r["met"], r["evaluations"], r.get("undisclosed")), label)
 
     def test_a_checkout_in_it_is_checked_and_a_key_given_asks_for_it(self):
@@ -168,7 +177,7 @@ class TypeUnread(U.Base):
         self.assertEqual(([x["reason"] for x in r["context"]["checks"] if x["artifact"] == "m" and x["state"] == "failed"], r["context"].get("undisclosed")),
                          (["not_closed_checkout_mandate"], None))
         ks, kj = _make_signer(); p = os.path.join(self.d, "sorted.json")
-        ap2.build_evidence([{"name": "a", "sd_jwt": good}] + [{"name": n, "sd_jwt": _sign_jwt(ks, {"alg": "ES256"}, dict(other, n=n)) + "~"} for n in ("z", "b")],
+        ap2.build_evidence([{"name": "a", "sd_jwt": good}] + [{"name": n, "sd_jwt": _sign_jwt(ks, {"alg": "ES256"}, dict(other, n=n, deep={"_sd": _hide("y", 2)["_sd"]})) + "~"} for n in ("z", "b")],
                            p, keys={"a": _pub(root), "z": _pub(kj), "b": _pub(kj)})
         self.assertEqual(ap2.verify_evidence(p, context={"ucp_merchant_keys": {"a.1": g.mkey}})["context"]["undisclosed"], ["b", "z"])
         # nothing hidden there: an absent checkout_hash is a wrong one

@@ -7,6 +7,8 @@ from the SPEC; the generator then runs the reference and fails if it answers any
 vector of vishkaty/ucp-conformance (MIT, ../ucp_conformance/), in chains signed with keys made here.
 
   python3 make_vectors_1150.py       write the vectors (fresh keys: rebuild only deliberately)
+
+`undisclosed()` (SPEC §14.1, `payments_undisclosed`) stands alone: it does not touch the vectors of §16.
 """
 import json
 import os
@@ -21,7 +23,34 @@ ap2, cs = mv.ap2, mv.cs
 mv.SUBJECT = "ap2 conformance vector (1.15.0)"
 
 
+def undisclosed() -> None:
+    """SPEC §14.1: two artifacts of another type, each with a digest that has no disclosure, beside a payment that is met:
+    named in the order of the pack, `met` unchanged."""
+    rng = {"type": "payment.amount_range", "currency": "EUR", "max": 5000}
+    pay = {"vct": "mandate.payment.1", "transaction_id": "t", "payee": {"id": "m1", "name": "Shop", "website": "https://shop.example"},
+           "payment_amount": {"amount": 5000, "currency": "EUR"}, "payment_instrument": {"id": "i", "type": "card"}}
+    root, _, chain = mv.M.chain([{"vct": "mandate.payment.open.1", "constraints": [rng]}, pay], iats=[mv.T0, mv.T0 + 1])
+    sk, jwk = cs._signer()
+
+    def hides(name, value):
+        dg = ap2._disclosure_digest(mv._disclosure("salt", name, value))
+        return cs._sign_jwt(sk, {"alg": "ES256"}, {"iss": "x", "vct": "urn:example:id", "_sd": [dg], "_sd_alg": "sha-256"}) + "~"
+    pack = mv.build([{"name": "z", "sd_jwt": hides("delegate_payload", [pay])}, {"name": "p", "sd_jwt": chain}, {"name": "b", "sd_jwt": hides("family_name", "x")}],
+                    {"z": mv.pub(jwk), "p": mv.pub(root), "b": mv.pub(jwk)})
+    of = {a["name"]: ap2.issuer_jwt_hash(a["sd_jwt_compact"]) for a in pack["artifacts"]}
+    ok = {"state": "verified", "reason": None}
+    mv.put("payments_undisclosed", "SPEC §14.1: two artifacts that show a type of another kind and hide something, one of them a payment, "
+           "beside a payment that is met — named in `undisclosed`, in the order of the pack; `met` does not change.", pack, mv.OK, mv.states(4, hop=True),
+           {"payments": {"met": True, "undisclosed": ["z", "b"],
+                         "evaluations": [{"closed": "p.1", "open": "p.0", "kind": "payment", "state": "verified", "results": [
+                             dict({"check": "mandate_time", "at": "payload.iat"}, **ok), dict({"check": "payment.amount_range", "at": "constraints[0]"}, **ok)]}],
+                         "budgets": [{"open": ["p.0"], "open_issuer_jwt_hash": of["p.0"], "order": "iat", "budget": [], "recurrence": [],
+                                      "payments": [{"closed": "p.1", "amount": {"currency": "EUR", "amount": 5000}, "iat": mv.T0 + 1,
+                                                    "issuer_jwt_hash": of["p.1"], "same_payment": []}]}]}})
+
+
 def main() -> int:
+    undisclosed()
     with open(os.path.join(_HERE, "..", "ucp_conformance", "nested_ucp.valid.json"), encoding="utf-8") as f:
         hop = ap2.parse_sd_jwt(json.load(f)["wire"].split("~~")[1])
     cj = ap2.resolve_disclosures(hop["payload"], hop["disclosures"])["delegate_payload"][0]["checkout_jwt"]

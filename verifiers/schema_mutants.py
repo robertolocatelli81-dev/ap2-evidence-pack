@@ -576,7 +576,7 @@ def silent(rec, r, base):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], allow_abbrev=False)
     ap.add_argument("--full", action="store_true", help="every unknown-key spelling and every hostile type (default: the quick subset)")
     ap.add_argument("--py-root", default=ROOT, help="directory holding the ap2_evidence.py to test (the positive control points at an older checkout)")
     ap.add_argument("--js", default=JS_DEFAULT, help="the ap2-verify.mjs to test")

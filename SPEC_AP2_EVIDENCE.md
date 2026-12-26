@@ -1616,7 +1616,8 @@ refusal text (§9.1/§3.3 fix its form), so a verifier that refuses for another 
 also hold, each compared exactly: `errors`, per artifact the reason its error names first (`null` without an error,
 `"other"` when the text names none); `mandate_types` and `statuses`, per artifact the members of §2.2 and §2.3 (`null`
 where absent); `receipt_references` (§4.1); `ucp_binding` (§16.2, 1.15.0); `payments`, the `evaluations`, `budgets` and `met` of §14.2 — a verifier that
-does not implement §14 reports those vectors SKIP and does not claim them.
+does not implement §14 reports those vectors SKIP and does not claim them. The member `undisclosed` of §14.2 (1.15.0) is in
+`payments` when the receipt has it and is compared too; the one of `context` (§16.3) is not: no vector gives a key.
 Independent implementations: open a PR to be listed in the README conformance table.
 
 
@@ -2466,6 +2467,7 @@ once, from a private copy, as §11.2) and returns:
 | `evaluations` | one entry per (closed, open) pair, in artifact order: `closed`, `open` (or `null`), `kind` (`payment` / `checkout`, `null` for a type not known, §14.1), `state`, `results` |
 | `budgets` | one entry per open payment mandate with payments: `open` (the artifact names carrying it), `open_issuer_jwt_hash`, `payments` (each: `closed`, `amount`, `iat`, `issuer_jwt_hash`, `same_payment`), `order` (`iat` / `unknown`), `budget` and `recurrence` (one object per such constraint: `currency`, `max`, `max_minor`, `spent_minor`, `at` / `frequency`, `max_occurrences`, `count`, `at`) |
 | `met` | `true` iff `evaluations` is non-empty and every entry is `verified` |
+| `undisclosed` | 1.15.0, present only when not empty: the names, in artifact order, of the artifacts that hold a digest with no disclosure and are neither `closed` nor `open` of an entry (§14.1); it does not change `met` |
 
 Each result is `{"check", "at", "state", "reason"}` (`at` a path in the open content; `reason` `null` when verified, or a
 note on a verified check). An entry's `state` is the highest of its results: `contradicted` > `not_evaluated` >
