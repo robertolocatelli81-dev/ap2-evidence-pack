@@ -6357,10 +6357,29 @@ class _ClosedStderr:
         pass
 
 
+class _Once(argparse._StoreAction):
+    """An option with a value is given once: of two, argparse keeps the last and says nothing of the first."""
+    def __call__(self, parser, namespace, values, option_string=None):
+        if option_string is not None:
+            if self.dest in parser._given:
+                raise argparse.ArgumentError(self, "given more than once")
+            parser._given.add(self.dest)
+        super().__call__(parser, namespace, values, option_string)
+
+
 class _Parser(argparse.ArgumentParser):
     """argparse up to 3.12 lets the OSError of a usage message written to a full stderr escape (a traceback, then 120);
     3.13 swallows it. Here the failed write is recorded and the exit becomes EX_IOERR in every version."""
     stderr_lost = False
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        for action in (None, "store"):   # what add_argument makes, of the groups too
+            self.register("action", action, _Once)
+
+    def parse_known_args(self, args=None, namespace=None):
+        self._given = set()
+        return super().parse_known_args(args, namespace)
 
     def error(self, message):   # 1.11.2 (SPEC §2): argparse repeats what it did not recognise — a mistyped flag and its key or URL
         super().error("unrecognized arguments" if message.startswith("unrecognized arguments:") else message)

@@ -1733,8 +1733,8 @@ function main(argv) {
   for (let i = 0; i < a.length; i++) { let tok = a[i], eqv = null; const eq = tok.indexOf("="); if (eq > 0 && tok.startsWith("--")) { eqv = tok.slice(eq + 1); tok = tok.slice(0, eq); }
     const nx = () => { const v = eqv !== null ? eqv : a[++i]; if (v === undefined || v === "" || v.startsWith("-")) usage(); return v; };
     if (tok === "--trusted-producer-key") { const v = nx(); const k = v.indexOf("="); if (k <= 0 || k === v.length - 1 || !PIN_ALGS.includes(v.slice(0, k))) usage(); opts.trusted = opts.trusted ?? Object.create(null); (opts.trusted[v.slice(0, k)] ??= []).push(v.slice(k + 1)); }   // r2: a null-prototype table, so "constructor=…" is a pin like any other
-    else if (tok === "--tsa-cert") opts.tsaCert = nx();
-    else if (tok === "--min-anchors") { const v = nx(); if (!/^[1-9][0-9]{0,5}$/.test(v)) usage(); opts.minAnchors = Number(v); }   // 1.5.0 — the reference's grammar
+    else if (tok === "--tsa-cert") { const v = nx(); if (opts.tsaCert !== undefined) usage(); opts.tsaCert = v; }   // 1.15.0: once, as in the reference
+    else if (tok === "--min-anchors") { const v = nx(); if (!/^[1-9][0-9]{0,5}$/.test(v)) usage(); if (opts.minAnchors !== undefined) usage(); opts.minAnchors = Number(v); }   // 1.5.0 — the reference's grammar
     else if (tok === "--require-binding") { const v = nx(); const k = v.indexOf("->"); if (k <= 0 || k + 2 >= v.length || v.indexOf("->", k + 2) !== -1) usage(); (opts.requireBindings ??= []).push([v.slice(0, k), v.slice(k + 2)]); }   // 1.9.0 — SPEC §6.9
     else if (tok === "--trust-anchor") { nx(); usage(); }   // 1.6.0: this verifier cannot validate x5c chains; a flag accepted that does nothing is a usage error (r8 accepted it and reported chain_verified null)
     else if (tok === "--require-producer" && eqv === null) opts.requireProducer = true; else if (tok === "--require-pq" && eqv === null) opts.requirePq = true; else if (tok === "--require-anchor" && eqv === null) opts.requireAnchor = true;

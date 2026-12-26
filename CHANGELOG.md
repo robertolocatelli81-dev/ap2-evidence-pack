@@ -69,6 +69,10 @@ The UCP nested binding of a closed checkout mandate (SPEC §16, sources read on 
 - JavaScript verifier, as a library: `verifyEvidence` and `evaluatePayments` refuse an option they do not have
   (`TypeError`). Up to 1.14.0 it was passed over, so `evaluatePayments(pack, { prior: … })` would have answered as if
   nothing had been stated.
+- An option with a value is given once, in both command lines: `--trust-anchor`, `--tsa-cert`, `--min-anchors`, `--at` and
+  `--subject` twice are a usage error, exit 2. Up to 1.14.0 the last one was taken and nothing said of the first, so
+  `--tsa-cert A --tsa-cert B` verified under B alone: several certificates go in one PEM file. The options made to be
+  repeated (`--key`, `--trusted-producer-key`, `--require-binding` and the others that collect a list) are as before. Test: `test_ap2_option_once.py`, and three cases of `verifiers/differential_oracle.py`.
 - SPEC §11.3: which form of an open mandate to keep, the one its issuer gave with every disclosure (a recommendation).
 - Test vector `spec/vectors/ap2_chains/sdk_transaction.json`: one whole transaction by the AP2 SDK (both chains, both
   receipts, public keys, the SDK's own answers), and the script that makes one.

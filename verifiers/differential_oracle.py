@@ -1167,7 +1167,10 @@ def nb_function_parity(d):
     return rows
 
 
-CLI = {"cli-no-path": [], "cli-unknown-flag": ["V", "--no-such"], "cli-two-positionals": ["V", "V"], "cli-empty-path": [""], "cli-help": ["--help"], "cli-h": ["-h"],
+CLI = {"cli-repeated-min-anchors": ["V", "--min-anchors", "1", "--min-anchors", "1"],   # 1.15.0: the last was taken, the first dropped in silence
+       "cli-repeated-min-anchors-eq": ["V", "--min-anchors=1", "--min-anchors", "1"],
+       "cli-repeated-tsa-cert": ["V", "--tsa-cert", "TSA", "--tsa-cert", "TSA"],
+       "cli-no-path": [], "cli-unknown-flag": ["V", "--no-such"], "cli-two-positionals": ["V", "V"], "cli-empty-path": [""], "cli-help": ["--help"], "cli-h": ["-h"],
        "cli-double-dash": ["--", "V"], "cli-bool-with-value": ["V", "--require-pq=1"], "cli-key-empty": ["V", "--trusted-producer-key", ""], "cli-key-missing-value": ["V", "--trusted-producer-key"],
        "cli-key-flag-as-value": ["V", "--trusted-producer-key", "--require-pq"], "cli-key-no-alg": ["V", "--trusted-producer-key", "abc"], "cli-tsa-cert-empty": ["V", "--tsa-cert", ""], "cli-repeated-key-empty-first": ["V", "--trusted-producer-key", "", "--trusted-producer-key", "ed25519=AA=="],
        "cli-eq-form-verdict": ["V", "--trusted-producer-key=ed25519=AA=="], "cli-bare-no-subcommand": ["BARE"],
@@ -1220,7 +1223,7 @@ def main():
             print(f"  [{'OK ' if ok else 'DIFF'}] {name:34} py={json.dumps(py, sort_keys=True)[:160]} js={json.dumps(js, sort_keys=True)[:160]}")
         valid = os.path.join(ROOT, "spec", "vectors", "ap2", "valid_signed.json")
         for name, argv in ({} if only_nb else CLI).items():
-            bare = argv == ["BARE"]; args = [] if bare else [valid if a == "V" else a for a in argv]; row = {}
+            bare = argv == ["BARE"]; args = [] if bare else [{"V": valid, "TSA": os.path.join(os.path.dirname(valid), "anchor_probe_tsa.crt")}.get(a, a) for a in argv]; row = {}
             for k, cmd in (("py", PY[:-1]), ("js", JS)):
                 full = list(cmd) + (["verify"] if k == "py" and not bare else []) + args
                 try:
