@@ -7,7 +7,7 @@
 > binding — a closed checkout mandate whose `checkout_jwt` holds a UCP checkout must hold the business's
 > `ap2.merchant_authorization`, and `checkout_hash` must name that `checkout_jwt`: refuted without any key, the pack is
 > not `valid` (receipt member `ucp_binding`); under the business's key (`context.ucp_merchant_keys`) both signatures are
-> checked. The format of a pack is unchanged; four vectors are added. A pack 1.14.0 called `valid` can be refused.
+> checked. The format of a pack is unchanged; five vectors are added. A pack 1.14.0 called `valid` can be refused.
 > §14.1: an artifact whose type cannot be read has an entry, so a pack 1.14.0 called `met` can be not `met`. §3.2 and
 > §6 step 7: a check of a TSA path or of an x5c chain that is refused is made again on each path up from the signer.
 
@@ -1535,7 +1535,8 @@ openssl ABSENT is neither: as in 1.5.x the field is `null` (`tsa_verified`, `cha
 Run every `spec/vectors/ap2/<name>.json` under the policy in
 `<name>.expected.json` and reproduce the `normative` block exactly
 (`run_ap2_conformance.py` does this for the reference; exit 0 = conformant).
-The set contains ninety-four vectors (1.15.0: + 4, `make_vectors_1150.py`, §16, no key given — `ucp_binding_no_key`, valid,
+The set contains ninety-five vectors (1.15.0: + 5, `make_vectors_1150.py` — §14.1: `payments_undisclosed`, valid and `met`, two
+artifacts named in `undisclosed`; §16, no key given — `ucp_binding_no_key`, valid,
 and `ucp_checkout_hash_mismatch`, `ucp_merchant_authorization_missing`, `ucp_merchant_authorization_alg`, not `valid`; 1.12.0: + 29, `make_vectors_1120.py`, each expected block written by hand from the
 sections it states — §2.2: `mandate_type_declared`, valid, and `mandate_type_mismatch`, `mandate_type_version_suffix`,
 `mandate_type_chain`, `mandate_type_vct_missing`, each an artifact error; §2.3: `status_snapshots`, valid, the states `valid`,
