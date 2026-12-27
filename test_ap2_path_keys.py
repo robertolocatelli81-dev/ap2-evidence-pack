@@ -644,6 +644,9 @@ class PathKeys(unittest.TestCase):
         root, sub, tsa = self.chain()
         leaf = cert("end", "sub", "p256", "p256", "leaf")
         cross = cert("sub", "far", "p256", "p256", "ca")
+        der = lambda c: c.public_bytes(serialization.Encoding.DER)
+        while der(cross) > der(sub):   # a token holds its certificates in the order of their bytes: this one first
+            cross = cert("sub", "far", "p256", "p256", "ca")
         replies = self.tokens(tsa, [cross, sub])
         real, judge = A._run_openssl, A._nucleo_openssl.admitted_certificates
         for form in (lambda: self.tsa(replies[:1], pem(root))[0][0], lambda: self.tsa(replies[1:], pem(root))[0][0],
