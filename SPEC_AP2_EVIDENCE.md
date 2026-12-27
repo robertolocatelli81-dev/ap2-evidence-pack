@@ -1,7 +1,12 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright 2026 Roberto Locatelli -->
 
-# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.15.0 (2026-12-26)
+# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.15.1 (2026-12-27)
+
+> Revision 1.15.1 (2026-12-27): §3.2 and §6 step 7, the keys of the certificates of one `x5c`, and of one token, are judged
+> under one bound of work, and the check made again without the certificates nobody given has issued is not made over 32
+> of them; §6.10, the chains of one verification have 120 s together, and past them a chain is a check not run. The format
+> and every vector are unchanged. A chain with more keys than the bound holds can be refused.
 
 > Revision 1.15.0 (2026-12-26; UCP, AP2 and the IETF draft read on 2026-12-25, versions in §16): §16 (new), the UCP nested
 > binding — a closed checkout mandate whose `checkout_jwt` holds a UCP checkout must hold the business's
@@ -918,7 +923,12 @@ with two keys, a second certificate of an intermediate whose path breaks a `path
 issue each other in a loop no longer hide the valid path beside them (up to 1.14.0 each was refused in one order of the
 certificates at least; with two intermediates of one name the filter above dropped the certificate below them). The
 search looks at 32 certificates and runs openssl 256 times at most; past them the answer is the refusal there was, or
-the key not admitted when the token and the file as given pass. Nothing more is trusted: each answer is the whole check
+the key not admitted when the token and the file as given pass. From 1.15.1 the keys of the certificates of one `x5c`, and of
+one token, are judged under one bound of work (`RSA_WORK` of the common core: an RSA, Ed25519 or Ed448 key past it is not
+judged and its certificate is left out as `not_read`; up to 1.15.0 each certificate of an `x5c`, and of a token whose
+signer is named by its key identifier, had its own), and the check without the certificates that nobody given has issued
+is not made over 32 of them. The certificates of the relying party's file are judged one by one, as before. The chains
+and tokens of one verification have 120 s together (§6.10). Nothing more is trusted: each answer is the whole check
 on a subset of what was given. Three cases are not filtered: a `--tsa-cert` file with a `TRUSTED
 CERTIFICATE` block (openssl's trust settings, which a subset would drop) and a certificate not admitted, a file none of
 whose certificates is admitted, and a file openssl does not read; nothing is then given to openssl in its filtered form, and the check on the file as given
@@ -1518,7 +1528,8 @@ told apart by what is on stdout:
   does not answer, or (1.12.0) ends without the words of its verdict: `ts -verify` without `Verification: OK` or
   `Verification: FAILED`, `verify` and `cms -verify` with exit 0 and no word of acceptance, its usage text, a configuration
   or (exit 126 or 127, not on Windows) a library it cannot load; a
-  temporary file openssl needs that cannot be written): the COMPLETE receipt on stdout — that subject `not_evaluated` with
+  temporary file openssl needs that cannot be written; (1.15.1) the certificate chains of the pack's `x5c` and tokens
+  that together took over 120 s on this machine: the next one is not checked): the COMPLETE receipt on stdout — that subject `not_evaluated` with
   `instrument_failure` and a `detail` beginning `check not run here`, every other subject evaluated — and one line on
   stderr beginning `check not run here:`. 1.5.2–1.5.4 gave 74 with no receipt here. The library raises `Ap2WriteError`
   whose `receipt` is that complete receipt;

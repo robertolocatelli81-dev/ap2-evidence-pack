@@ -46,7 +46,7 @@ Mandate token of AP2's documentation (google-agentic-commerce/AP2 at `e1ea56d`, 
 `test_ap2_restriction.py`):
 
 ```bash
-pip install ap2-evidence-pack==1.15.0
+pip install ap2-evidence-pack==1.15.1
 git clone --depth 1 https://github.com/robertolocatelli81-dev/ap2-evidence-pack && cd ap2-evidence-pack/spec/vectors/beacon
 python3 -c "import json, ap2_nist_beacon as B; L=lambda f: json.load(open(f))['pulse']; c=open('cert_chain2.pem').read(); [print(B.verify_pair(L(a), L(b), c, B.PINNED)['reason'] or 'verified', a) for a, b in (('chain2_2030310.json', 'chain2_2030309.json'), ('chain2_2030309.json', 'chain2_2030310.json'))]"
 cd ../../.. && python3 -c "import base64, json, ap2_evidence as A, test_ap2_restriction as T; h = json.loads(base64.urlsafe_b64decode(T.AP2_PAY_OPEN.split('.')[0] + '==')); print(h); print(A.check_jose_header(h, 'example+sd-jwt', ['ES256'])); print(A.check_jose_profile(h, 'sd-jwt-vc', ['ES256']))"
@@ -427,7 +427,7 @@ python3 spec/vectors/ap2/run_ap2_conformance.py   # exit 0 = conformant
 
 | Implementation | Runtime / deps | Status |
 |---|---|---|
-| `ap2_evidence.py` | Python 3 + `cryptography`; `openssl` for `--tsa-cert` / `--trust-anchor` | reference — conformant 95/95 (1.15.0); ACVP ML-DSA-65 sigVer 15/15 |
+| `ap2_evidence.py` | Python 3 + `cryptography`; `openssl` for `--tsa-cert` / `--trust-anchor` | reference — conformant 95/95 (1.15.1); ACVP ML-DSA-65 sigVer 15/15 |
 | `verifiers/js/ap2-verify.mjs` | Node with OpenSSL ≥ 3.5 for ML-DSA-65 (measured: Node 22.23.2 / OpenSSL 3.5.7 locally, Node 24 in CI), `node:crypto` only; on an older build ML-DSA-65 is SKIP = incomplete, never a pass, and the ML-DSA vectors are not measured (the JS conformance test skips, it does not pass); no TSA signature check — `tsa_verified` null, `time_anchor` `instrument_failure`; no x5c chain validation — `--trust-anchor` is a usage error (1.6.0) | independent — conformant on 88/95 (1.15.0) on every normative field, the `report` and the `states` block, through `run_ap2_conformance.run(verify_fn=…, payments_fn=…)` (`test_ap2_conformance.py`); the 7 vectors whose `requires` lists openssl are SKIP (1.6.0: the five under `tsa_cert` / `trust_anchor`, and `anchor_invalid`, which the differential oracle runs in both verifiers; 1.10.0: `issuer_x5c_key_purpose_not_signing`) |
 
 **Closed schema (1.4.0, SPEC §9; 1.4.1).** Measured on 1.3.0 on 2026-10-10: a key nobody had defined, written inside

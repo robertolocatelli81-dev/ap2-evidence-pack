@@ -57,12 +57,14 @@ from __future__ import annotations
 import argparse
 import base64
 import errno
+import functools
 import hashlib
 import json
 import os
 import re
 import stat
 import sys
+import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from contextvars import ContextVar
@@ -1469,6 +1471,33 @@ def _tmp_error(e: OSError) -> "Ap2WriteError":
     return Ap2WriteError(f"cannot write a temporary file for openssl: {type(e).__name__}: {why}")
 
 
+CHAIN_SECONDS = 120   # 1.15.1 (SPEC §6.10): the time one verification gives to the chains of all its x5c and tokens
+_CHAIN_TIME: ContextVar = ContextVar("ap2_chain_time", default=None)   # [seconds of the chains done, start of this one or None]
+
+
+def _timed_chain(f):
+    """1.15.1: the time of `f` counts towards CHAIN_SECONDS, inside verify_evidence"""
+    @functools.wraps(f)
+    def timed(*a, **k):
+        spent = _CHAIN_TIME.get()
+        if spent is None:
+            return f(*a, **k)
+        spent[1] = time.monotonic()
+        try:
+            return f(*a, **k)
+        finally:
+            spent[0] += time.monotonic() - spent[1]
+            spent[1] = None
+    return timed
+
+
+def _chain_time_left() -> None:
+    """Ap2WriteError, a check not run here and never a failed one, once the chains of this verification took CHAIN_SECONDS"""
+    spent = _CHAIN_TIME.get()
+    if spent is not None and spent[1] is not None and spent[0] + time.monotonic() - spent[1] > CHAIN_SECONDS:
+        raise Ap2WriteError(f"the certificate chains of this pack took over {CHAIN_SECONDS} s")
+
+
 def _run_openssl(cmd: List[str], timeout: int, **kw):
     """subprocess.run of openssl for a check the caller asked for. openssl that cannot be started HERE (fork refused under
     `ulimit -u` or low memory: EAGAIN/ENOMEM; no descriptor left for its pipes: EMFILE; the binary gone since `which`) is
@@ -1479,6 +1508,7 @@ def _run_openssl(cmd: List[str], timeout: int, **kw):
     the input (measured 13/10/2026 with an openssl that answers after 20 s: a valid pack was `tsa_verified: false`,
     `valid: false`, exit 1 under `--require-anchor`)."""
     import subprocess
+    _chain_time_left()
     left = _SEARCH_RUNS.get()
     if left is not None:   # 1.15.0: inside _other_path, whose runs of openssl are counted
         if left[0] <= 0:
@@ -1575,14 +1605,22 @@ def _refused_note(left: List[str]) -> str:
 
 def _admitted_ders(ders: List[bytes], day: str) -> Tuple[List[bytes], List[str]]:
     """the certificates (DER) of `ders` whose key is admitted on `day`, and the reasons of the others (rule 6)"""
-    kept, left = [], []
-    for c in ders:
-        p = _nucleo_openssl.path_key_problem([c], at=day)
-        if p:
-            left.append(p[0])
-        else:
-            kept.append(c)
+    _chain_time_left()
+    # 1.15.1: one call for all of them: the core's bound on the work (RSA_WORK) is one, each certificate had its own
+    pem, left = _nucleo_openssl.admitted_certificates(b"".join(_ski_pem(c) for c in ders), at=day) if ders else (b"", [])
+    kept = [base64.b64decode(b.split(b"-----END")[0]) for b in pem.split(b"-----BEGIN CERTIFICATE-----")[1:]]   # classe-ok: C135 the PEM the core has just written from _ski_pem blocks, never a file given to openssl
     return kept, left
+
+
+@functools.lru_cache(maxsize=4)
+def _anchor_file_left(pem: bytes, day: str) -> Tuple[str, ...]:
+    """1.15.1: once for a file of anchors, not once for each chain (12 s for the 148 certificates of a system's file)"""
+    return tuple(_nucleo_openssl.admitted_certificates(pem, at=day)[1])
+
+
+@functools.lru_cache(maxsize=1024)
+def _anchor_problem(der: bytes, day: str) -> Optional[Tuple[str, str]]:
+    return _nucleo_openssl.path_key_problem([der], at=day)
 
 
 def _admitted_anchors(exe: str, ca_file: str, day: str, d: str) -> Tuple[Optional[str], List[str]]:
@@ -1595,7 +1633,7 @@ def _admitted_anchors(exe: str, ca_file: str, day: str, d: str) -> Tuple[Optiona
             pem = fh.read()
     except OSError:
         return ca_file, []   # openssl reads it, and says so
-    if not _nucleo_openssl.admitted_certificates(pem, at=day)[1]:
+    if not _anchor_file_left(pem, day):
         return ca_file, []   # every block read by the core, every key admitted
     r = _run_openssl([exe, "crl2pkcs7", "-nocrl", "-certfile", ca_file, "-outform", "DER"], 30)
     try:
@@ -1606,7 +1644,13 @@ def _admitted_anchors(exe: str, ca_file: str, day: str, d: str) -> Tuple[Optiona
         ders = [_ski_tlv(t, v) for tag, val in sd[3:] if tag == 0xA0 for t, v in _ski_items(val, "certificates")]
     except (ValueError, IndexError):
         return None, ["not_read"]
-    kept, left = _admitted_ders(ders, day)
+    kept, left = [], []   # the relying party's own file: each certificate under its own bound, as up to 1.15.0 (the one
+    for c in ders:        # bound of _admitted_ders would leave out the roots past it, by their place in the file)
+        p = _anchor_problem(c, day)
+        if p:
+            left.append(p[0])
+        else:
+            kept.append(c)
     if not left:
         return ca_file, []
     if re.search(rb"-----BEGIN TRUSTED CERTIFICATE-----", pem):
@@ -1634,6 +1678,8 @@ def _issued_ones(exe: str, ders: List[bytes], anchors: str, at: List[str], d: st
     is not given, or that was left out for its key) hid the valid path beside it, in one order of the two. Nothing is
     trusted here: the caller runs its whole check again with these as the untrusted certificates."""
     live = list(dict.fromkeys(ders))
+    if len(live) > SEARCH_CERTIFICATES:   # 1.15.1: one openssl for each, again for each one left out; the first refusal stands
+        return live
     try:
         with open(anchors, "rb") as fh:
             top = fh.read()
@@ -1788,6 +1834,7 @@ def _tmp_write(path: str, data: bytes) -> None:
         raise _tmp_error(e) from e
 
 
+@_timed_chain
 def _verify_x5c_chain(x5c: List[str], trust_anchor: str, at_time: Optional[str] = None, timeout: int = 15,
                       diag: Optional[Dict] = None) -> Optional[bool]:
     """Validate the x5c chain to a PEM trust anchor with `openssl verify` (the reference only, like `openssl ts -verify` for
@@ -2953,6 +3000,7 @@ def _tsa_anchors(exe: str, tsr: bytes, ca_file: str, at: List[str], d: str) -> O
     return _anchors_above(exe, signer, ca_file, ["-untrusted", up], at, d)
 
 
+@_timed_chain
 def _verify_rfc3161(tsr_b64: str, expected_digest_hex: str, timeout: int = 15, tsa_cert: Optional[str] = None) -> Dict:
     """RFC 3161 token check (SPEC §3.2). `verified` = the token parses, its status is granted and the TSTInfo
     messageImprint equals the recomputed pack digest — BINDING, not TSA authenticity: the TSA signature and certificate
@@ -4313,6 +4361,7 @@ def verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = Fa
     if context is not None:
         _check_context_shape(context)
     tok = _INTEGRAL_READ.set([] if accept_integral_floats else None)
+    clock = _CHAIN_TIME.set([0.0, None])
     try:
         r = _verify_evidence(path, trusted_producer_keys=trusted_producer_keys, require_pq=require_pq,
                              require_producer=require_producer, require_anchor=require_anchor, tsa_cert=tsa_cert,
@@ -4323,6 +4372,7 @@ def verify_evidence(path: str, trusted_producer_keys=None, require_pq: bool = Fa
             e.receipt["accept_integral_floats"] = True
         raise
     finally:
+        _CHAIN_TIME.reset(clock)
         _INTEGRAL_READ.reset(tok)
     if accept_integral_floats:
         r["accept_integral_floats"] = True

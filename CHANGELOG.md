@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.15.1 — 2026-12-27
+
+**The time the certificate chains of a pack can take is bounded (security, availability; with `--trust-anchor` or
+`--tsa-cert`).** The keys of the certificates of an `x5c`, and of a TSA token whose signer is named by its key
+identifier, were judged one by one, each with its own bound on the work, and the check made again after a refusal ran
+openssl for each certificate, more than once: the time of one chain grew with the number of its certificates. No pack
+was accepted that should not be. Measured on 2026-12-27 on one machine, an `x5c` under a root that did not issue it: 24
+certificates of RSA 8192 bits 34 s in 1.15.0 and 23 s now, 48 of them (62 kilobytes) 73 s and 23 s; 60 of P-256, each
+issued by the next, 26 s and 2 s. The keys given together now have one bound (8192 units: 16 keys of 8192 bits, 303 of
+3072), past which an RSA, Ed25519 or Ed448 key is not judged and its certificate is left out (`not_read`), and that
+check is not made over 32 certificates (SPEC §3.2). The file of anchors of the relying party is judged certificate by
+certificate, as before. Each artifact with an `x5c` and each token is
+checked on its own, so one more bound is for all of them: once the chains of one verification took 120 s
+(`CHAIN_SECONDS`), the next check of a chain is a check not run here (`null`, exit 74 with the complete receipt, SPEC
+§6.10), never a failed one. In 1.15.0 3 artifacts with 16 certificates of RSA 8192 bits each (205 kilobytes) took 66 and
+71 s, and the time grew with their number. The file of anchors is judged once for all the chains of a run: the 148
+certificates of a Linux system's file took 12 s for each chain.
+Reference verifier only: the JavaScript one runs no openssl. Tests: `test_ap2_path_keys.py`.
+
 ## 1.15.0 — 2026-12-26
 
 **A mandate whose type cannot be read is no longer passed over.** Up to 1.14.0 `payments` could answer `met` for a pack

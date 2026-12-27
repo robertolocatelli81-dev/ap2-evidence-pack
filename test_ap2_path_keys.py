@@ -574,6 +574,79 @@ class PathKeys(unittest.TestCase):
         KEYS.pop(("p256", "root"), None)
         KEYS.pop(("ed25519", "aside"), None)
 
+    def test_the_work_of_the_keys_has_one_bound(self):
+        """1.15.1: the certificates given together are judged under one bound of the core (RSA_WORK, 8 for a key of 2048
+        bits); each had its own. The order of those kept is the order given"""
+        ders = [der(cert("bound%d" % i, "bound", "rsa2048", "p256", "ca")) for i in range(4)]
+        for work, want in ((8, 1), (24, 3), (32, 4)):
+            with mock.patch.object(A._nucleo_openssl, "RSA_WORK", work):
+                kept, left = A._admitted_ders(ders, TODAY)
+            self.assertEqual((kept, len(left)), (ders[:want], 4 - want), work)
+        self.assertEqual(A._admitted_ders([], TODAY), ([], []))
+
+    def test_the_anchors_of_the_relying_party_keep_their_own_bound(self):
+        """1.15.1: the one bound is for what the pack gives. A file of anchors whose keys are over it is judged certificate
+        by certificate, as up to 1.15.0: the root of the path is not left out for its place in the file"""
+        others = [cert("other%d" % i, "other%d" % i, "rsa2048", "rsa2048", "ca") for i in range(2)]
+        root = cert("root", "root", "rsa2048", "rsa2048", "ca")
+        leaf = cert("end", "root", "p256", "rsa2048", "leaf")
+        with mock.patch.object(A._nucleo_openssl, "RSA_WORK", 8):   # one key of 2048 bits
+            for anchors in (pem(root, *others), pem(*others, root), pem(others[0], root, others[1])):
+                self.assertEqual(self.x5c([leaf], anchors), (True, None))
+            self.assertEqual(self.x5c([leaf], pem(*others)), (False, None))   # control: not issued under them
+        for n in ("other0", "other1", "root"):
+            KEYS.pop(("rsa2048", n), None)
+
+    def test_the_certificates_looked_at_again_are_bounded(self):
+        """1.15.1: over SEARCH_CERTIFICATES untrusted certificates, openssl is not run for each of them"""
+        ders = [der(cert("many%d" % i, "nobody", "p256", "p256", "ca")) for i in range(3)]
+        self.put("root.pem", pem(cert("root", "root", "p256", "p256", "ca")))
+        twice = ders + ders[:2]   # a certificate given twice is one
+        for most, given, want, runs in ((3, ders, [], 3), (3, twice, [], 3), (2, ders, ders, 0), (2, twice, ders, 0)):
+            with mock.patch.object(A, "SEARCH_CERTIFICATES", most), \
+                    mock.patch.object(A, "_run_openssl", side_effect=A._run_openssl) as run:
+                self.assertEqual(A._issued_ones(OPENSSL, given, self.j("root.pem"), [], self.j("")), want, most)
+            self.assertEqual(run.call_count, runs, most)
+
+    def test_the_chains_of_a_pack_have_one_time(self):
+        """1.15.1 (SPEC §6.10): over CHAIN_SECONDS for all its chains, the next is a check not run here, never a failed one"""
+        root, above, tsa = self.chain()
+        leaf = cert("end", "root", "p256", "p256", "leaf")
+        reply = base64.b64encode(self.tokens(tsa, [above])[0]).decode()
+        anchors = self.put("root.pem", pem(root))
+
+        def both():
+            t = A._verify_rfc3161(reply, DIGEST, tsa_cert=anchors)
+            return t["tsa_verified"], t.get("_not_run")
+        spent = [A.CHAIN_SECONDS + 1.0, None]
+        token = A._CHAIN_TIME.set(spent)
+        try:
+            why = "the certificate chains of this pack took over 120 s"
+            self.assertEqual(both(), (None, why))
+            with self.assertRaises(A.Ap2WriteError) as c:
+                self.x5c([leaf], pem(root))
+            self.assertEqual(str(c.exception), why)
+            spent[0] = 0.0
+            self.assertEqual((both(), self.x5c([leaf], pem(root))), ((True, None), (True, None)))   # control
+            self.assertGreater(spent[0], 0.0)   # what they took is counted
+            self.assertIsNone(spent[1])
+        finally:
+            A._CHAIN_TIME.reset(token)
+        with mock.patch.object(A, "_verify_evidence", side_effect=lambda *a, **k: {"t": A._CHAIN_TIME.get()}):
+            self.assertEqual(A.verify_evidence("x"), {"t": [0.0, None]})   # each verification starts from none
+        self.assertIsNone(A._CHAIN_TIME.get())
+
+    def test_a_file_of_anchors_is_judged_once(self):
+        root, leaf = cert("root", "root", "p256", "p256", "ca"), cert("end", "root", "p256", "p256", "leaf")
+        weak = cert("other", "other", "secp256k1", "p256", "ca")
+        A._anchor_file_left.cache_clear()
+        for anchors, want in ((pem(root), 1), (pem(root, weak), 2)):
+            for _ in range(3):
+                self.assertEqual(self.x5c([leaf], anchors)[0], True)
+            self.assertEqual(A._anchor_file_left.cache_info().misses, want)
+        with mock.patch.object(A, "_check_day", return_value="2031-01-01"):   # another day is another judgement
+            self.x5c([leaf], pem(root))
+
     def test_a_refusal_stands(self):
         """a path that is not valid with the weak key either keeps its own refusal: another root, of the same name"""
         root, sub, tsa = self.chain("p256", "secp256k1", "p256")
