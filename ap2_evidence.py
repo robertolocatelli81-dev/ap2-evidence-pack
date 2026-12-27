@@ -1480,7 +1480,7 @@ def _timed_chain(f):
     @functools.wraps(f)
     def timed(*a, **k):
         spent = _CHAIN_TIME.get()
-        if spent is None:
+        if spent is None or spent[1] is not None:   # outside verify_evidence, or inside a chain that is timed already
             return f(*a, **k)
         spent[1] = time.monotonic()
         try:
@@ -1614,27 +1614,48 @@ def _admitted_ders(ders: List[bytes], day: str) -> Tuple[List[bytes], List[str]]
 
 @functools.lru_cache(maxsize=4)
 def _anchor_file_left(pem: bytes, day: str) -> Tuple[str, ...]:
-    """1.15.1: once for a file of anchors, not once for each chain (12 s for the 148 certificates of a system's file)"""
+    """1.15.1: the reasons of the certificates of a file of anchors that are left out (12 to 16 s the first time for the 148
+    certificates of a system's file; the core keeps the moduli it has judged, so less after it)"""
     return tuple(_nucleo_openssl.admitted_certificates(pem, at=day)[1])
 
 
-@functools.lru_cache(maxsize=1024)
-def _anchor_problem(der: bytes, day: str) -> Optional[Tuple[str, str]]:
-    return _nucleo_openssl.path_key_problem([der], at=day)
+_ANCHORS_KEPT: Dict = {}   # 1.15.1: (the bytes of a file of anchors, the day, openssl) -> what _anchors_kept answered
 
 
 def _admitted_anchors(exe: str, ca_file: str, day: str, d: str) -> Tuple[Optional[str], List[str]]:
     """1.14.0 (SPEC §3.2, rule 6 of omega-nucleo-comune 0.10.0): (the file of anchors to give openssl, the reasons of the
     certificates left out). `ca_file` itself when every certificate in it has a key admitted on `day`; else a file of
     those that have, as openssl reads them (`crl2pkcs7`); None when nothing is given in a filtered form: a file openssl
-    does not read, or one with openssl's trust settings (a subset would drop a refusal) and a certificate not admitted."""
+    does not read, or one with openssl's trust settings (a subset would drop a refusal) and a certificate not admitted.
+    1.15.1: the answer for the bytes of a file on a day is kept for the chains that follow (a check not run is not kept)."""
     try:
         with open(ca_file, "rb") as fh:
             pem = fh.read()
     except OSError:
         return ca_file, []   # openssl reads it, and says so
+    key = (pem, day, exe)
+    found = _ANCHORS_KEPT.get(key)   # read once: another thread may empty it
+    if found is None:
+        found = _anchors_kept(exe, pem, day, d)
+        if len(_ANCHORS_KEPT) > 3:
+            _ANCHORS_KEPT.clear()
+        _ANCHORS_KEPT[key] = found
+    kept, left = found
+    if not isinstance(kept, bytes):
+        return (ca_file if kept else None), list(left)
+    path = os.path.join(d, "admitted_anchors.pem")
+    _tmp_write(path, kept)
+    return path, list(left)
+
+
+def _anchors_kept(exe: str, pem: bytes, day: str, d: str) -> Tuple[object, List[str]]:
+    """of the file of anchors whose bytes are `pem`: (True: the file as given; None: nothing in a filtered form; else the
+    PEM of the certificates to give openssl, the reasons of those left out). A system's file of 148 certificates with 3
+    keys not admitted: 146 runs of openssl, 5 s, that each chain made again up to 1.15.0"""
     if not _anchor_file_left(pem, day):
-        return ca_file, []   # every block read by the core, every key admitted
+        return True, []   # every block read by the core, every key admitted
+    ca_file = os.path.join(d, "anchors_given.pem")   # the bytes that were read, not the file again
+    _tmp_write(ca_file, pem)
     r = _run_openssl([exe, "crl2pkcs7", "-nocrl", "-certfile", ca_file, "-outform", "DER"], 30)
     try:
         if r.returncode != 0:
@@ -1646,13 +1667,13 @@ def _admitted_anchors(exe: str, ca_file: str, day: str, d: str) -> Tuple[Optiona
         return None, ["not_read"]
     kept, left = [], []   # the relying party's own file: each certificate under its own bound, as up to 1.15.0 (the one
     for c in ders:        # bound of _admitted_ders would leave out the roots past it, by their place in the file)
-        p = _anchor_problem(c, day)
+        p = _nucleo_openssl.path_key_problem([c], at=day)
         if p:
             left.append(p[0])
         else:
             kept.append(c)
     if not left:
-        return ca_file, []
+        return True, []
     if re.search(rb"-----BEGIN TRUSTED CERTIFICATE-----", pem):
         return None, left
     if not kept:
@@ -1667,8 +1688,7 @@ def _admitted_anchors(exe: str, ca_file: str, day: str, d: str) -> Tuple[Optiona
             live.append(c)
     if not live:
         return None, left
-    _tmp_write(path, b"".join(_ski_pem(c) for c in live))
-    return path, left
+    return b"".join(_ski_pem(c) for c in live), left
 
 
 def _issued_ones(exe: str, ders: List[bytes], anchors: str, at: List[str], d: str) -> List[bytes]:
@@ -1852,6 +1872,7 @@ def _verify_x5c_chain(x5c: List[str], trust_anchor: str, at_time: Optional[str] 
     exe = _which_absolute("openssl")   # 1.11.0: never the current folder (Windows)
     if not exe:
         return None          # r9: not measurable here, which is not the same as "the chain failed"
+    _chain_time_left()   # 1.15.1: before a folder is made for it
     d = _openssl_tmpdir()
     try:
         def pem(b: bytes) -> bytes:
@@ -3035,6 +3056,7 @@ def _verify_rfc3161(tsr_b64: str, expected_digest_hex: str, timeout: int = 15, t
     if not exe:
         out["tsa_note"] = "openssl absent — TSA signature/chain NOT verified"; return out
     try:
+        _chain_time_left()   # 1.15.1: before the keys of the token are judged (up to 1024 units of work for each token)
         d = _openssl_tmpdir()
     except Ap2WriteError as e:   # 1.6.0 (SPEC §6.10): the check could not be run here — recorded, the receipt goes on
         out["tsa_note"] = f"check not run here: {e}"; out["_not_run"] = str(e); return out
@@ -3088,6 +3110,8 @@ def _verify_rfc3161(tsr_b64: str, expected_digest_hex: str, timeout: int = 15, t
                         again_r = _other_path(exe, None, certs, at, d, lambda p: check(anchors, _reply_with(reply, p), False))
                     if again_r is not None and again_r.returncode == 0:   # else the refusal of the token as given
                         return again_r
+                except Ap2WriteError:   # 1.15.1 (SPEC §6.10): a check not run here is not the token's refusal (it is a ValueError)
+                    raise
                 except (ValueError, IndexError):
                     pass   # a token not read here: openssl's refusal stands
             return r

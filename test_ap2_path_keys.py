@@ -636,6 +636,118 @@ class PathKeys(unittest.TestCase):
             self.assertEqual(A.verify_evidence("x"), {"t": [0.0, None]})   # each verification starts from none
         self.assertIsNone(A._CHAIN_TIME.get())
 
+    def test_the_time_bound_inside_a_chain_is_never_a_refusal(self):
+        """1.15.1 (SPEC §6.10): the bound met at any run of openssl of one valid chain is a check not run here, never a
+        failed one. The chain has a cross-certificate that leads nowhere first, so its path is found by the checks made
+        again. Ap2WriteError is a ValueError: where a token not read keeps openssl's refusal, the token of the issuerSerial
+        form was `tsa_verified` false (so was, from 1.14.0, an openssl that gave no answer there)"""
+        root, sub, tsa = self.chain()
+        leaf = cert("end", "sub", "p256", "p256", "leaf")
+        cross = cert("sub", "far", "p256", "p256", "ca")
+        replies = self.tokens(tsa, [cross, sub])
+        real, judge = A._run_openssl, A._nucleo_openssl.admitted_certificates
+        for form in (lambda: self.tsa(replies[:1], pem(root))[0][0], lambda: self.tsa(replies[1:], pem(root))[0][0],
+                     lambda: self.x5c([leaf, cross, sub], pem(root))[0]):
+            for n in range(12):
+                spent, runs, late = [0.0, None], [0], []
+
+                def run(*a, **k):
+                    runs[0] += 1
+                    r = real(*a, **k)
+                    if runs[0] == n:
+                        spent[0] = A.CHAIN_SECONDS + 1.0   # the time is over when this run ends
+                    return r
+
+                def judged(*a, **k):
+                    late.extend([n] * (spent[0] > A.CHAIN_SECONDS))
+                    return judge(*a, **k)
+                token = A._CHAIN_TIME.set(spent)
+                try:
+                    with mock.patch.object(A, "_run_openssl", side_effect=run), \
+                            mock.patch.object(A._nucleo_openssl, "admitted_certificates", side_effect=judged):
+                        A._ANCHORS_KEPT.clear()
+                        A._anchor_file_left.cache_clear()
+                        try:
+                            got = form()
+                        except A.Ap2WriteError:
+                            got = None
+                finally:
+                    A._CHAIN_TIME.reset(token)
+                if n == 0:
+                    whole = runs[0]   # the runs of the chain when the time is not over
+                    self.assertGreater(whole, 3)   # control: the checks made again were needed
+                self.assertIs(got, None if 1 <= n < whole else True, (n, whole))   # over after the last run: the answer
+                self.assertEqual(late, [], "keys judged past the bound")
+
+    def test_the_time_of_the_chains_adds_up(self):
+        """1.15.1: the time of each chain is added to that of the chains before it, and the time of the one that is
+        running counts: one chain alone is stopped too"""
+        root, sub, leaf = self.chain(role="leaf")
+        end = cert("end", "root", "p256", "p256", "leaf")
+        clock, real = [0.0], A._run_openssl
+
+        def run(*a, **k):
+            r = real(*a, **k)
+            clock[0] += 50.0   # each run of openssl takes 50 s
+            return r
+        spent = [0.0, None]
+        token = A._CHAIN_TIME.set(spent)
+        try:
+            with mock.patch.object(A, "time", mock.Mock(monotonic=lambda: clock[0])), \
+                    mock.patch.object(A, "_run_openssl", side_effect=run) as ran:
+                for want in (50.0, 100.0, 150.0):   # one run each; the third begins at 100 s
+                    self.assertEqual(self.x5c([end], pem(root)), (True, None))
+                    self.assertEqual(spent, [want, None])
+                with self.assertRaises(A.Ap2WriteError):
+                    self.x5c([end], pem(root))
+                self.assertEqual((spent, ran.call_count), ([150.0, None], 3))
+                spent[0] = 0.0
+                ran.reset_mock()   # the runs counted from none (the side effect stays)
+                with self.assertRaises(A.Ap2WriteError):   # not issued under this root: more than 3 runs
+                    self.x5c([leaf, sub], pem(cert("other", "other", "p256", "p256", "ca")))
+                self.assertEqual((spent, ran.call_count), ([150.0, None], 4))   # the fourth was not made
+        finally:
+            A._CHAIN_TIME.reset(token)
+
+    def test_past_the_bound_nothing_is_done_for_a_chain(self):
+        """1.15.1: once the time is over no key is judged and no folder is made for the chains that follow (a token of
+        the issuerSerial form had its keys judged first: 3 s for each token with two keys of RSA 8192 bits)"""
+        root, above, tsa = self.chain()
+        leaf = cert("end", "root", "p256", "p256", "leaf")
+        replies = self.tokens(tsa, [above])
+        why = "the certificate chains of this pack took over 120 s"
+        token = A._CHAIN_TIME.set([A.CHAIN_SECONDS + 1.0, None])
+        try:
+            with mock.patch.object(A._nucleo_openssl, "token_with_admitted_certificates") as keys, \
+                    mock.patch.object(A._nucleo_openssl, "admitted_certificates") as more, \
+                    mock.patch.object(A, "_openssl_tmpdir") as folder:
+                got = [A._verify_rfc3161(base64.b64encode(r).decode(), DIGEST, tsa_cert=self.put("root.pem", pem(root)))
+                       for r in replies]
+                self.assertEqual([(g["tsa_verified"], g.get("_not_run")) for g in got], [(None, why)] * 2)
+                with self.assertRaises(A.Ap2WriteError):
+                    self.x5c([leaf], pem(root))
+            self.assertEqual((keys.call_count, more.call_count, folder.call_count), (0, 0, 0))
+        finally:
+            A._CHAIN_TIME.reset(token)
+
+    def test_a_timed_check_inside_another_is_timed_once(self):
+        @A._timed_chain
+        def inner():
+            return A._CHAIN_TIME.get()[1]
+
+        @A._timed_chain
+        def outer():
+            return inner(), A._CHAIN_TIME.get()[1]
+        spent = [0.0, None]
+        token = A._CHAIN_TIME.set(spent)
+        try:
+            a, b = outer()
+        finally:
+            A._CHAIN_TIME.reset(token)
+        self.assertTrue(a is not None and a == b, (a, b))   # the start of the outer one is kept
+        self.assertIsNone(spent[1])
+        self.assertGreaterEqual(spent[0], 0.0)
+
     def test_a_file_of_anchors_is_judged_once(self):
         root, leaf = cert("root", "root", "p256", "p256", "ca"), cert("end", "root", "p256", "p256", "leaf")
         weak = cert("other", "other", "secp256k1", "p256", "ca")
@@ -646,6 +758,42 @@ class PathKeys(unittest.TestCase):
             self.assertEqual(A._anchor_file_left.cache_info().misses, want)
         with mock.patch.object(A, "_check_day", return_value="2031-01-01"):   # another day is another judgement
             self.x5c([leaf], pem(root))
+
+    def test_a_file_of_anchors_with_a_key_left_out_is_filtered_once(self):
+        """1.15.1: the file openssl is given in place of one with a key not admitted (one run of openssl for each of its
+        certificates) is worked out once for the bytes of the file and the day, not once for each chain; a file that
+        changes, at the same path, is judged again"""
+        root, leaf = cert("root", "root", "p256", "p256", "ca"), cert("end", "root", "p256", "p256", "leaf")
+        weak = cert("other", "other", "secp256k1", "p256", "ca")
+        A._ANCHORS_KEPT.clear()
+
+        def runs(anchors):
+            with mock.patch.object(A, "_run_openssl", side_effect=A._run_openssl) as run:
+                got = self.x5c([leaf], anchors)
+            return got, run.call_count
+        ok = (True, None)
+        self.assertEqual([runs(pem(root, weak)) for _ in range(3)], [(ok, 3), (ok, 1), (ok, 1)])   # crl2pkcs7, the one kept, the chain
+        self.assertEqual([runs(pem(weak, root)) for _ in range(2)], [(ok, 3), (ok, 1)])   # other bytes
+        self.assertEqual(runs(pem(weak))[0], (False, None))   # the root taken out of the file, at the same path: no answer kept
+        self.assertEqual(runs(pem(root, weak)), (ok, 1))
+        self.day = LAST   # another day is another judgement
+        self.assertEqual(runs(pem(root, weak)), (ok, 3))
+        self.day = TODAY
+        for i in range(5):   # no more than a few files are kept
+            self.x5c([leaf], pem(root, weak, cert("more%d" % i, "more%d" % i, "p256", "p256", "ca")))
+        self.assertLessEqual(len(A._ANCHORS_KEPT), 4)
+        real = A._run_openssl
+
+        def silent(cmd, *a, **k):   # openssl gives no answer when the file is read: a check not run is not kept
+            if cmd[1] == "crl2pkcs7":
+                raise A.Ap2WriteError("openssl gave no answer")
+            return real(cmd, *a, **k)
+        A._ANCHORS_KEPT.clear()
+        with mock.patch.object(A, "_run_openssl", side_effect=silent):
+            with self.assertRaises(A.Ap2WriteError):
+                self.x5c([leaf], pem(root, weak))
+        self.assertEqual(A._ANCHORS_KEPT, {})
+        self.assertEqual(runs(pem(root, weak)), (ok, 3))
 
     def test_a_refusal_stands(self):
         """a path that is not valid with the weak key either keeps its own refusal: another root, of the same name"""

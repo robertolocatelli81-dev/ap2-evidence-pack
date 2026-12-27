@@ -928,7 +928,11 @@ one token, are judged under one bound of work (`RSA_WORK` of the common core: an
 judged and its certificate is left out as `not_read`; up to 1.15.0 each certificate of an `x5c`, and of a token whose
 signer is named by its key identifier, had its own), and the check without the certificates that nobody given has issued
 is not made over 32 of them. The certificates of the relying party's file are judged one by one, as before. The chains
-and tokens of one verification have 120 s together (§6.10). Nothing more is trusted: each answer is the whole check
+and tokens of one verification have 120 s together (§6.10): the chain being checked when they end stops at its next
+step, those after it are not begun, and none of them is a failed one. What a file of anchors with a key not admitted is
+given to openssl as is worked out once for the bytes of the file and the day. A chain that no anchor of the file issued
+is looked for under each of them: measured on 2026-12-27 under a file of 148 anchors, 16 such chains of 3 certificates
+fit in that time. Nothing more is trusted: each answer is the whole check
 on a subset of what was given. Three cases are not filtered: a `--tsa-cert` file with a `TRUSTED
 CERTIFICATE` block (openssl's trust settings, which a subset would drop) and a certificate not admitted, a file none of
 whose certificates is admitted, and a file openssl does not read; nothing is then given to openssl in its filtered form, and the check on the file as given
