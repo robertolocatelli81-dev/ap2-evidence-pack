@@ -266,7 +266,8 @@ jobs:
           PY
 
   tests-macos:
-    # the steps of `tests` on macOS, in a job of their own so that at most five run at a time
+    # the steps of `tests` on macOS, with the oldest and the newest Python; the author runs the versions between on a Mac
+    # before a release
     name: tests (python ${{ matrix.python }}, ${{ matrix.os }}, ${{ matrix.tools }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ endsWith(matrix.os, '-intel') && 90 || 60 }}   # the Intel Macs: 41 to 56 minutes, and macos-26-intel cancelled at 60 in run 51193455905
@@ -275,13 +276,10 @@ jobs:
         shell: bash
     strategy:
       fail-fast: false
-      max-parallel: 5
       matrix:
-        include:   # the latest macOS and the ones beside it, both processors: the oldest Python published for each and the newest
-          - {os: macos-latest, python: "3.13", tools: with-tools}
+        include:   # both processors; macOS 15 on Intel
           - {os: macos-latest, python: "3.9", tools: with-tools}
           - {os: macos-latest, python: "3.14", tools: with-tools}
-          - {os: macos-15, python: "3.9", tools: with-tools}
           - {os: macos-15-intel, python: "3.9", tools: with-tools}
           - {os: macos-26-intel, python: "3.14", tools: with-tools}
     steps: *tests-steps

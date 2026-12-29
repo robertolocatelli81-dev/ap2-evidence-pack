@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- CI: on macOS Python 3.9 and 3.14, on Arm and on Intel, no longer 3.13 nor macOS 15 on Arm; the author runs 3.9 to 3.14 on a Mac
+  before a release. Linux and Windows are unchanged.
+
 ## 1.15.1 — 2026-12-27
 
 **The time the certificate chains of a pack can take is bounded (security, availability; with `--trust-anchor` or
