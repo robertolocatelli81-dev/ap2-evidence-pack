@@ -1,6 +1,22 @@
 # Changelog
 
-## Unreleased
+## Unreleased (1.16.0)
+
+**A time-stamp token whose genTime cannot be read is refused (with `--tsa-cert`).** Its certificates were judged at the
+current time, as if the token stated none, and the answer was `tsa_verified: true` with `gen_time: null`. Measured on
+2026-12-29 on 1.15.1 with OpenSSL 3.0.22: of 40 tokens signed by a trusted test authority with a genTime out of form or
+absent, under a certificate valid only since the day before, 26 were taken; with the same time in its right form the
+token was refused. Only who holds the key of an authority the relying party trusts could make one: the same tokens by
+another authority were refused. SPEC §3.2 said that the current time was used; it now says that the token is refused.
+
+- `tsa_verified` is one answer for both forms of `sid`, and the same as the author's other verifiers' (rule 10 of
+  omega-nucleo-comune 0.11.0, SPEC §3.2). With the signer named by its key identifier 1.15.1 took a token that names a
+  certificate that is on no path; with issuer and serial number it answered as `openssl ts -verify`, which takes a list
+  without the certificate that issued the signer's, and refuses some valid lists by the order of the certificates. An
+  unknown critical extension of the TSTInfo was taken in both forms, and is refused, but for qcStatements. A
+  certificate listed twice after the signer's is no longer a refusal by itself.
+- `ap2_nucleo/` is omega-nucleo-comune 0.11.0 (commit 54c9b0f), with one more file that this verifier imports,
+  `ap2_nucleo/rfc3161.py`: a work that lists the files it takes from here has to add it.
 
 - CI: on macOS Python 3.9 and 3.14, on Arm and on Intel, no longer 3.13 nor macOS 15 on Arm; the author runs 3.9 to 3.14 on a Mac
   before a release. Linux and Windows are unchanged.

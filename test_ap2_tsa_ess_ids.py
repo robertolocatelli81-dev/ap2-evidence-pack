@@ -102,8 +102,11 @@ class EssCertIds(unittest.TestCase):
         # the intermediate is in the token but no later ESSCertID names it: the path to the root may not use it
         v, note = self.v(self.c, self.tok_c, ["signer", "rand"], self.c.j("root.crt"))
         self.assertEqual(v, False, note)
-        # the pin issues the signer directly: no token certificate is needed
-        self.assertEqual(self.v(self.a, self.tok_a, ["signer", "rand"], self.a.j("ca.crt"))[0], True)
+        # the pin issues the signer directly and a certificate is named that is on no path: 1.16.0, up to 1.15.1 True
+        self.assertEqual(self.v(self.a, self.tok_a, ["signer", "rand"], self.a.j("ca.crt"))[0], False)
+
+    def test_a_certificate_listed_twice(self):   # 1.16.0: it says nothing more; the signer's again is on no path
+        self.assertEqual(self.v(self.a, self.tok_a, ["signer", "ca", "ca"], self.a.j("ca.crt"))[0], True)
 
     def test_one_id_as_before(self):   # control: one ESSCertID sets no limit, the intermediate of the token is used
         self.assertEqual(self.v(self.c, self.tok_c, ["signer"], self.c.j("root.crt"))[0], True)
@@ -111,7 +114,7 @@ class EssCertIds(unittest.TestCase):
 
     def test_refused_shapes(self):
         for ids, why in ((["ca", "signer"], "not the hash of the signer"), (["signer", "signer"], "listed twice"),
-                         (["signer", "ca", "ca"], "listed twice"), (["signer", "short"], "certHash is not a sha256"),
+                         (["signer", "short"], "certHash is not a sha256"),
                          (["signer", "ca_bad_serial"], "does not name the certificate it hashes"), ([], "no ESSCertID")):
             with self.subTest(ids=ids):
                 v, note = self.v(self.a, self.tok_a, ids, self.a.j("ca.crt"))

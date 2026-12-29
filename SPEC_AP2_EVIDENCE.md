@@ -835,7 +835,7 @@ absent such a token is `false` too, and a token inside the list is `null` there 
 signature identifier written there is no digest: openssl reads sha1WithRSAEncryption (1.2.840.113549.1.1.5) as SHA-1
 and md5WithRSAEncryption as MD5. Up to 1.12.0 a token signed over SHA-1 or MD5 under a SHA-256 chain, in either form,
 and one whose digestAlgorithm is sha1WithRSAEncryption or md5WithRSAEncryption, was `tsa_verified: true` (measured
-with OpenSSL 3.0.22 on 2026-12-17). The rule is omega-nucleo-comune's rule 5 (`weak_token_signature`; 0.7.0, 0.9.0 from 1.14.0, below, and 0.10.0 from 1.15.0), and the reference runs that code: `ap2_nucleo/` is
+with OpenSSL 3.0.22 on 2026-12-17). The rule is omega-nucleo-comune's rule 5 (`weak_token_signature`; 0.7.0, 0.9.0 from 1.14.0, below, 0.10.0 from 1.15.0 and 0.11.0 from 1.16.0), and the reference runs that code: `ap2_nucleo/` is
 an unmodified copy of it.
 A system policy that allows SHA-1 (Red Hat's `update-crypto-policies`) prevails for SHA-1, not for MD5. When a
 chain is refused and the file holds more than one certificate, the same check is made again with one path
@@ -860,7 +860,7 @@ certificate" that verifies the signature and the ones after it "limit the set of
 validation": every ESSCertID a known hash algorithm and a certHash of its length, no certificate listed twice, a later
 one that hashes a certificate of the token naming it in its issuerSerial when it carries one, and the `-untrusted`
 certificates below restricted to the token certificates a later ESSCertID names (with v1 and v2 both listing more than
-one: the certificates both name); up to 1.8.x a list longer than one was refused ("exactly one is evaluated here"), so a
+one: the certificates both name; the rule below decides from 1.16.0); up to 1.8.x a list longer than one was refused ("exactly one is evaluated here"), so a
 TSA listing its chain (openssl `ess_cert_id_chain = yes`) was `tsa_verified: false` on this path (`test_ap2_tsa_ess_ids.py`;
 the issuerAndSerialNumber form is `openssl ts -verify`'s as before, which asks every ESSCertID to be in the chain it
 builds); the TSTInfo `tsa` field, when present, naming the
@@ -888,14 +888,26 @@ for `policy_ok` — so the JS verifier never passes that policy (declared diverg
 TSTInfo `genTime` as `rfc3161.gen_time` (GeneralizedTime, UTC, or `null` when absent or
 malformed); the reference validates the TSA chain **at that time** (`openssl ts -verify -attime`)
 when the token carries a well-formed `genTime`, so a TSA certificate that expired after
-issuing the token does not turn `tsa_verified` false years later; with no usable `genTime`
-the chain is validated at the current time instead (an expired certificate then fails).
+issuing the token does not turn `tsa_verified` false years later. A `genTime` that is absent or not in the form of RFC
+3161 §2.4.2 (`gen_time` `null`) is `tsa_verified: false` (1.16.0): the time the TSA states cannot be read, so there is no
+time to judge its certificates at. Up to 1.15.1 they were judged at the current time instead: a token of a trusted TSA
+that states 2020 without the seconds, under a certificate valid only since the day before the check, was
+`tsa_verified: true`, and the same time in its right form `false` (measured on 2026-12-29).
 Revocation is not checked (declared).
+
+**What a good signature and a good path do not say (1.16.0, 2026-12-29).** For both forms of `sid`, a token whose signature
+and path passed MUST also hold rule 10 of omega-nucleo-comune 0.11.0 (`token_problem`, run from `ap2_nucleo/`, whose
+README has the sources): genTime in its form; no critical extension of the TSTInfo but qcStatements (a choice of that
+core, no RFC asks it of a token); and, when a signingCertificate(V2) names more than the signer, a valid path for which
+every issuer that is not an anchor is named (RFC 5035 §3) and every certificate named is on that path (not in the RFC: a
+choice of that core). At most 8 identifiers after the signer's. A token refused by the steps above for another reason is
+`tsa_verified: true` when that core's own check (`token_check`, rule 9) verifies it: `openssl ts -verify` refuses some
+valid tokens by the order of their certificates.
 
 **The keys of the path (1.14.0, 2026-12-22).** Every certificate of the TSA path, in both forms of `sid` — the TSA's
 own, each intermediate and the root of `--tsa-cert` it ends at — MUST hold a key admitted on the day of the check (the
 UTC day of the verifier's clock: the token proves when the evidence existed, not that its own keys were reliable later,
-and this format carries no time-stamp over the token). The rule is rule 6 of omega-nucleo-comune 0.10.0 (0.9.0 in 1.14.0)
+and this format carries no time-stamp over the token). The rule is rule 6 of omega-nucleo-comune 0.11.0 (0.9.0 in 1.14.0)
 (`path_key_problem`, run from `ap2_nucleo/`), after ECCG Agreed Cryptographic Mechanisms v3.0, ETSI TS 119 312 V2.1.1
 and EU DSS 6.5.2 as that core cites them: admitted on every day RSA (rsaEncryption or RSASSA-PSS) of 3000 bits or more,
 ECDSA on P-256, P-384, P-521, brainpoolP256r1, brainpoolP384r1 or brainpoolP512r1, Ed25519, Ed448, ML-DSA-44/65/87 and
