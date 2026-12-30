@@ -33,8 +33,8 @@ def oid(hexed):
     return tlv(0x06, bytes.fromhex(hexed))
 
 
-def extension(kind, critical=True):
-    return tlv(0xA1, tlv(0x30, oid(kind) + (b"\x01\x01\xff" if critical else b"") + tlv(0x04, b"\x05\x00")))
+def extension(kind, critical=b"\x01\x01\xff"):
+    return tlv(0xA1, tlv(0x30, oid(kind) + critical + tlv(0x04, b"\x05\x00")))
 
 
 @unittest.skipUnless(EXE, "openssl not on PATH")
@@ -101,9 +101,21 @@ class Rule10(unittest.TestCase):
     QC = "2b06010505070103"   # qcStatements, ETSI EN 319 422 9.1
 
     def test_good_tokens(self):
-        for token in ({}, {"when": self.now[:-1] + b".5Z"}, {"ext": extension("2a0305", False)}, {"ext": extension(self.QC)}):
+        for token in ({}, {"when": self.now[:-1] + b".5Z"}, {"ext": extension("2a0305", b"")}, {"ext": extension(self.QC, b"")},
+                      {"ext": extension("2a0305", b"\x01\x01\x00")}, {"ext": extension(self.QC, b"\x01\x01\x00")}):
             with self.subTest(sorted(token)):
                 self.assertIs(self.ask(**token)[0], True)
+
+    def test_an_extension_out_of_form_or_critical(self):
+        for kind in ("2a0305", self.QC):
+            for critical in (b"\x01\x01\xff", b"\x01\x01\x01", b"\x01\x00", b"\x01\x02\xff\xff", b"\x02\x01\xff",
+                             b"\x01\x01\x00" * 2):
+                with self.subTest(kind=kind, critical=critical):
+                    self.assertIs(self.ask(ext=extension(kind, critical))[0], False)
+        for member in (b"\x01\x01\x01", b"\x01\x00", b"\x02\x00", b"\x02\x02\x00\x01", b"\x02\x02\xff\xff"):   # ordering, nonce
+            with self.subTest(member):
+                self.assertIs(self.ask(ext=member)[0], False)
+        self.assertIs(self.ask(ext=b"\x01\x01\xff\x02\x02\x00\x80")[0], True)
 
     def test_each_form_of_the_time(self):
         n = self.now

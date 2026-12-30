@@ -897,8 +897,8 @@ Revocation is not checked (declared).
 
 **What a good signature and a good path do not say (1.16.0, 2026-12-29).** For both forms of `sid`, a token whose signature
 and path passed MUST also hold rule 10 of omega-nucleo-comune 0.11.0 (`token_problem`, run from `ap2_nucleo/`, whose
-README has the sources): genTime in its form; no critical extension of the TSTInfo but qcStatements (a choice of that
-core, no RFC asks it of a token); and, when a signingCertificate(V2) names more than the signer, a valid path for which
+README has the sources): genTime in its form; policy, serialNumber, ordering and nonce in DER; no critical extension of the TSTInfo (a choice of
+that core, no RFC asks it of a token); and, when a signingCertificate(V2) names more than the signer, a valid path for which
 every issuer that is not an anchor is named (RFC 5035 §3) and every certificate named is on that path (not in the RFC: a
 choice of that core). At most 8 identifiers after the signer's. A token refused by the steps above for another reason is
 `tsa_verified: true` when that core's own check (`token_check`, rule 9) verifies it: `openssl ts -verify` refuses some
