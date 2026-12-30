@@ -1024,6 +1024,10 @@ def _nb_cases(d, w):
         cert1 = fh.read()
     mut("certificate-of-chain-1", lambda e: nbk(e)["pulses"].__setitem__("certificate", cert1))
     mut("certificate-twice", lambda e: nbk(e)["pulses"].__setitem__("certificate", nbk(e)["pulses"]["certificate"] * 2))
+    def leftover(e):   # 1.16.0: the same bytes in another spelling (the four bits after the last byte not zero): refused by both
+        c = nbk(e)["pulses"]["certificate"]; i = c.index("=") - 1
+        nbk(e)["pulses"]["certificate"] = c[:i] + chr(ord(c[i]) + 1) + c[i + 1:]
+    mut("certificate-base64-leftover-bits", leftover)
     def pswap(e):
         q = nbk(e)["pulses"]; q["pulse"], q["previous_pulse"] = q["previous_pulse"], q["pulse"]
     mut("pulses-swapped", pswap)

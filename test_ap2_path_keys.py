@@ -604,7 +604,7 @@ class PathKeys(unittest.TestCase):
             fifo = os.path.join(d, "f")
             os.mkfifo(fifo)
             code = ("import sys, ap2_evidence as A; f, d = sys.argv[1:]; "
-                    "assert A._admitted_anchors('openssl', f, '2026-12-30', d) == (f, []); "
+                    "assert A._admitted_anchors('openssl', f, '2026-12-30', d) == (None, ['not_read']); "
                     "assert A._anchors_above('openssl', f, f, [], [], d) is None")
             r = subprocess.run([sys.executable, "-c", code, fifo, d], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=60)
             self.assertEqual(r.returncode, 0, r.stderr[-600:])
@@ -865,6 +865,89 @@ class PathKeys(unittest.TestCase):
             self.assertEqual((st["state"], st["reasons"], st.get("detail")), want, kind)
             self.assertIs(rec["artifacts"][0]["x5c_leaf"]["chain_verified"], kind == "p256")
             self.assertNotIn("_weak", rec["artifacts"][0]["x5c_leaf"])
+
+    def test_a_file_of_anchors_that_is_not_read_is_not_given_to_openssl(self):
+        """1.16.0 (NEMESIS 2026-12-30): over MAX_ANCHORS_BYTES the keys of the file were not judged (rule 6) and openssl still
+        built the path on it, so an x5c leaf under a secp256k1 root was chain_verified with a large file and not with a
+        small one; a FIFO, a folder and a device went to openssl too, which waited on the FIFO until its time limit"""
+        root, sub, tsa = self.chain("secp256k1")
+        replies = self.tokens(tsa, [sub])
+        leaf = cert("end", "sub", "p256", "p256", "leaf")
+        self.assertEqual(self.x5c([leaf, sub], pem(root)), (False, self.weak(TODAY)))
+        good_root, good_sub, good_tsa = self.chain()
+        good = self.tokens(good_tsa, [good_sub])
+        self.assertEqual(self.tsa(good, pem(good_root)), [(True, None)] * 2)   # the control: the bound below is over this file
+        self.assertLess(len(pem(good_root)), 2048)
+        self.assertEqual(self.tsa(good, b"\n" * (1 << 20) + pem(good_root)), [(True, None)] * 2)   # over the 1 MiB of the other options
+        self.assertEqual(self.x5c([good_tsa, good_sub], b"\n" * (1 << 20) + pem(good_root))[0], True)
+        self.assertEqual([v for v, _ in self.tsa(replies, b"\n" * (1 << 20) + pem(root))], [False] * 2)   # and its keys are judged
+        with mock.patch.object(A, "tsa_signer_certificate_absent", wraps=A.tsa_signer_certificate_absent) as absent:
+            self.tsa(good[:1], b"\n" * (1 << 20) + pem(good_root))
+        self.assertEqual(absent.call_count, 1)   # and the signer is looked for in it
+        with mock.patch.object(A, "MAX_ANCHORS_BYTES", 2048), mock.patch.object(A, "_run_openssl", wraps=A._run_openssl) as ran:
+            large = pem(root) + b"\n" * 2048
+            self.assertEqual(self.x5c([leaf, sub], large), (False, None))
+            self.assertEqual(self.tsa(replies, large), [(False, "the file of trust anchors is not read: file too large")] * 2)
+            self.assertEqual(self.tsa(good, pem(good_root) + b"\n" * 2048), [(False, "the file of trust anchors is not read: file too large")] * 2)
+            self.assertEqual(A.key_id_token_problem(replies[1], DIGEST, self.j("anchors.pem"), 0, self.d, OPENSSL),
+                             "the file of trust anchors is not read: file too large")
+            with self.assertRaisesRegex(ValueError, "over 2048 bytes is not read"):
+                A.verify_evidence(self.j("no-pack.json"), tsa_cert=self.j("anchors.pem"))
+            with self.assertRaisesRegex(ValueError, "over 2048 bytes is not read"):
+                A.verify_evidence(self.j("no-pack.json"), trust_anchor=self.j("anchors.pem"))
+            others = [(self.d, "not a regular file"), (os.devnull, "not a regular file"), (self.j("none.pem"), "FileNotFoundError")]
+            if hasattr(os, "mkfifo"):
+                os.mkfifo(self.j("fifo"))
+                others.append((self.j("fifo"), "not a regular file"))
+            for path, why in others:
+                with self.subTest(why=why, path=os.path.basename(path)):
+                    got = A._verify_rfc3161(base64.b64encode(good[0]).decode(), DIGEST, tsa_cert=path)
+                    self.assertEqual((got["tsa_verified"], got["tsa_note"]), (False, "the file of trust anchors is not read: " + why))
+                    self.assertIs(A._verify_x5c_chain([base64.b64encode(der(leaf)).decode()], path), False)
+                    self.assertEqual(A.key_id_token_problem(good[1], DIGEST, path, 0, self.d, OPENSSL),
+                                     "the file of trust anchors is not read: " + why)
+            self.assertEqual(ran.call_count, 0)   # openssl was given none of them
+
+    def test_openssl_not_run_on_the_file_of_anchors_is_a_check_not_run(self):
+        """1.16.0: the file holds a key not admitted and openssl, which lists its certificates, does not run: no answer on
+        the file, so no answer on the token (not a refusal, not the file as given)"""
+        root, sub, tsa = self.chain()
+        replies = self.tokens(tsa, [sub])
+        both = pem(root, cert("other", "other", "secp256k1", "secp256k1", "ca"))
+        self.assertEqual(self.tsa(replies, both), [(True, None)] * 2)   # the control
+        A._ANCHORS_KEPT.clear()
+        with mock.patch.object(A, "_file_certificates", side_effect=A.Ap2WriteError("cannot run openssl here")):
+            for verified, note in self.tsa(replies, both):
+                self.assertIsNone(verified)
+                self.assertIn("check not run here", note)
+            self.assertEqual(A._admitted_anchors(OPENSSL, self.j("none.pem"), TODAY, self.d), (None, ["not_read"]))
+        A._ANCHORS_KEPT.clear()
+
+    def test_the_command_line_names_a_file_of_anchors_over_the_bound(self):
+        """1.16.0: exit 2 with the reason, before the pack is judged, in the three commands that take the file"""
+        self.assertEqual(A.MAX_ANCHORS_BYTES, 64 << 20)
+        big = self.put("big.pem", pem(cert("root", "root", "p256", "p256", "ca")))
+        with open(big, "ab") as f:
+            f.truncate(A.MAX_ANCHORS_BYTES + 1)   # a hole on the systems that have them; NULs to the reader
+        pack = os.path.join(ROOT, "spec", "vectors", "ap2", "valid_signed.json")
+        for argv in (["verify", pack, "--tsa-cert", big], ["verify", pack, "--trust-anchor", big],
+                     ["restriction", pack, "--tsa-cert", big], ["payments", pack, "--tsa-cert", big]):
+            with self.subTest(argv[0], flag=argv[2]):
+                r = subprocess.run([sys.executable, os.path.join(ROOT, "ap2_evidence.py")] + argv, capture_output=True, text=True,
+                                   encoding="utf-8", timeout=120)
+                self.assertEqual((r.returncode, r.stdout), (2, ""), r.stderr[-300:])
+                self.assertIn("(over 64 MiB)", r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+        node = shutil.which("node")
+        if node:   # the second verifier: the same usage error (it took the file up to this release)
+            js = [node, os.path.join(ROOT, "verifiers", "js", "ap2-verify.mjs"), pack, "--tsa-cert"]
+            r = subprocess.run(js + [big], capture_output=True, text=True, encoding="utf-8", timeout=120)
+            self.assertEqual((r.returncode, r.stdout), (2, ""), r.stderr[-300:])
+            with open(big, "ab") as f:
+                f.truncate(A.MAX_ANCHORS_BYTES)
+            self.assertEqual(subprocess.run(js + [big], capture_output=True, timeout=120).returncode, 0)   # the bound itself is read
+            self.assertEqual(subprocess.run([sys.executable, os.path.join(ROOT, "ap2_evidence.py"), "verify", pack, "--tsa-cert", big],
+                                            capture_output=True, timeout=120).returncode, 0)
 
 
 if __name__ == "__main__":

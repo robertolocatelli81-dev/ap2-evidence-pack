@@ -1,7 +1,14 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright 2026 Roberto Locatelli -->
 
-# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.15.1 (2026-12-27)
+# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.16.0 (2026-12-30)
+
+> Revision 1.16.0 (2026-12-30): §3.2, a token whose `genTime` is absent or out of form is `tsa_verified: false`, and so is
+> the token of a response whose status is not granted; a token whose signature and path pass must also hold rule 10 of
+> omega-nucleo-comune 0.11.0, and one that `openssl ts -verify` refuses is taken when that core's own check verifies it;
+> §6.10, a `--tsa-cert` or `--trust-anchor` file over 64 MiB is a usage error; §10, the informative mapping follows
+> draft-xg-payment-dispute-profile-04; §12.2, the base64 of a pulse certificate has one spelling. The format and every
+> vector are unchanged. A token, a pack or a file of anchors that 1.15.1 took can be refused.
 
 > Revision 1.15.1 (2026-12-27): §3.2 and §6 step 7, the keys of the certificates of one `x5c`, and of one token, are judged
 > under one bound of work, and the check made again without the certificates nobody given has issued is not made over 32
@@ -895,14 +902,17 @@ that states 2020 without the seconds, under a certificate valid only since the d
 `tsa_verified: true`, and the same time in its right form `false` (measured on 2026-12-29).
 Revocation is not checked (declared).
 
-**What a good signature and a good path do not say (1.16.0, 2026-12-29).** For both forms of `sid`, a token whose signature
+**What a good signature and a good path do not say (1.16.0, 2026-12-30).** For both forms of `sid`, a token whose signature
 and path passed MUST also hold rule 10 of omega-nucleo-comune 0.11.0 (`token_problem`, run from `ap2_nucleo/`, whose
 README has the sources): genTime in its form; policy, serialNumber, ordering and nonce in DER; no critical extension of the TSTInfo (a choice of
 that core, no RFC asks it of a token); and, when a signingCertificate(V2) names more than the signer, a valid path for which
 every issuer that is not an anchor is named (RFC 5035 §3) and every certificate named is on that path (not in the RFC: a
 choice of that core). At most 8 identifiers after the signer's. A token refused by the steps above for another reason is
 `tsa_verified: true` when that core's own check (`token_check`, rule 9) verifies it: `openssl ts -verify` refuses some
-valid tokens by the order of their certificates.
+valid tokens by the order of their certificates. That check is not asked when the `--tsa-cert` file holds a block in
+openssl's `TRUSTED CERTIFICATE` form, whose trust settings the core does not read: the refusal of the steps above
+stands there. A response whose status is not granted or grantedWithMods holds no token (RFC 3161 §2.4.2): the token
+beside it is `tsa_verified: false`.
 
 **The keys of the path (1.14.0, 2026-12-22).** Every certificate of the TSA path, in both forms of `sid` — the TSA's
 own, each intermediate and the root of `--tsa-cert` it ends at — MUST hold a key admitted on the day of the check (the
@@ -1537,7 +1547,7 @@ the same states (`producer_signature: not_evaluated`, `not_present`): only the S
 ### 6.10 Exit codes and the receipt (NORMATIVE, 1.6.0)
 
 `0`: `valid`. `1`: not `valid`, OR refused — read `admission`. `2`: a usage error (no receipt; 1.6.0: also a `--tsa-cert` or `--trust-anchor` that is not a readable regular
-file; and one that holds no PEM block labelled CERTIFICATE, X509 CERTIFICATE or TRUSTED CERTIFICATE whose base64 characters decode to a DER SEQUENCE (bytes outside the base64 alphabet are ignored: the blanks and control bytes openssl drops from a PEM line make no usage error; a file that passes and that openssl cannot read is `tsa_invalid` / `chain_unresolved`, as before) — until 1.10.0 an empty or non-PEM file reached openssl and read `tsa_invalid` / `chain_unresolved`, a statement about the pack, with no certificate given; the library functions `verify_evidence` and `verify_restrictions` raise `ValueError` for the same files, and for one that is not a regular file; `verifyEvidence` of the JavaScript verifier throws `TypeError`). `74`: one of two cases,
+file; 1.16.0: or is over 64 MiB; and one that holds no PEM block labelled CERTIFICATE, X509 CERTIFICATE or TRUSTED CERTIFICATE whose base64 characters decode to a DER SEQUENCE (bytes outside the base64 alphabet are ignored: the blanks and control bytes openssl drops from a PEM line make no usage error; a file that passes and that openssl cannot read is `tsa_invalid` / `chain_unresolved`, as before) — until 1.10.0 an empty or non-PEM file reached openssl and read `tsa_invalid` / `chain_unresolved`, a statement about the pack, with no certificate given; the library functions `verify_evidence` and `verify_restrictions` raise `ValueError` for the same files, and for one that is not a regular file; `verifyEvidence` of the JavaScript verifier throws `TypeError`). `74`: one of two cases,
 told apart by what is on stdout:
 
 - a check the caller asked for could not be RUN on this machine (openssl that cannot be started, is killed by a signal,
@@ -2247,7 +2257,9 @@ writes the merchant's name in clear (`payee.name`), and a destroyed salt does no
   (month 1-12, a day of that month, hour 0-23, minute and second 0-59); anything else is `certificate_time`, an error of
   the block. 1.8.1: up to 1.8.0 a value of the right digits that is no calendar time (month 13, measured on 2026-11-18 on
   the PyPI wheel 1.8.0 with the real NIST certificate so altered) ended the reference with a traceback, exit 1 and no
-  receipt; the JavaScript verifier already refused it as `certificate_time`.
+  receipt; the JavaScript verifier already refused it as `certificate_time`. 1.16.0: the base64 of the block is in its
+  one spelling (RFC 4648 §3.5: the bits left over after the last byte are zero), else `certificate_base64`, an error of
+  the block; up to 1.15.1 both verifiers took the other spellings of the same bytes.
 A producer does not write a block this section refuses, nor one whose NB1 or NB2 is not `verified` at build.
 `build_evidence` takes the clear values and makes the commitments (`make_payment`); it never writes a clear IBAN or name.
 

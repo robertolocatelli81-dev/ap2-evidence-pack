@@ -311,6 +311,19 @@ _OPTION_FILE_REFUSALS = (("not a regular file",), ("file too large",))   # the a
 MAX_ANCHORS_BYTES = 1 << 26   # 1.16.0: a file of trust anchors is read up to here, and only a regular one
 
 
+def _anchors_not_read(path) -> Optional[str]:
+    """1.16.0 (SPEC §6.10): why a file of trust anchors is not read, in words without its path; None when it is. A file
+    that is not read is never handed to openssl: a FIFO held openssl until its time limit, and the keys of a file over
+    MAX_ANCHORS_BYTES were not judged (rule 6) while openssl still built the path on it (NEMESIS 2026-12-30)"""
+    try:
+        _read_option_file(path, MAX_ANCHORS_BYTES)
+    except OSError as e:
+        return e.args[0] if e.args in _OPTION_FILE_REFUSALS else type(e).__name__
+    except (ValueError, TypeError) as e:   # a name with a NUL, or no name
+        return type(e).__name__
+    return None
+
+
 def _read_option_file(path: str, limit: int = 1 << 20) -> bytes:
     """A file named by an option (--transaction-data, --merchant-key): read only if it is a regular file, before and after
     it is opened without blocking, and refused past `limit` bytes. A FIFO blocked both options for ever (NEMESIS
@@ -1635,7 +1648,7 @@ def _admitted_anchors(exe: str, ca_file: str, day: str, d: str) -> Tuple[Optiona
     try:
         pem = _read_option_file(ca_file, MAX_ANCHORS_BYTES)
     except OSError:
-        return ca_file, []   # openssl reads it, and says so
+        return None, ["not_read"]   # 1.16.0: not the file as given (its keys were not judged); the callers refuse it before
     key = (pem, day, exe)
     found = _ANCHORS_KEPT.get(key)   # read once: another thread may empty it
     if found is None:
@@ -1935,6 +1948,8 @@ def _verify_x5c_chain(x5c: List[str], trust_anchor: str, at_time: Optional[str] 
         # 1.14.0 (SPEC §6 step 7, rule 6 of omega-nucleo-comune 0.11.0): openssl gets only the certificates whose key is
         # admitted on the day of the proven time (else of the check), the leaf's key judged too
         day = _day_of(at_time)
+        if _anchors_not_read(trust_anchor):   # 1.16.0: no path is built on a file this check does not read
+            return False
         kept, left = _admitted_ders(chain[1:], day)
         leaf_left = _admitted_ders(chain[:1], day)[1]
         anchors, out = _admitted_anchors(exe, trust_anchor, day, d)
@@ -2894,6 +2909,9 @@ def key_id_token_problem(der, digest_hex, ca_file, at, tmp, exe=None, *, day=Non
     weak = weak_token_signature(der, at=day)   # 1.13.0 (SPEC §3.2): before `openssl cms -verify`, which takes SHA-1 and MD5
     if weak:
         return weak
+    not_read = _anchors_not_read(ca_file)   # 1.16.0: before openssl is given the file
+    if not_read:
+        return "the file of trust anchors is not read: " + not_read
     tp, sp = os.path.join(tmp, "ski_token.der"), os.path.join(tmp, "ski_signer.pem")
     _tmp_write(tp, token)   # 1.10.0 (SPEC §6.10): a temporary file openssl needs that cannot be written is a check not run here
     # 1.10.0 (SPEC §6.10): through _run_openssl, so an openssl that is killed by a signal, gives no answer within 30 s or
@@ -3111,6 +3129,9 @@ def _verify_rfc3161(tsr_b64: str, expected_digest_hex: str, timeout: int = 15, t
         out["tsa_verified"], out["tsa_note"] = False, ("genTime is absent or not in the form of RFC 3161 §2.4.2 (YYYYMMDDhhmmss[.s...]Z): "
                                                        "there is no time to judge the TSA's certificates at")
         return out
+    if not info["granted"]:   # 1.16.0 (RFC 3161 §2.4.2): a status that is not granted or grantedWithMods holds no token; up to
+        out["tsa_verified"], out["tsa_note"] = False, "the status of the response is not granted: it holds no token (RFC 3161 §2.4.2)"   # 1.15.1 the token beside it was judged
+        return out
     exe = _which_absolute("openssl")   # 1.11.0: never the current folder (Windows)
     if not exe:
         out["tsa_note"] = "openssl absent — TSA signature/chain NOT verified"; return out
@@ -3122,10 +3143,14 @@ def _verify_rfc3161(tsr_b64: str, expected_digest_hex: str, timeout: int = 15, t
     try:
         path = os.path.join(d, "t.tsr")
         _tmp_write(path, tsr)
+        not_read = _anchors_not_read(tsa_cert)
+        if not_read:   # 1.16.0: openssl is not given a file this check does not read (up to 1.15.1 openssl read it and reported)
+            out["tsa_verified"], out["tsa_note"] = False, "the file of trust anchors is not read: " + not_read
+            return out
         try:
             pinned = _read_option_file(tsa_cert, MAX_ANCHORS_BYTES)
         except OSError:
-            pinned = None   # read by openssl below, which reports it, as before: nothing is presumed absent then
+            pinned = None   # gone since the line above: read by openssl below, which reports it; nothing is presumed absent then
         if pinned is not None and tsa_signer_certificate_absent(tsr, pinned):   # 1.8.1 (SPEC §3.2): the signature cannot be evaluated here
             out["tsa_verified"] = None
             out["tsa_reason"] = "signer_certificate_absent"
@@ -5466,7 +5491,7 @@ def _existed_by(receipt: Dict) -> Optional[str]:
 def verify_restrictions(path: str, tsa_cert: Optional[str] = None, accept_integral_floats: bool = False) -> Dict:
     """See `_verify_restrictions`. 1.7.2 (SPEC §3.1): `accept_integral_floats` is passed to the pack's verification and
     applies to the tokens the evaluation reads (§11); the receipt says so when it is set."""
-    if tsa_cert is not None and not _holds_pem_certificate(tsa_cert):   # 1.10.0 — SPEC §6.10, as verify_evidence
+    if tsa_cert is not None and _pem_certificate_file(tsa_cert) is None:   # 1.10.0 — SPEC §6.10, as verify_evidence
         raise ValueError(f"tsa_cert: no PEM certificate in {tsa_cert!r} (SPEC §6.10)")
     if type(accept_integral_floats) is not bool:
         raise ValueError(f"accept_integral_floats must be a boolean (got {accept_integral_floats!r})")
@@ -6025,7 +6050,7 @@ def evaluate_payments(path: str, tsa_cert: Optional[str] = None, accept_integral
         for n, k in merchant_keys.items():
             if any(m in k for m in _JWK_PRIVATE):   # a private key has no place in a verifier's input (as SPEC §2, 1.11.2)
                 raise ValueError(f"merchant_keys: the key of {_nameable(n)} carries a private member; give its public half")
-    if tsa_cert is not None and not _holds_pem_certificate(tsa_cert):
+    if tsa_cert is not None and _pem_certificate_file(tsa_cert) is None:
         raise ValueError(f"tsa_cert: no PEM certificate in {tsa_cert!r} (SPEC §6.10)")
     if type(accept_integral_floats) is not bool:
         raise ValueError(f"accept_integral_floats must be a boolean (got {accept_integral_floats!r})")
@@ -6585,7 +6610,10 @@ def _pem_bodies(data: bytes):
 
 
 def _holds_pem_certificate(path) -> bool:
-    return _pem_certificate_file(path) is not None
+    try:
+        return _pem_certificate_file(path) is not None
+    except ValueError:   # over 64 MiB: the command line has said so before it asks
+        return False
 
 
 def _pem_certificate_file(path) -> Optional[bytes]:
@@ -6595,12 +6623,13 @@ def _pem_certificate_file(path) -> Optional[bytes]:
     space there (a certificate pasted with trailing blanks verified in 1.9.0 and must not become a usage error). An empty or non-PEM file used to reach openssl and come back as `tsa_invalid` / `chain_unresolved`, a
     statement about the pack, when no certificate was given (measured 2026-11-22 on the 1.9.0 wheel). The same test as
     pemCertificateFile in the JS verifier; a block that passes it and is not a certificate is still read by openssl."""
-    try:
-        if not stat.S_ISREG(os.stat(path).st_mode):   # the library is called without the CLI's check: /dev/zero is never read whole
-            return None
-        with open(path, "rb") as fh:
-            data = fh.read()
-    except (OSError, ValueError):
+    try:   # the library is called without the CLI's check: /dev/zero is never read whole; 1.16.0: nor a file over 64 MiB
+        data = _read_option_file(path, MAX_ANCHORS_BYTES)
+    except OSError as e:
+        if e.args == _OPTION_FILE_REFUSALS[1]:
+            raise ValueError("a file of trust anchors over %d bytes is not read (SPEC §6.10)" % MAX_ANCHORS_BYTES) from None
+        return None
+    except ValueError:
         return None
     for body in _pem_bodies(data):
         body = body.translate(None, _PEM_NOT_B64)
@@ -6927,8 +6956,11 @@ def _main(argv: Optional[List[str]] = None) -> int:
             if path is not None:   # file that cannot be read was handed to openssl and reported as `tsa_invalid` / `chain_unresolved`
                 try:               # (a statement about the pack); now a usage error, as for `build` (r5)
                     ok = stat.S_ISREG(os.stat(path).st_mode) and os.access(path, os.R_OK)
+                    large = ok and os.stat(path).st_size > MAX_ANCHORS_BYTES   # 1.16.0
                 except (OSError, ValueError):
-                    ok = False
+                    ok = large = False
+                if large:
+                    p.error(f"{flag}: cannot read {path!r} (over 64 MiB)")
                 if not ok:
                     p.error(f"{flag}: cannot read {path!r} (not a readable regular file)")
                 if not _holds_pem_certificate(path):   # SPEC §6.10: a readable file that holds no certificate names none
@@ -6961,8 +6993,11 @@ def _main(argv: Optional[List[str]] = None) -> int:
         if a.tsa_cert is not None:
             try:
                 ok = stat.S_ISREG(os.stat(a.tsa_cert).st_mode) and os.access(a.tsa_cert, os.R_OK)
+                large = ok and os.stat(a.tsa_cert).st_size > MAX_ANCHORS_BYTES   # 1.16.0
             except (OSError, ValueError):
-                ok = False
+                ok = large = False
+            if large:
+                p.error(f"--tsa-cert: cannot read {a.tsa_cert!r} (over 64 MiB)")
             if not ok:
                 p.error(f"--tsa-cert: cannot read {a.tsa_cert!r} (not a readable regular file)")
             if not _holds_pem_certificate(a.tsa_cert):   # SPEC §6.10, as for verify

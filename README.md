@@ -46,7 +46,7 @@ Mandate token of AP2's documentation (google-agentic-commerce/AP2 at `e1ea56d`, 
 `test_ap2_restriction.py`):
 
 ```bash
-pip install ap2-evidence-pack==1.15.1
+pip install ap2-evidence-pack==1.16.0
 git clone --depth 1 https://github.com/robertolocatelli81-dev/ap2-evidence-pack && cd ap2-evidence-pack/spec/vectors/beacon
 python3 -c "import json, ap2_nist_beacon as B; L=lambda f: json.load(open(f))['pulse']; c=open('cert_chain2.pem').read(); [print(B.verify_pair(L(a), L(b), c, B.PINNED)['reason'] or 'verified', a) for a, b in (('chain2_2030310.json', 'chain2_2030309.json'), ('chain2_2030309.json', 'chain2_2030310.json'))]"
 cd ../../.. && python3 -c "import base64, json, ap2_evidence as A, test_ap2_restriction as T; h = json.loads(base64.urlsafe_b64decode(T.AP2_PAY_OPEN.split('.')[0] + '==')); print(h); print(A.check_jose_header(h, 'example+sd-jwt', ['ES256'])); print(A.check_jose_profile(h, 'sd-jwt-vc', ['ES256']))"
@@ -427,7 +427,7 @@ python3 spec/vectors/ap2/run_ap2_conformance.py   # exit 0 = conformant
 
 | Implementation | Runtime / deps | Status |
 |---|---|---|
-| `ap2_evidence.py` | Python 3 + `cryptography`; `openssl` for `--tsa-cert` / `--trust-anchor` | reference — conformant 95/95 (1.15.1); ACVP ML-DSA-65 sigVer 15/15 |
+| `ap2_evidence.py` | Python 3 + `cryptography`; `openssl` for `--tsa-cert` / `--trust-anchor` | reference — conformant 95/95 (1.16.0); ACVP ML-DSA-65 sigVer 15/15 |
 | `verifiers/js/ap2-verify.mjs` | Node with OpenSSL ≥ 3.5 for ML-DSA-65 (measured: Node 22.23.2 / OpenSSL 3.5.7 locally, Node 24 in CI), `node:crypto` only; on an older build ML-DSA-65 is SKIP = incomplete, never a pass, and the ML-DSA vectors are not measured (the JS conformance test skips, it does not pass); no TSA signature check — `tsa_verified` null, `time_anchor` `instrument_failure`; no x5c chain validation — `--trust-anchor` is a usage error (1.6.0) | independent — conformant on 88/95 (1.15.0) on every normative field, the `report` and the `states` block, through `run_ap2_conformance.run(verify_fn=…, payments_fn=…)` (`test_ap2_conformance.py`); the 7 vectors whose `requires` lists openssl are SKIP (1.6.0: the five under `tsa_cert` / `trust_anchor`, and `anchor_invalid`, which the differential oracle runs in both verifiers; 1.10.0: `issuer_x5c_key_purpose_not_signing`) |
 
 **Closed schema (1.4.0, SPEC §9; 1.4.1).** Measured on 1.3.0 on 2026-10-10: a key nobody had defined, written inside
@@ -739,7 +739,7 @@ python3 test_ap2_ed25519_order.py     # 1.13.0: SPEC §5, an Ed25519 key of mixe
 python3 test_ap2_tsa_token_digest.py   # 1.13.0: SPEC §3.2, a TSA token signed over SHA-1, MD5 or any digest outside SHA-2/SHA-3 is tsa_verified false, both forms of sid (red on 1.12.0); 1.14.0: the digests of 224 bits have a day
 python3 test_ap2_path_keys.py          # 1.14.0: SPEC §3.2 and §6 step 7, every key of a TSA path and of an x5c chain admitted on its day (rule 6 of omega-nucleo-comune 0.11.0, eddsa_point and rsa_key included; red on 1.13.0)
 python3 test_ap2_tsa_ess_ids.py        # 1.9.0: a TSA token whose ESS attribute lists more than one ESSCertID (RFC 2634 §5.4 / RFC 5035), with a local TSA (red on 1.8.x)
-python3 test_ap2_tsa_rule10.py         # 1.16.0: genTime out of form or not read, an unknown critical extension, the certificates named, in both forms of sid (local TSA; red on 1.15.1)
+python3 test_ap2_tsa_rule10.py         # 1.16.0: genTime out of form or not read, an unknown critical extension, the certificates named, the status of the response, in both forms of sid (local TSA; red on 1.15.1)
 python3 test_ap2_secrets.py            # 1.11.2: a canary in every input that takes a key or a URL, searched in every output of both verifiers and of build
 python3 test_ap2_depth.py              # 1.7.1: generated chains of nested disclosures around 512 and 1000 levels, up to 20000 — library, build, both verifiers; the 64 MiB bound at the byte for build, and stamp and sign_evidence on a pack 200 bytes under it (red on 1.7.0)
 python3 verifiers/schema_mutants.py --full   # the release measurement (16 503 mutations in 1.5.0); --py-root/--js point it at an older checkout = positive control

@@ -42,7 +42,7 @@ function* pemBodies(data) {
 // decode to a DER SEQUENCE; else null. The same test as the reference's _pem_certificate_file: bytes outside the base64 alphabet
 // are ignored, and a device or a FIFO is never read (verifyEvidence is called without the command line's check).
 function pemCertificateFile(path) {
-  let raw; try { if (!statSync(path).isFile()) return null; raw = readFileSync(path); } catch { return null; }
+  let raw; try { const st = statSync(path); if (!st.isFile() || st.size > MAX_BYTES) return null; raw = readFileSync(path); } catch { return null; }   // 1.16.0: over 64 MiB is not read, as in the reference (SPEC §6.10)
   for (const text of pemBodies(raw.toString("latin1"))) {
     const body = text.replace(/[^A-Za-z0-9+\/=]/g, "");
     if (body.length % 4 || !/^[A-Za-z0-9+\/]*={0,2}$/.test(body)) continue;
@@ -1071,6 +1071,7 @@ function nbReadCertificate(pem) {
   const b64 = m[1].replace(/[\r\n]/g, "");
   if (b64.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(b64)) throw new PulseError("certificate_base64");   // base64.b64decode(validate=True)
   const der = Buffer.from(b64, "base64");
+  if (der.toString("base64") !== b64) throw new PulseError("certificate_base64");   // 1.16.0: one spelling for the same bytes (RFC 4648 §3.5), as the reference
   const [t, s, e] = nbDer(der, 0); if (t !== 0x30 || e !== der.length) throw new PulseError("certificate_der_outer");
   const cert = nbChildren(der, s, e); if (cert.length !== 3 || cert[0][0] !== 0x30) throw new PulseError("certificate_der_outer");
   const tbs = nbChildren(der, cert[0][1], cert[0][2]); const k = tbs.length && tbs[0][0] === 0xa0 ? 1 : 0;

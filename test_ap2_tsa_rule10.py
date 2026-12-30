@@ -159,6 +159,35 @@ class Rule10(unittest.TestCase):
                 if when[-1:] != b"Z" or len(when) != 15:   # the time is not read: no certificate is judged
                     self.assertTrue(all(n.startswith("genTime is absent") for n in notes), notes)
 
+    def test_a_status_that_is_not_granted_holds_no_token(self):
+        """1.16.0 (RFC 3161 §2.4.2): up to 1.15.1 a valid token beside a status of rejection was tsa_verified true"""
+        with open(self.p("roots.pem"), "wb") as f:
+            f.write(A._ski_pem(self.der["root"]))
+        for status, want in ((b"\x00", True), (b"\x01", True), (b"\x02", False), (b"\x05", False)):
+            for key_id in (False, True):
+                with self.subTest(status=status, key_id=key_id):
+                    reply = self.token(key_id=key_id)
+                    at = reply.index(b"\x30\x03\x02\x01\x00")
+                    r = self.verify(reply[:at + 4] + status + reply[at + 5:])
+                    self.assertEqual((r["tsa_verified"], r["verified"]), (want, want), r)
+                    if not want:
+                        self.assertEqual(r["tsa_note"], "the status of the response is not granted: it holds no token (RFC 3161 §2.4.2)")
+
+    def test_trust_settings_are_not_given_to_the_core(self):
+        """a token refused under a file in openssl's TRUSTED CERTIFICATE form stays refused: the core, which does not read
+        trust settings, is not asked; under CERTIFICATE blocks it is"""
+        for trusted, asked in ((False, True), (True, False)):
+            with open(self.p("roots.pem"), "wb") as f:
+                f.write(A._ski_pem(self.der["root2"]))   # not the root of the token
+            if trusted:
+                self.run_("x509", "-in", self.p("roots.pem"), "-trustout", "-addtrust", "timeStamping", "-out", self.p("t.pem"))
+                os.replace(self.p("t.pem"), self.p("roots.pem"))
+            for key_id in (False, True):
+                with self.subTest(trusted=trusted, key_id=key_id):
+                    with mock.patch.object(A._nucleo_rfc3161, "token_check", wraps=A._nucleo_rfc3161.token_check) as core:
+                        self.assertIs(self.verify(self.token(key_id=key_id))["tsa_verified"], False)
+                    self.assertEqual(core.call_count > 0, asked)
+
     def test_a_core_without_an_answer_is_a_check_not_run(self):
         """for a token refused so far the core is asked: no answer from it is not a refusal"""
         with open(self.p("roots.pem"), "wb") as f:

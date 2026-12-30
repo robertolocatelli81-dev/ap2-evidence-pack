@@ -1,27 +1,40 @@
 # Changelog
 
-## Unreleased (1.16.0)
+## 1.16.0 — 2026-12-30
 
 **A time-stamp token whose genTime cannot be read is refused (with `--tsa-cert`).** Its certificates were judged at the
 current time, as if the token stated none, and the answer was `tsa_verified: true` with `gen_time: null`. Measured on
-2026-12-29 on 1.15.1 with OpenSSL 3.0.22: of 40 tokens signed by a trusted test authority with a genTime out of form or
-absent, under a certificate valid only since the day before, 26 were taken; with the same time in its right form the
-token was refused. Only who holds the key of an authority the relying party trusts could make one: the same tokens by
-another authority were refused. SPEC §3.2 said that the current time was used; it now says that the token is refused.
+2026-12-30 on 1.15.1 with OpenSSL 3.0.22, on the fifteen forms of the time of `test_ap2_tsa_rule10.py`
+(`test_each_form_of_the_time`), each stating 1 January 2020 and each in both forms of `sid`: of these 30 tokens, signed by a
+trusted test authority whose certificates began on the day of the measure, 22 were taken; with the same time in its right
+form the token was refused. Only who holds the key of an authority the relying party trusts could make one: the same
+tokens by another authority were refused. SPEC §3.2 said that the current time was used; it now says that the token is
+refused.
 
-- `tsa_verified` is one answer for both forms of `sid`, and the same as the author's other verifiers' (rule 10 of
-  omega-nucleo-comune 0.11.0, SPEC §3.2). With the signer named by its key identifier 1.15.1 took a token that names a
-  certificate that is on no path; with issuer and serial number it answered as `openssl ts -verify`, which takes a list
-  without the certificate that issued the signer's, and refuses some valid lists by the order of the certificates. A
-  critical extension of the TSTInfo was taken in both forms, and is refused; so is, in both, a policy, serialNumber,
-  ordering or nonce that is not DER. A
-  certificate listed twice after the signer's is no longer a refusal by itself.
-- A file of trust anchors is read only if it is a regular file, up to 64 MiB. A program that gave the library a FIFO as
-  anchors waited for ever; the command line refused it already.
-- The certificate of a NIST pulse in base64 with leftover bits that are not zero is refused (`certificate_base64`): the
-  same bytes had more than one spelling.
-- `ap2_nucleo/` is omega-nucleo-comune 0.11.0 (commit 22a86ad), with one more file that this verifier imports,
-  `ap2_nucleo/rfc3161.py`: a work that lists the files it takes from here has to add it.
+- `tsa_verified` follows rule 10 of omega-nucleo-comune 0.11.0 for both forms of `sid` (SPEC §3.2). With the signer named
+  by its key identifier 1.15.1 took a token that names a certificate that is on no path; with issuer and serial number it
+  answered as `openssl ts -verify`, which takes a list without the certificate that issued the signer's, and refuses some
+  valid lists by the order of the certificates. A critical extension of the TSTInfo was taken in both forms, and is
+  refused; so is, in both, a policy, serialNumber, ordering or nonce that is not DER. With the key identifier a
+  certificate listed twice after the signer's is no longer a refusal by itself. Measured on 2026-12-30 on 295 tokens, each
+  in both forms, under a `--tsa-cert` file of `CERTIFICATE` blocks: 1.15.1 gave two answers for 41 of them, 1.16.0 for
+  one, a token without its signer's certificate when the file holds it (`null` with issuer and serial number, `false`
+  with the key identifier, as before). With a file in openssl's `TRUSTED CERTIFICATE` form the core is not asked again
+  (it does not read trust settings): a valid token that `openssl ts -verify` refuses by the order of its certificates
+  stays `tsa_verified: false` with issuer and serial number, as in 1.15.1 (6 of 38 lists measured).
+- A response whose status is not granted or grantedWithMods holds no token (RFC 3161 §2.4.2): the token beside it is
+  `tsa_verified: false`. 1.15.1 answered `true` for a valid one; `verified` was and is `false`.
+- A file of trust anchors (`--tsa-cert`, `--trust-anchor`) is read only if it is a regular file of at most 64 MiB, and a
+  file that is not read is not given to openssl. Over 64 MiB it is a usage error in both verifiers (exit 2; `ValueError`
+  from `verify_evidence`, `verify_restrictions` and `evaluate_payments`): 1.15.1 read a file of any size. `verify_evidence`
+  and the command line refused a FIFO, a folder and a device already; the checks under them, called with a FIFO, now
+  answer that the file is not read, where in 1.15.1 they did not return (stopped after 100 s in the measure).
+- The certificate of a NIST pulse in base64 with leftover bits that are not zero is refused (`certificate_base64`), by
+  both verifiers: the same bytes had more than one spelling. A pack with such a certificate was `valid`, and is now
+  refused as malformed (exit 1); `build` refuses to make one.
+- `ap2_nucleo/` is omega-nucleo-comune 0.11.0 (commit 22a86ad), with two more files: `ap2_nucleo/rfc3161.py`, which this
+  verifier imports (a work that lists the files it takes from here has to add it), and `ap2_nucleo/evidence_record.py`,
+  which it does not.
 
 - SPEC §10: the informative mapping follows draft-xg-payment-dispute-profile-04 (§4, §6, §10.2, §10.3, §12; it was -03).
 - CI: on macOS Python 3.9 and 3.14, on Arm and on Intel, no longer 3.13 nor macOS 15 on Arm; the author runs 3.9 to 3.14 on a Mac
