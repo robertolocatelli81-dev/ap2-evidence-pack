@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.16.0 — 2026-12-30
+## 1.16.0 — 2026-12-31
 
 **A time-stamp token whose genTime cannot be read is refused (with `--tsa-cert`).** Its certificates were judged at the
 current time, as if the token stated none, and the answer was `tsa_verified: true` with `gen_time: null`. Measured on

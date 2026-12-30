@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright 2026 Roberto Locatelli -->
 
-# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.16.0 (2026-12-30)
+# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.16.0 (2026-12-31)
 
-> Revision 1.16.0 (2026-12-30): §3.2, a token whose `genTime` is absent or out of form is `tsa_verified: false`, and so is
+> Revision 1.16.0 (2026-12-31): §3.2, a token whose `genTime` is absent or out of form is `tsa_verified: false`, and so is
 > the token of a response whose status is not granted; a token whose signature and path pass must also hold rule 10 of
 > omega-nucleo-comune 0.11.0, and one that `openssl ts -verify` refuses is taken when that core's own check verifies it;
 > §6.10, a `--tsa-cert` or `--trust-anchor` file over 64 MiB is a usage error; §10, the informative mapping follows
