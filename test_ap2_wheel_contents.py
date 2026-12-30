@@ -102,10 +102,10 @@ class WheelContents(unittest.TestCase):
             self.assertNotIn("FileNotFoundError", r.stderr)
             try:
                 from cryptography.hazmat.primitives.asymmetric import mldsa  # noqa: F401
-                self.assertIn("Ran 2 tests", r.stderr)
-                self.assertNotIn("skipped", r.stderr)      # it ran, not skipped for a missing backend
             except ImportError:
-                pass
+                return
+            self.assertIn("Ran 2 tests", r.stderr)
+            self.assertNotIn("skipped", r.stderr)      # it ran, not skipped for a missing backend
 
     def test_positive_control_without_package_data(self):
         with tempfile.TemporaryDirectory() as td:

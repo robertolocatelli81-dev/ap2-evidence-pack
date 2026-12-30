@@ -104,8 +104,11 @@ def read_certificate(pem):
     if not m:
         raise PulseError("certificate_not_one_pem_block")
     try:
-        der = base64.b64decode("".join(m.group(1).split()), validate=True)
+        text = "".join(m.group(1).split())
+        der = base64.b64decode(text, validate=True)
     except ValueError:
+        raise PulseError("certificate_base64")
+    if base64.b64encode(der).decode("ascii") != text:   # 1.16.0: one spelling for the same bytes (RFC 4648 §3.5)
         raise PulseError("certificate_base64")
     t, s, e = _der(der, 0)
     if t != 0x30 or e != len(der):

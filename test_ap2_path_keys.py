@@ -597,6 +597,18 @@ class PathKeys(unittest.TestCase):
         for n in ("other0", "other1", "root"):
             KEYS.pop(("rsa2048", n), None)
 
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "no FIFO on this system")
+    def test_a_file_of_anchors_that_is_not_a_regular_file(self):
+        """1.16.0: a FIFO given as anchors to the library blocked open() for ever, before openssl and its time limit"""
+        with tempfile.TemporaryDirectory() as d:
+            fifo = os.path.join(d, "f")
+            os.mkfifo(fifo)
+            code = ("import sys, ap2_evidence as A; f, d = sys.argv[1:]; "
+                    "assert A._admitted_anchors('openssl', f, '2026-12-30', d) == (f, []); "
+                    "assert A._anchors_above('openssl', f, f, [], [], d) is None")
+            r = subprocess.run([sys.executable, "-c", code, fifo, d], cwd=ROOT, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr[-600:])
+
     def test_the_certificates_looked_at_again_are_bounded(self):
         """1.15.1: over SEARCH_CERTIFICATES untrusted certificates, openssl is not run for each of them"""
         ders = [der(cert("many%d" % i, "nobody", "p256", "p256", "ca")) for i in range(3)]

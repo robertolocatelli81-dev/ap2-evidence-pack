@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Roberto Locatelli
 """1.16.0, SPEC §3.2: what a good signature and a good path do not say of a time-stamp token, rule 10 of the common core
-(omega-nucleo-comune, README): the form of genTime, a critical extension that is not known, the certificates the token
+(omega-nucleo-comune, README): the form of genTime, a critical extension, the certificates the token
 names. Tokens signed here with the key of a test TSA by `openssl dgst`, in both forms of `sid`; every fault alone and with
 each of the others. The bench is that of omega-evidence's tests/test_tsa_rule10_20261229.py, by the same author."""
 import base64
@@ -148,7 +148,7 @@ class Rule10(unittest.TestCase):
                     ok, why = self.ask(**{k: v for f in some for k, v in faults[f].items()})
                     self.assertIs(ok, False)
                     if some == ("critical extension",):
-                        self.assertEqual(set(why), {"the token has a critical extension that is not known"})
+                        self.assertEqual(set(why), {"the token has a critical extension"})
 
     def test_a_time_not_read_is_never_the_current_time(self):
         """1.15.1: a time before the certificates began, refused in its form and taken without its seconds"""

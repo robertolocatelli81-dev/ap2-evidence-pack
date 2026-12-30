@@ -308,6 +308,9 @@ _OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY
 _OPTION_FILE_REFUSALS = (("not a regular file",), ("file too large",))   # the args of the OSErrors written below: no path in them
 
 
+MAX_ANCHORS_BYTES = 1 << 26   # 1.16.0: a file of trust anchors is read up to here, and only a regular one
+
+
 def _read_option_file(path: str, limit: int = 1 << 20) -> bytes:
     """A file named by an option (--transaction-data, --merchant-key): read only if it is a regular file, before and after
     it is opened without blocking, and refused past `limit` bytes. A FIFO blocked both options for ever (NEMESIS
@@ -1630,8 +1633,7 @@ def _admitted_anchors(exe: str, ca_file: str, day: str, d: str) -> Tuple[Optiona
     does not read, or one with openssl's trust settings (a subset would drop a refusal) and a certificate not admitted.
     1.15.1: the answer for the bytes of a file on a day is kept for the chains that follow (a check not run is not kept)."""
     try:
-        with open(ca_file, "rb") as fh:
-            pem = fh.read()
+        pem = _read_option_file(ca_file, MAX_ANCHORS_BYTES)
     except OSError:
         return ca_file, []   # openssl reads it, and says so
     key = (pem, day, exe)
@@ -1709,8 +1711,7 @@ def _issued_ones(exe: str, ders: List[bytes], anchors: str, at: List[str], d: st
     if len(live) > SEARCH_CERTIFICATES:   # 1.15.1: one openssl for each, again for each one left out; the first refusal stands
         return live
     try:
-        with open(anchors, "rb") as fh:
-            top = fh.read()
+        top = _read_option_file(anchors, MAX_ANCHORS_BYTES)
     except OSError:
         return live   # openssl read it already, and said so
     issuers, issued = os.path.join(d, "issuers.pem"), os.path.join(d, "issued.pem")
@@ -1802,8 +1803,7 @@ def _anchors_above(exe: str, cert: str, ca_file: str, untrusted: List[str], at: 
     authorityKeyIdentifier, or (1.12.0) two certificates of one CA, a valid chain was refused in one order. The verdict is not given here:
     the caller runs its whole check again on this subset, so nothing the relying party did not supply is trusted."""
     try:
-        with open(ca_file, "rb") as fh:
-            pem = fh.read()
+        pem = _read_option_file(ca_file, MAX_ANCHORS_BYTES)
     except OSError:
         return None   # openssl read it already, and said so
     pems = _pem_certificates(pem)
@@ -3038,7 +3038,7 @@ def _tsa_anchors(exe: str, tsr: bytes, ca_file: str, at: List[str], d: str) -> O
 _CORE_NOTE = {
     "not_read": "a member of the token is not in the form of RFC 3161",
     "gen_time": "genTime is not in the form of RFC 3161 §2.4.2",
-    "critical_extension": "the token has a critical extension that is not known",
+    "critical_extension": "the token has a critical extension",
     "named_certificate": "the certificates the token names are not its signer and the path up from it"}
 
 
@@ -3047,8 +3047,7 @@ def _as_the_core(out: Dict, tsr: bytes, digest_hex: str, anchors: str, at: int, 
     and a good path do not say (`token_problem`, asked with the paths found here); one refused so far is taken when
     `token_check` verifies it: `openssl ts -verify` does not read every valid token. `tsr` and `anchors` hold only
     certificates whose key is admitted on the day of the check"""
-    with open(anchors, "rb") as fh:
-        pem = fh.read()
+    pem = _read_option_file(anchors, MAX_ANCHORS_BYTES)
     settings = b"-----BEGIN TRUSTED" in pem   # openssl's own trust settings, which the core does not read
     token = _nucleo_rfc3161.token_of(tsr)
     _chain_time_left()
@@ -3124,8 +3123,7 @@ def _verify_rfc3161(tsr_b64: str, expected_digest_hex: str, timeout: int = 15, t
         path = os.path.join(d, "t.tsr")
         _tmp_write(path, tsr)
         try:
-            with open(tsa_cert, "rb") as fh:
-                pinned = fh.read()
+            pinned = _read_option_file(tsa_cert, MAX_ANCHORS_BYTES)
         except OSError:
             pinned = None   # read by openssl below, which reports it, as before: nothing is presumed absent then
         if pinned is not None and tsa_signer_certificate_absent(tsr, pinned):   # 1.8.1 (SPEC §3.2): the signature cannot be evaluated here

@@ -16,6 +16,10 @@ another authority were refused. SPEC §3.2 said that the current time was used; 
   critical extension of the TSTInfo was taken in both forms, and is refused; so is, in both, a policy, serialNumber,
   ordering or nonce that is not DER. A
   certificate listed twice after the signer's is no longer a refusal by itself.
+- A file of trust anchors is read only if it is a regular file, up to 64 MiB. A program that gave the library a FIFO as
+  anchors waited for ever; the command line refused it already.
+- The certificate of a NIST pulse in base64 with leftover bits that are not zero is refused (`certificate_base64`): the
+  same bytes had more than one spelling.
 - `ap2_nucleo/` is omega-nucleo-comune 0.11.0 (commit 22a86ad), with one more file that this verifier imports,
   `ap2_nucleo/rfc3161.py`: a work that lists the files it takes from here has to add it.
 

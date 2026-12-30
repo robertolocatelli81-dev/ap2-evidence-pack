@@ -215,5 +215,18 @@ class Packs(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
 
 
+class CertificateText(unittest.TestCase):
+    def test_one_spelling_of_the_base64(self):
+        import base64
+        import ap2_nist_beacon as N
+        good = base64.b64encode(b"\x30\x02\x05\x00").decode()          # MAIFAA==: four bits left over
+        other = good[:5] + chr(ord(good[5]) + 1) + good[6:]              # the same bytes, those bits not zero
+        self.assertEqual(base64.b64decode(good), base64.b64decode(other))
+        for text, base64_reason in ((good, False), (other, True)):
+            with self.assertRaises(N.PulseError) as e:                   # the good one stops later: it is no certificate
+                N.read_certificate("-----BEGIN CERTIFICATE-----\n%s\n-----END CERTIFICATE-----\n" % text)
+            self.assertEqual("certificate_base64" in str(e.exception), base64_reason)
+
+
 if __name__ == "__main__":
     unittest.main()
