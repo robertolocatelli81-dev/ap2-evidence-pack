@@ -453,6 +453,42 @@ class StatusList(unittest.TestCase):
         self.assertIn("status_reference_mismatch", res["idx"][0]["artifacts"][0]["error"])
         self.assertIn("status_token_signature_invalid", res["token-other-key"][1]["artifacts"][0]["error"])
 
+    def test_a_stream_that_is_not_whole_and_an_empty_uri_in_both(self):
+        """SPEC §2.3: `lst` is ONE whole ZLIB stream — cut short or followed by other bytes it is `status_list_malformed`
+        in both verifiers; a token that is not ASCII has one reason and one text in both; a claim whose `uri` is the empty
+        string is `claim_malformed` in both."""
+        base_path = self.sm.pack("ws")
+        with open(base_path, encoding="utf-8") as f:
+            base = json.load(f)
+        raw = zlib.compress(bytes([1 << IDX]) + bytes(63), 9)
+        h, p = {"alg": "ES256", "typ": "statuslist+jwt"}, {"sub": URI, "iat": 1764000000, "exp": 4102444800}
+        lists = {"whole": raw, "cut1": raw[:-1], "cut2": raw[:-2], "cut4": raw[:-4], "cut5": raw[:-5], "tail1": raw + b"\0",
+                 "tail-stream": raw + raw}
+        toks = {n: _sign_jwt(self.sm.sk, h, dict(p, status_list={"bits": 1, "lst": _b64u(r)})) for n, r in lists.items()}
+        toks["not-ascii"] = toks["whole"] + "\u00e9"
+        entries = []
+        for n, t in toks.items():
+            e = copy.deepcopy(base); e["status_snapshots"][0]["token"] = t
+            path = os.path.join(self.d, "ws-" + n + ".json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(_rehash(e), f)
+            entries.append((n, path))
+        for n, (py, js) in self._both(entries).items():
+            for who, r in (("py", py), ("js", js)):
+                with self.subTest(n=n, who=who):
+                    art = r["artifacts"][0]
+                    if n == "whole":
+                        self.assertTrue(r["valid"], art); self.assertEqual(art["status"]["state"], "invalid")
+                    else:
+                        self.assertFalse(r["valid"])
+                        self.assertRegex(art.get("error", ""), r"^(Ap2EvidenceError: )?" + ("status_token_malformed" if n == "not-ascii" else "status_list_malformed") + ":")
+            if n == "not-ascii":
+                strip = lambda r: r["artifacts"][0]["error"].replace("Ap2EvidenceError: ", "")  # noqa: E731
+                self.assertEqual(strip(py), strip(js))
+        for py_js in self._both([("nouri", self.sm.pack("nouri", status={"status_list": {"idx": IDX, "uri": ""}}))]).values():
+            for r in py_js:
+                self.assertTrue(r["valid"]); self.assertEqual(r["artifacts"][0]["status"], {"state": "claim_malformed"})
+
     def test_other_mechanism_and_malformed_claim_are_reported_not_refused(self):
         entries = [("other", self.sm.pack("other", status={"other_mechanism": {}})), ("bad", self.sm.pack("bad", status="x")),
                    ("badidx", self.sm.pack("badidx", status={"status_list": {"idx": -1, "uri": URI}}))]

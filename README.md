@@ -223,7 +223,7 @@ and lists the payment, 2500 USD minor units.
 
 - `--mandate-type` seals the AP2 type an artifact is declared to be; its `vct` must equal it (§2.2).
 - `--status-token` / `--status-fetch` seal the Token Status List token of a mandate whose claims name one
-  (draft-ietf-oauth-status-list-21); `verify` reports, with no network, the state at the token's `iat` — `valid`, `invalid`
+  (RFC 10100, written from its draft -21); `verify` reports, with no network, the state at the token's `iat` — `valid`, `invalid`
   (revoked), `suspended` — or `not_captured` (§2.3).
 - An AP2 receipt's `reference` has two definitions today; `receipt_references` names what it matches under each (§4.1).
 - An issuer signature in ML-DSA-65 (RFC 9964) verifies as an ES256 one does (§2.4).

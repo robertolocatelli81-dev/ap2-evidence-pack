@@ -1,23 +1,26 @@
-C9 ap2_evidence.py:3045 None = non letto qui: resta il rifiuto di openssl ts -verify, come dice il commento
-C39 ap2_evidence.py:347 riga di docstring che descrive il difetto corretto in 1.12.0, non una lettura
-C48 ap2_evidence.py:6883 argomento posizionale: il parser rifiuta «--» (misurato 22/12/2026 su 3.9 e 3.13: «unexpected argument»)
-C48 ap2_evidence.py:6898 argomento posizionale: il parser rifiuta «--» (misurato 22/12/2026 su 3.9 e 3.13: «unexpected argument»)
-C48 ap2_evidence.py:6989 argomento posizionale: il parser rifiuta «--» (misurato 22/12/2026 su 3.9 e 3.13: «unexpected argument»)
-C19 ap2_evidence.py:6703 il percorso è provato prima dell'uso: mancante, cartella, FIFO, non UTF-8, vuoto, «» e «-x» danno exit 2 col motivo (misurato 22/12/2026)
-C19 ap2_evidence.py:6707 il percorso è provato prima dell'uso: mancante, cartella, FIFO, non UTF-8, vuoto, «» e «-x» danno exit 2 col motivo (misurato 22/12/2026)
-C19 ap2_evidence.py:6711 il percorso è provato prima dell'uso: mancante, cartella, FIFO, non UTF-8, vuoto, «» e «-x» danno exit 2 col motivo (misurato 22/12/2026)
+C9 ap2_evidence.py:3064 None = non letto qui: resta il rifiuto di openssl ts -verify, come dice il commento
+C39 ap2_evidence.py:366 riga di docstring che descrive il difetto corretto in 1.12.0, non una lettura
+C48 ap2_evidence.py:6902 argomento posizionale: il parser rifiuta «--» (misurato 22/12/2026 su 3.9 e 3.13: «unexpected argument»)
+C48 ap2_evidence.py:6917 argomento posizionale: il parser rifiuta «--» (misurato 22/12/2026 su 3.9 e 3.13: «unexpected argument»)
+C48 ap2_evidence.py:7012 argomento posizionale: il parser rifiuta «--» (misurato 22/12/2026 su 3.9 e 3.13: «unexpected argument»)
+C19 ap2_evidence.py:6722 il percorso è provato prima dell'uso: mancante, cartella, FIFO, non UTF-8, vuoto, «» e «-x» danno exit 2 col motivo (misurato 22/12/2026)
+C19 ap2_evidence.py:6726 il percorso è provato prima dell'uso: mancante, cartella, FIFO, non UTF-8, vuoto, «» e «-x» danno exit 2 col motivo (misurato 22/12/2026)
+C19 ap2_evidence.py:6730 il percorso è provato prima dell'uso: mancante, cartella, FIFO, non UTF-8, vuoto, «» e «-x» danno exit 2 col motivo (misurato 22/12/2026)
 C20 test_ap2_evidence.py:487 ramo darwin (ru_maxrss in byte su macOS): la classe riguarda Linux, dove il test usa RLIMIT_DATA
 C20 test_ap2_evidence.py:495 ramo darwin (ru_maxrss in byte su macOS): la classe riguarda Linux, dove il test usa RLIMIT_DATA
 C96 .github/workflows/ci.yml:298 cryptography==48.0.0 è il minimo dichiarato in pyproject (job floor), non un pin da aggiornare
 C20 verifiers/differential_oracle.py:312 ramo darwin: la classe riguarda Linux
-C135 ap2_evidence.py:2691 il conto di «-----BEGIN» è confrontato coi blocchi letti sulla riga dopo (rifiuto)
-C135 ap2_evidence.py:2928 il file è scritto da openssl stesso (cms -verify -signer): un solo blocco CERTIFICATE
+C135 ap2_evidence.py:2710 il conto di «-----BEGIN» è confrontato coi blocchi letti sulla riga dopo (rifiuto)
+C135 ap2_evidence.py:2947 il file è scritto da openssl stesso (cms -verify -signer): un solo blocco CERTIFICATE
 C123 test_ap2_secrets.py:364 sostituisce ec.generate_private_key(curve), un argomento posizionale; il test gira verde (22/12/2026)
 C116 verifiers/states_controls.py:62 il None non salta il controllo: check_receipt con bind_match None su valid_signed dà «C2 sealed_content verified without digest and bindings» (misurato 22/12/2026)
 C115 test_ap2_x5c_purpose.py:316 la coppia è già asserita: (p["signing"], p["reason"]), signing è lo stato di leaf_key_purpose (misurato 22/12/2026)
 C41 SPEC_AP2_EVIDENCE.md:26 nota di revisione della 1.14.0 (storia): quella revisione usava il nucleo 0.9.0; la copia di oggi (0.11.0) è detta in §3.2 e nel CHANGELOG
-C190 ap2_evidence.py:347 legge un file locale già aperto, non una risposta di rete
-C190 ap2_evidence.py:351 legge un file locale già aperto, non una risposta di rete
-C190 ap2_evidence.py:2109 una risposta tagliata non è JSON: il JWKS è rifiutato, mai letto a metà
-C190 ap2_evidence.py:5029 una risposta tagliata è un JWS con la firma tagliata: rifiutata
-C180 CHANGELOG.md:1957 testo di una versione già pubblicata: resta come uscì; il banco non è nel repo
+C190 ap2_evidence.py:366 legge un file locale già aperto, non una risposta di rete
+C190 ap2_evidence.py:370 legge un file locale già aperto, non una risposta di rete
+C190 ap2_evidence.py:2128 una risposta tagliata non è JSON: il JWKS è rifiutato, mai letto a metà
+C190 ap2_evidence.py:5048 una risposta tagliata è un JWS con la firma tagliata: rifiutata
+C180 CHANGELOG.md:1969 testo di una versione già pubblicata: resta come uscì; il banco non è nel repo
+C194 ap2_nucleo/jsonio.py:232 copia non modificata di omega-nucleo-comune 0.11.0 (nucleo_sync la tiene uguale al tag); json_loads_strict non è chiamata da questo verificatore (solo bell_beacon.py e longterm.py, non importati): la correzione va nel nucleo, misurato 30/12/2026
+C194 ap2_nucleo/jsonio.py:233 come la riga 232
+C198 ap2_nucleo/jsonio.py:232 come per C194: copia non modificata del nucleo 0.11.0, json_loads_strict non è chiamata da questo verificatore; la correzione va nel nucleo

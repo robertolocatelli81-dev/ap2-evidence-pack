@@ -28,10 +28,18 @@ refused.
   file that is not read is not given to openssl. Over 64 MiB it is a usage error in both verifiers (exit 2; `ValueError`
   from `verify_evidence`, `verify_restrictions` and `evaluate_payments`): 1.15.1 read a file of any size. `verify_evidence`
   and the command line refused a FIFO, a folder and a device already; the checks under them, called with a FIFO, now
-  answer that the file is not read, where in 1.15.1 they did not return (stopped after 100 s in the measure).
+  answer that the file is not read, where in 1.15.1 they did not return (stopped after 100 s in the measure). A file that
+  grows past the bound after the command line has looked at it is the same usage error (exit 2).
 - The certificate of a NIST pulse in base64 with leftover bits that are not zero is refused (`certificate_base64`), by
   both verifiers: the same bytes had more than one spelling. A pack with such a certificate was `valid`, and is now
   refused as malformed (exit 1); `build` refuses to make one.
+- A number written with a digit that is not ASCII (`1６`) is not JSON on any Python. Where `_json` in C is missing
+  (PyPy, some builds) json's scanner written in Python takes such a digit after the first one, up to Python 3.11.
+  Measured on 2026-12-30 on 1.15.1 with that scanner, Python 3.9 and 3.11: `{"a": 1６}` was read as 16, and a pack
+  with one such digit in an `iat` was `valid` while the JS verifier refused it (exit 1); with the C scanner, and on 3.13,
+  it was refused already (`test_ap2_numbers.py`). The same scanner read the four characters after `\u` with `int(x, 16)`:
+  `"\u+041"`, `"\u 041"` and `"\u0_41"` were "A" there in the same measure, and are not JSON now on any Python. The copy
+  of the common core has the same two readings in `ap2_nucleo/jsonio.py`, which this verifier does not call.
 - `ap2_nucleo/` is omega-nucleo-comune 0.11.0 (commit 22a86ad), with two more files: `ap2_nucleo/rfc3161.py`, which this
   verifier imports (a work that lists the files it takes from here has to add it), and `ap2_nucleo/evidence_record.py`,
   which it does not.
@@ -39,6 +47,10 @@ refused.
 - SPEC §10: the informative mapping follows draft-xg-payment-dispute-profile-04 (§4, §6, §10.2, §10.3, §12; it was -03).
 - CI: on macOS Python 3.9 and 3.14, on Arm and on Intel, no longer 3.13 nor macOS 15 on Arm; the author runs 3.9 to 3.14 on a Mac
   before a release. Linux and Windows are unchanged.
+- The Token Status List is RFC 10100 since 2026-12-30. It was compared that day with the draft -22: for the JWT form, the one
+  read here, no verdict changes (an index beyond the list, where the draft said that the token MUST be rejected, is in the
+  RFC among the checks after which it SHOULD be; it is refused here as before). The `status` a verifier reports still names
+  the draft the check was written from (`draft`), so that receipts and the conformance vectors do not change.
 
 ## 1.15.1 — 2026-12-27
 

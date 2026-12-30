@@ -19,8 +19,8 @@
       "id": "d-ietf-oauth-status-list",
       "kind": "ietf-draft",
       "ref": "draft-ietf-oauth-status-list",
-      "pinned": "22 Active",
-      "why": "token status list (ap2_evidence.py, SPEC_AP2_EVIDENCE.md); -22 read 2026-12-19: its one normative change, beside updated references, is in the CBOR StatusListInfo (CWT form, not read here); the JWT form and Appendix C, written from -21, are unchanged"
+      "pinned": "22 RFC",
+      "why": "token status list (ap2_evidence.py, SPEC_AP2_EVIDENCE.md); RFC 10100 since 2026-12-30, compared that day with -22: for the JWT form editorial, but an index beyond the list, a MUST reject in -22, is now among the checks after which the token SHOULD be rejected; refused here as before"
     },
     {
       "id": "d-ietf-oauth-sd-jwt-vc",

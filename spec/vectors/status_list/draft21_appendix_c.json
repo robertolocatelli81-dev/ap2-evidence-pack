@@ -1,5 +1,5 @@
 {
- "source": "draft-ietf-oauth-status-list-21 (IETF, 2026-11-19), Appendix C, the JSON encodings, copied unmodified (IETF Trust Legal Provisions); text sha256 21e4867a01f73cee2ebc1408d150c87f77898c3d1549ebc25c80fa352221f846",
+ "source": "draft-ietf-oauth-status-list-21 (IETF, 2026-06-21), Appendix C, the JSON encodings, copied unmodified (IETF Trust Legal Provisions); text sha256 21e4867a01f73cee2ebc1408d150c87f77898c3d1549ebc25c80fa352221f846",
  "note": "every entry not in `set` is 0 (VALID), as the appendix says",
  "vectors": [
   {

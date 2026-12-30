@@ -11,8 +11,10 @@ against `admitted`, the rule written out here. Positive control: on 1.13.0 (c186
 module, 11 of the 13 tests fail (RSA-1024, secp256k1 and RSA e = 3 in every position were accepted, tsa_verified and
 chain_verified true; a cross-certificate under a root not given hid the path beside it); the two that pass are controls."""
 import base64
+import contextlib
 import datetime
 import hashlib
+import io
 import json
 import os
 import re
@@ -948,6 +950,29 @@ class PathKeys(unittest.TestCase):
             self.assertEqual(subprocess.run(js + [big], capture_output=True, timeout=120).returncode, 0)   # the bound itself is read
             self.assertEqual(subprocess.run([sys.executable, os.path.join(ROOT, "ap2_evidence.py"), "verify", pack, "--tsa-cert", big],
                                             capture_output=True, timeout=120).returncode, 0)
+
+    def test_a_file_of_anchors_that_grows_after_the_command_line_looked(self):
+        """1.16.0 (NEMESIS 2026-12-30): the command line looks at the file, and the check reads it afterwards. Grown past the
+        bound in between, `verify` ended with a traceback and exit 1, the exit of a pack that is not valid: exit 2, as
+        `restriction` and `payments` gave already."""
+        pack = os.path.join(ROOT, "spec", "vectors", "ap2", "valid_signed.json")
+        looked = A._holds_pem_certificate
+
+        def grows(path):
+            held = looked(path)
+            with open(path, "ab") as f:
+                f.truncate(A.MAX_ANCHORS_BYTES + 1)
+            return held
+        for n, argv in enumerate((["verify", pack, "--tsa-cert"], ["verify", pack, "--trust-anchor"], ["restriction", pack, "--tsa-cert"],
+                                  ["payments", pack, "--tsa-cert"])):
+            with self.subTest(argv[0], flag=argv[2]):
+                grown = self.put("grown%d.pem" % n, pem(cert("root", "root", "p256", "p256", "ca")))
+                err, out = io.StringIO(), io.StringIO()
+                with mock.patch.object(A, "MAX_ANCHORS_BYTES", 4096), mock.patch.object(A, "_holds_pem_certificate", grows), \
+                        contextlib.redirect_stderr(err), contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as ended:
+                    A.main(argv + [grown])
+                self.assertEqual((ended.exception.code, out.getvalue()), (2, ""), err.getvalue()[-300:])
+                self.assertIn("a file of trust anchors over", err.getvalue())
 
 
 if __name__ == "__main__":

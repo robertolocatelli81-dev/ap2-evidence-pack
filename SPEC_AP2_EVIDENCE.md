@@ -594,8 +594,10 @@ type only where it was asked to check one.
 
 ### 2.3 Token Status List snapshot (NORMATIVE, 1.12.0)
 
-**Source, read on 2026-11-25.** draft-ietf-oauth-status-list-21 (2026-06-21; the IETF datatracker says it is in the RFC
-Editor queue; text sha256 `21e4867a…f846`, the copy read). A Referenced Token names its entry with the claim
+**Source, read on 2026-11-25.** draft-ietf-oauth-status-list-21 (2026-06-21; text sha256 `21e4867a…f846`, the copy read),
+published as RFC 10100 on 2026-12-30: the section numbers cited here are the same there, and no rule below changes. The words
+quoted are the draft's: in the RFC §8.3 step 6 reads "The provided index MUST be within the bounds of the Status List", and
+after a check that fails the Referenced Token "SHOULD be rejected"; this format refuses it as before. A Referenced Token names its entry with the claim
 `status: {"status_list": {"idx": <integer ≥ 0>, "uri": <string>}}` (§6.2); the Status List Token at `uri` is a JWT with
 `typ` `statuslist+jwt`, `sub` equal to that `uri`, `iat` REQUIRED, `exp` and `ttl` RECOMMENDED, and `status_list`
 `{"bits": 1|2|4|8, "lst": <base64url of a ZLIB-compressed byte array>}` (§4.1, §4.2, §5.1); the value of entry `idx` is

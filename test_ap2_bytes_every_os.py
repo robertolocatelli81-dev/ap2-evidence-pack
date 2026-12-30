@@ -650,6 +650,17 @@ class Nesting(unittest.TestCase):
             self._resolve(b"{not json")
         self.assertIn("JWKS body is not JSON: JSONDecodeError", str(c.exception))
 
+    def test_an_escape_that_is_not_four_hexadecimal_digits_in_a_key_file_and_in_a_jwks(self):
+        """1.16.0: the two readers of keys look at the escapes before json does (its scanner written in Python read
+        "\\u+041" as "A" up to Python 3.11): the reason is this check's on every Python"""
+        p = self._build_with_key(self.jwk[:-1] + ', "zz": "\\u+041"}')
+        self.assertEqual(p.returncode, 2, p.stderr[-300:])
+        self.assertIn(b"is not valid JSON (a \\u escape that is not followed by four hexadecimal digits)", p.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "o.json")))
+        with self.assertRaises(A.Ap2EvidenceError) as c:
+            self._resolve(b'{"keys": [{"kid": "\\u+041"}]}')
+        self.assertEqual(str(c.exception), "JWKS body is not JSON: ValueError")   # json's own is a JSONDecodeError
+
     def _resolve(self, body):
         class _Body(io.BytesIO):
             def geturl(self):

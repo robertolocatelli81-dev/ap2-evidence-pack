@@ -217,6 +217,8 @@ def _token_number(text: str):
 
 def _decimal(text: str) -> float:
     """1.15.0 (SPEC §16.1): a number of a UCP checkout written with a fraction or an exponent, the binary64 value RFC 8785 canonicalises."""
+    if not text.isascii():   # 1.16.0: json's scanner written in Python (no `_json` in C: PyPy, some builds) takes any Unicode
+        raise Ap2EvidenceError("not JSON: a number with a digit that is not ASCII")   # digit after the first up to Python 3.11
     v = float(text)
     if v in (float("inf"), float("-inf")):
         raise Ap2EvidenceError("a number outside binary64")
@@ -226,6 +228,8 @@ def _decimal(text: str) -> float:
 def _bounded_int(text: str) -> int:
     # 1.12.0: the length first (-9007199254740991 has 17 characters): int() of a long literal is refused past 4300 digits by
     # some Pythons, with another reason, and takes quadratic time on those that do not (3.9.13, 3.10.6: 3 million digits, 5 s)
+    if not text.isascii():   # 1.16.0: as in _decimal; int() read `1\uff16` as 16
+        raise Ap2EvidenceError("not JSON: a number with a digit that is not ASCII")
     if len(text) > 17 or abs(int(text)) > _SAFE_INT:
         raise Ap2EvidenceError("integer outside the portable range +/-(2^53-1)")
     return int(text)
@@ -236,6 +240,8 @@ def _int_4300(text: str) -> int:
     a --key / --status-key file, a fetched JWKS."""
     if len(text.lstrip("-")) > 4300:
         raise ValueError("an integer of more than 4300 digits")
+    if not text.isascii():
+        raise ValueError("a number with a digit that is not ASCII")
     return int(text)
 
 
@@ -260,6 +266,18 @@ def _nesting_depth(text: str) -> int:
 def _hex4(s: str, i: int):
     h = s[i:i + 4]
     return int(h, 16) if len(h) == 4 and all(c in "0123456789abcdefABCDEF" for c in h) else None
+
+
+# 1.16.0: without `_json` in C (PyPy, some builds) json's scanner reads the four characters of \uXXXX with int(x, 16) up to
+# Python 3.11: "\u+041", "\u 041", "\u0_41" and digits of other scripts were "A" there, and not JSON everywhere else and in
+# the JS verifier (measured 2026-12-30 on 1.15.1, Python 3.9 and 3.11). A backslash that is itself escaped is not one.
+_ESCAPE_NOT_HEX = re.compile(r"(?<!\\)(?:\\\\)*\\u(?![0-9A-Fa-f]{4})")
+
+
+def _escapes_checked(text: str) -> str:
+    if _ESCAPE_NOT_HEX.search(text):
+        raise ValueError("a \\u escape that is not followed by four hexadecimal digits")
+    return text
 
 
 def _has_lone_surrogate(text: str) -> bool:
@@ -293,6 +311,7 @@ def loads_strict(text: str, token: bool = False, decimals: bool = False):
     if _has_lone_surrogate(text):
         raise Ap2EvidenceError("lone_surrogate: unpaired UTF-16 surrogate escape")
     try:
+        _escapes_checked(text)   # 1.16.0
         return json.loads(text, object_pairs_hook=_no_dup_pairs, parse_float=_decimal if decimals else _token_number if token else _no_float,
                           parse_int=_bounded_int, parse_constant=_no_constant)
     except RecursionError as e:
@@ -2120,7 +2139,7 @@ def _snapshot_key(parsed: Dict, supplied_jwk: Optional[Dict] = None,
             text = raw.decode()
             if _nesting_depth(text) > MAX_JSON_DEPTH:   # 1.11.0 (SPEC §3.1): counted before the parser, the same on every Python
                 raise Ap2EvidenceError(f"JWKS body is not JSON: json_too_deep: nesting exceeds {MAX_JSON_DEPTH}")
-            jwks = json.loads(text, parse_int=_int_4300)
+            jwks = json.loads(_escapes_checked(text), parse_int=_int_4300)
         except Ap2EvidenceError:
             raise
         except Exception as e:  # noqa: BLE001
@@ -6803,7 +6822,7 @@ def _main(argv: Optional[List[str]] = None) -> int:
                 raise Ap2EvidenceError(f"the pack would be refused by verify (SPEC §3.1): json_too_deep: nesting exceeds "
                                        f"{MAX_JSON_DEPTH} — not built")
             try:
-                return json.loads(text, parse_int=_int_4300)
+                return json.loads(_escapes_checked(text), parse_int=_int_4300)
             except ValueError as e:
                 p.error(f"{flag}: {shown} is not valid JSON ({e})")
 
@@ -6981,6 +7000,10 @@ def _main(argv: Optional[List[str]] = None) -> int:
                 return _not_written(why)
             _say(f"check not run here: {e}\n")
             return EX_IOERR
+        except Ap2EvidenceError:
+            raise
+        except ValueError as e:   # 1.16.0: a file of anchors that grew past 64 MiB after the checks above; as restriction and payments
+            p.error(str(e))
         why = _emit(json.dumps(r, indent=1))
         if why is not None:   # 1.5.2: never the verdict's 0/1 when the receipt did not reach stdout whole
             return _not_written(why)

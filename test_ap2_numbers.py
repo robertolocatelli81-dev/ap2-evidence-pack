@@ -465,6 +465,56 @@ class ReviewGaps172(unittest.TestCase):
                            env=dict(os.environ, AP2_JS=_JS, AP2_V=v), encoding="utf-8")   # not argv: the module runs its CLI when argv[1] is itself
         self.assertEqual(json.loads(p.stdout), ["TypeError"] * 3, p.stderr)
 
+    def test_a_digit_that_is_not_ascii_is_not_json_without_the_c_scanner(self):
+        """1.16.0: without `_json` in C (PyPy, some builds) json's scanner takes any Unicode digit after the first up to
+        Python 3.11, and int() and float() read it: 1.15.1 read `1\uff16` as 16 there, and a pack with such a number was
+        `valid`. Refused on every Python, with and without the C scanner; and so the four characters after `\\u`, which
+        that scanner read with int(x, 16): `\\u+041` was "A"."""
+        code = r'''
+import sys
+if sys.argv[1] == "python":
+    sys.modules["_json"] = None   # before json is imported: its scanner is then the one written in Python
+import json, os, re, tempfile
+import ap2_evidence as A
+assert (json.scanner.c_make_scanner is None) == (sys.argv[1] == "python")
+out = []
+for kw in ({}, {"token": True}, {"decimals": True}):
+    for t in ('{"a": 1\uff16}', '{"a": 1.\uff16}', '{"a": 1e\uff16}', '{"a": -1\u0663}', '{"a": 1\uff16.0}'):
+        try:
+            out.append(repr(A.loads_strict(t, **kw)))
+        except A.Ap2EvidenceError:
+            out.append("refused")
+try:
+    out.append(repr(json.loads('{"a": 1\uff16}', parse_int=A._int_4300)))
+except ValueError:
+    out.append("refused")
+assert A.loads_strict('{"a": 16}') == {"a": 16} and A.loads_strict('{"a": 1.5}', decimals=True) == {"a": 1.5}
+for t in (r'{"a": "\u+041"}', r'{"a": "\u 041"}', r'{"a": "\u0_41"}', r'{"a": "\u-041"}', '{"a": "\\u\uff10\uff10\uff14\uff11"}', r'{"\u+041": 1}',
+          r'{"a": "\\\u+041"}', r'{"a": "\u004"}', r'{"a": "\u041 "}'):   # the same reading of the four characters after \u
+    for read in (A.loads_strict, lambda x: json.loads(A._escapes_checked(x), parse_int=A._int_4300)):
+        try:
+            out.append("u:" + repr(read(t)))
+        except ValueError:
+            out.append("u:refused")
+assert A.loads_strict(r'{"a": "\u0041\\u+041\\\\\u00e8\uD83D\uDE00"}') == {"a": "A\\u+041\\\\\u00e8\U0001F600"}
+src = open(os.path.join("spec", "vectors", "ap2", "mandate_type_declared.json"), encoding="utf-8").read()
+m = re.search(r'": [0-9]{2,}', src)
+d = tempfile.mkdtemp()
+for name, text in (("whole", src), ("digit", src[:m.end() - 1] + chr(0xFF10 + int(src[m.end() - 1])) + src[m.end():])):
+    p = os.path.join(d, name + ".json")
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    out.append(name + "=" + str(A.verify_evidence(p)["admission"]))
+import shutil
+shutil.rmtree(d, ignore_errors=True)
+print(",".join(out))
+'''
+        for scanner in ("c", "python"):
+            with self.subTest(scanner=scanner):
+                p = subprocess.run([sys.executable, "-c", code, scanner], cwd=_HERE, capture_output=True, text=True, encoding="utf-8", timeout=120)
+                self.assertEqual(p.returncode, 0, p.stderr[-400:])
+                self.assertEqual(p.stdout.strip().split(","), ["refused"] * 16 + ["u:refused"] * 18 + ["whole=admitted", "digit=refused"])
+
     def test_two_threads_one_value_each(self):
         # the option is one value per call and thread (a ContextVar): measured with module-wide state instead, 131 of 480
         # verifications in 8 threads took the other thread's reading
