@@ -23,6 +23,7 @@ another authority were refused. SPEC §3.2 said that the current time was used; 
 - `ap2_nucleo/` is omega-nucleo-comune 0.11.0 (commit 22a86ad), with one more file that this verifier imports,
   `ap2_nucleo/rfc3161.py`: a work that lists the files it takes from here has to add it.
 
+- SPEC §10: the informative mapping follows draft-xg-payment-dispute-profile-04 (§4, §6, §10.2, §10.3, §12; it was -03).
 - CI: on macOS Python 3.9 and 3.14, on Arm and on Intel, no longer 3.13 nor macOS 15 on Arm; the author runs 3.9 to 3.14 on a Mac
   before a release. Linux and Windows are unchanged.
 

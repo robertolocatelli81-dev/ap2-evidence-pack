@@ -47,8 +47,8 @@
       "id": "d-xg-payment-dispute-profile",
       "kind": "ietf-draft",
       "ref": "draft-xg-payment-dispute-profile",
-      "pinned": "03 Active",
-      "why": "payment dispute profile (SPEC_AP2_EVIDENCE.md §10, mapping to -03 since 1.12.0)"
+      "pinned": "04 Active",
+      "why": "payment dispute profile (SPEC_AP2_EVIDENCE.md §10, mapping to -04 since 1.16.0)"
     },
     {
       "id": "omega-nucleo-comune",
