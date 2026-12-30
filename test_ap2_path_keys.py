@@ -606,7 +606,7 @@ class PathKeys(unittest.TestCase):
             code = ("import sys, ap2_evidence as A; f, d = sys.argv[1:]; "
                     "assert A._admitted_anchors('openssl', f, '2026-12-30', d) == (f, []); "
                     "assert A._anchors_above('openssl', f, f, [], [], d) is None")
-            r = subprocess.run([sys.executable, "-c", code, fifo, d], cwd=ROOT, capture_output=True, text=True, timeout=60)
+            r = subprocess.run([sys.executable, "-c", code, fifo, d], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=60)
             self.assertEqual(r.returncode, 0, r.stderr[-600:])
 
     def test_the_certificates_looked_at_again_are_bounded(self):
