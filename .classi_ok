@@ -20,4 +20,4 @@ C190 ap2_evidence.py:334 legge un file locale già aperto, non una risposta di r
 C190 ap2_evidence.py:338 legge un file locale già aperto, non una risposta di rete
 C190 ap2_evidence.py:2094 una risposta tagliata non è JSON: il JWKS è rifiutato, mai letto a metà
 C190 ap2_evidence.py:5004 una risposta tagliata è un JWS con la firma tagliata: rifiutata
-C180 CHANGELOG.md:1943 testo di una versione già pubblicata: resta come uscì; il banco non è nel repo
+C180 CHANGELOG.md:1944 testo di una versione già pubblicata: resta come uscì; il banco non è nel repo
