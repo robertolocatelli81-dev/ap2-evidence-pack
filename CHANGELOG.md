@@ -22,6 +22,9 @@ refused.
   with the key identifier, as before). With a file in openssl's `TRUSTED CERTIFICATE` form the core is not asked again
   (it does not read trust settings): a valid token that `openssl ts -verify` refuses by the order of its certificates
   stays `tsa_verified: false` with issuer and serial number, as in 1.15.1 (6 of 38 lists measured).
+- On Windows an `openssl` found as a batch file (`.cmd`, `.bat`) is not run for this rule: under a file of `CERTIFICATE`
+  blocks a token that `openssl ts -verify` refuses is then not judged, exit 74 with the receipt, where 1.15.1 answered
+  `tsa_invalid`.
 - A response whose status is not granted or grantedWithMods holds no token (RFC 3161 §2.4.2): the token beside it is
   `tsa_verified: false`. 1.15.1 answered `true` for a valid one; `verified` was and is `false`.
 - A file of trust anchors (`--tsa-cert`, `--trust-anchor`) is read only if it is a regular file of at most 64 MiB, and a

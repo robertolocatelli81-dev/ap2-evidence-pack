@@ -1136,8 +1136,19 @@ class TestOpensslTemporaryFiles(unittest.TestCase):
                 env["PATH"] = os.path.join(fake, "no") + os.pathsep + os.environ.get("PATH", "")
                 p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=300)
                 r = json.loads(p.stdout)
+                if _WIN and subject == "time_anchor":   # 1.16.0: the common core runs no batch file, and the stand-in is one
+                    self.assertEqual((p.returncode, p.stderr), (74, b"check not run here: openssl did not run, or gave no "
+                                                                    b"answer, for the check of the common core\n"))
+                    self.assertEqual((r["states"][subject]["state"], r["states"][subject]["reasons"]),
+                                     ("not_evaluated", ["instrument_failure"]))
+                    continue
                 self.assertNotEqual(p.returncode, 74, p.stderr)
                 self.assertEqual(r["states"][subject], {"state": "not_evaluated", "reasons": [answered]})
+        # the same control with the real openssl, on every system: it answers "no" for a certificate that is not the TSA's
+        p = subprocess.run(_PY + ["verify", os.path.join(_VEC, "anchor_valid.json"), "--tsa-cert", self.ca, "--require-anchor"],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=300)
+        self.assertEqual((p.returncode, json.loads(p.stdout)["states"]["time_anchor"]),
+                         (1, {"state": "not_evaluated", "reasons": ["tsa_invalid"]}), p.stderr)
 
     @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "RLIMIT_NPROC does not bind root")
     def test_stamp_whose_openssl_cannot_be_started_is_74_and_the_pack_is_unchanged(self):
