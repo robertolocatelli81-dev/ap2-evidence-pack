@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.17.0 — unreleased
+## 1.17.0 — 2027-01-01
 
 - **A time-stamp token with a malformed certificate is refused (SPEC §3.2).** With `--tsa-cert`, a certificate of the token whose
   key is not admitted, or is not read, was left out before openssl saw the token: a malformed one that the check did not need

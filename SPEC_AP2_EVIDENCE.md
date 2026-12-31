@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright 2026 Roberto Locatelli -->
 
-# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.17.0 (unreleased)
+# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.17.0 (2027-01-01)
 
-> Revision 1.17.0 (unreleased): §14.3, a `payment.reference` that no open checkout mandate of the pack has is told apart by its
+> Revision 1.17.0 (2027-01-01): §14.3, a `payment.reference` that no open checkout mandate of the pack has is told apart by its
 > reason when one of them withholds a disclosure (`checkout_may_be_undisclosed`), and `build` says it
 > (`payment_references_not_in_pack`); §14.2, `prior_not_stated`; §15.3, `receipts_missing`; §15.5 (new), how the user of an EU
 > wallet was authenticated. No state and no `met` of §14 changes; one vector is added. With `--transaction-data`, a request
