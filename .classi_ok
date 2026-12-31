@@ -15,12 +15,9 @@ C135 ap2_evidence.py:2947 il file è scritto da openssl stesso (cms -verify -sig
 C123 test_ap2_secrets.py:364 sostituisce ec.generate_private_key(curve), un argomento posizionale; il test gira verde (22/12/2026)
 C116 verifiers/states_controls.py:62 il None non salta il controllo: check_receipt con bind_match None su valid_signed dà «C2 sealed_content verified without digest and bindings» (misurato 22/12/2026)
 C115 test_ap2_x5c_purpose.py:316 la coppia è già asserita: (p["signing"], p["reason"]), signing è lo stato di leaf_key_purpose (misurato 22/12/2026)
-C41 SPEC_AP2_EVIDENCE.md:26 nota di revisione della 1.14.0 (storia): quella revisione usava il nucleo 0.9.0; la copia di oggi (0.11.0) è detta in §3.2 e nel CHANGELOG
+C41 SPEC_AP2_EVIDENCE.md:26 nota di revisione della 1.14.0 (storia): quella revisione usava il nucleo 0.9.0; la copia di oggi (0.11.1) è detta in §3.2 e nel CHANGELOG
 C190 ap2_evidence.py:366 legge un file locale già aperto, non una risposta di rete
 C190 ap2_evidence.py:370 legge un file locale già aperto, non una risposta di rete
 C190 ap2_evidence.py:2128 una risposta tagliata non è JSON: il JWKS è rifiutato, mai letto a metà
 C190 ap2_evidence.py:5048 una risposta tagliata è un JWS con la firma tagliata: rifiutata
 C180 CHANGELOG.md:1972 testo di una versione già pubblicata: resta come uscì; il banco non è nel repo
-C194 ap2_nucleo/jsonio.py:232 copia non modificata di omega-nucleo-comune 0.11.0 (nucleo_sync la tiene uguale al tag); json_loads_strict non è chiamata da questo verificatore (solo bell_beacon.py e longterm.py, non importati): la correzione va nel nucleo, misurato 30/12/2026
-C194 ap2_nucleo/jsonio.py:233 come la riga 232
-C198 ap2_nucleo/jsonio.py:232 come per C194: copia non modificata del nucleo 0.11.0, json_loads_strict non è chiamata da questo verificatore; la correzione va nel nucleo

@@ -11,7 +11,7 @@ form the token was refused. Only who holds the key of an authority the relying p
 tokens by another authority were refused. SPEC §3.2 said that the current time was used; it now says that the token is
 refused.
 
-- `tsa_verified` follows rule 10 of omega-nucleo-comune 0.11.0 for both forms of `sid` (SPEC §3.2). With the signer named
+- `tsa_verified` follows rule 10 of omega-nucleo-comune 0.11.1 for both forms of `sid` (SPEC §3.2). With the signer named
   by its key identifier 1.15.1 took a token that names a certificate that is on no path; with issuer and serial number it
   answered as `openssl ts -verify`, which takes a list without the certificate that issued the signer's, and refuses some
   valid lists by the order of the certificates. A critical extension of the TSTInfo was taken in both forms, and is
@@ -42,8 +42,8 @@ refused.
   with one such digit in an `iat` was `valid` while the JS verifier refused it (exit 1); with the C scanner, and on 3.13,
   it was refused already (`test_ap2_numbers.py`). The same scanner read the four characters after `\u` with `int(x, 16)`:
   `"\u+041"`, `"\u 041"` and `"\u0_41"` were "A" there in the same measure, and are not JSON now on any Python. The copy
-  of the common core has the same two readings in `ap2_nucleo/jsonio.py`, which this verifier does not call.
-- `ap2_nucleo/` is omega-nucleo-comune 0.11.0 (commit 22a86ad), with two more files: `ap2_nucleo/rfc3161.py`, which this
+  of the common core, `ap2_nucleo/jsonio.py`, which this verifier does not call, refuses both in its strict reader from 0.11.1.
+- `ap2_nucleo/` is omega-nucleo-comune 0.11.1 (commit 0eb237f), with two more files: `ap2_nucleo/rfc3161.py`, which this
   verifier imports (a work that lists the files it takes from here has to add it), and `ap2_nucleo/evidence_record.py`,
   which it does not.
 

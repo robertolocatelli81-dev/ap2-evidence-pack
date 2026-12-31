@@ -5,7 +5,7 @@
 
 > Revision 1.16.0 (2026-12-31): §3.2, a token whose `genTime` is absent or out of form is `tsa_verified: false`, and so is
 > the token of a response whose status is not granted; a token whose signature and path pass must also hold rule 10 of
-> omega-nucleo-comune 0.11.0, and one that `openssl ts -verify` refuses is taken when that core's own check verifies it;
+> omega-nucleo-comune 0.11.1, and one that `openssl ts -verify` refuses is taken when that core's own check verifies it;
 > §6.10, a `--tsa-cert` or `--trust-anchor` file over 64 MiB is a usage error; §10, the informative mapping follows
 > draft-xg-payment-dispute-profile-04; §12.2, the base64 of a pulse certificate has one spelling. The format and every
 > vector are unchanged. A token, a pack or a file of anchors that 1.15.1 took can be refused.
@@ -844,7 +844,7 @@ absent such a token is `false` too, and a token inside the list is `null` there 
 signature identifier written there is no digest: openssl reads sha1WithRSAEncryption (1.2.840.113549.1.1.5) as SHA-1
 and md5WithRSAEncryption as MD5. Up to 1.12.0 a token signed over SHA-1 or MD5 under a SHA-256 chain, in either form,
 and one whose digestAlgorithm is sha1WithRSAEncryption or md5WithRSAEncryption, was `tsa_verified: true` (measured
-with OpenSSL 3.0.22 on 2026-12-17). The rule is omega-nucleo-comune's rule 5 (`weak_token_signature`; 0.7.0, 0.9.0 from 1.14.0, below, 0.10.0 from 1.15.0 and 0.11.0 from 1.16.0), and the reference runs that code: `ap2_nucleo/` is
+with OpenSSL 3.0.22 on 2026-12-17). The rule is omega-nucleo-comune's rule 5 (`weak_token_signature`; 0.7.0, 0.9.0 from 1.14.0, below, 0.10.0 from 1.15.0 and 0.11.1 from 1.16.0), and the reference runs that code: `ap2_nucleo/` is
 an unmodified copy of it.
 A system policy that allows SHA-1 (Red Hat's `update-crypto-policies`) prevails for SHA-1, not for MD5. When a
 chain is refused and the file holds more than one certificate, the same check is made again with one path
@@ -905,7 +905,7 @@ that states 2020 without the seconds, under a certificate valid only since the d
 Revocation is not checked (declared).
 
 **What a good signature and a good path do not say (1.16.0, 2026-12-30).** For both forms of `sid`, a token whose signature
-and path passed MUST also hold rule 10 of omega-nucleo-comune 0.11.0 (`token_problem`, run from `ap2_nucleo/`, whose
+and path passed MUST also hold rule 10 of omega-nucleo-comune 0.11.1 (`token_problem`, run from `ap2_nucleo/`, whose
 README has the sources): genTime in its form; policy, serialNumber, ordering and nonce in DER; no critical extension of the TSTInfo (a choice of
 that core, no RFC asks it of a token); and, when a signingCertificate(V2) names more than the signer, a valid path for which
 every issuer that is not an anchor is named (RFC 5035 §3) and every certificate named is on that path (not in the RFC: a
@@ -919,7 +919,7 @@ beside it is `tsa_verified: false`.
 **The keys of the path (1.14.0, 2026-12-22).** Every certificate of the TSA path, in both forms of `sid` — the TSA's
 own, each intermediate and the root of `--tsa-cert` it ends at — MUST hold a key admitted on the day of the check (the
 UTC day of the verifier's clock: the token proves when the evidence existed, not that its own keys were reliable later,
-and this format carries no time-stamp over the token). The rule is rule 6 of omega-nucleo-comune 0.11.0 (0.9.0 in 1.14.0)
+and this format carries no time-stamp over the token). The rule is rule 6 of omega-nucleo-comune 0.11.1 (0.9.0 in 1.14.0)
 (`path_key_problem`, run from `ap2_nucleo/`), after ECCG Agreed Cryptographic Mechanisms v3.0, ETSI TS 119 312 V2.1.1
 and EU DSS 6.5.2 as that core cites them: admitted on every day RSA (rsaEncryption or RSASSA-PSS) of 3000 bits or more,
 ECDSA on P-256, P-384, P-521, brainpoolP256r1, brainpoolP384r1 or brainpoolP512r1, Ed25519, Ed448, ML-DSA-44/65/87 and
