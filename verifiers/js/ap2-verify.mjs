@@ -1593,7 +1593,8 @@ function evalPayment(o, c, arts, res, hidden) {   // the reference's _eval_payme
       if (verdict === "verified") r(t, at, "verified"); else if (verdict === "date_form") r(t, at, "not_evaluated", "date_form"); else r(t, at, "contradicted", verdict); }
     else if (t === "payment.reference") { const hits = [];
       for (const a of arts) if (a.vct === "mandate.checkout.open.1") for (const [d, h] of [["issuer_jwt", a.issuerJwtHash], ["sd_hash", a.sdHashForm]]) if (h === x.conditional_transaction_id) hits.push(a.name + "/" + d);
-      if (hits.length) r(t, at, "verified", "checkout_in_pack:" + hits.join(",")); else r(t, at, "not_evaluated", "checkout_not_in_pack"); }
+      if (hits.length) r(t, at, "verified", "checkout_in_pack:" + hits.join(",")); else { const held = arts.filter((a) => a.vct === "mandate.checkout.open.1" && a.hidden.size).map((a) => a.name);   // 1.17.0 — SPEC §14.3: with what it withholds, one may have this hash
+        r(t, at, "not_evaluated", held.length ? "checkout_may_be_undisclosed:" + held.join(",") : "checkout_not_in_pack"); } }
   });
 }
 function evalCheckout(o, c, res, hidden) {   // the reference's _eval_checkout
@@ -1726,6 +1727,8 @@ function evaluateInto(ev, out) {
   const said = new Set(out.evaluations.flatMap((e) => [e.closed, e.open]));
   const unread = arts.filter((x) => x.hidden.size && !said.has(x.name)).map((x) => x.name);
   if (unread.length) out.undisclosed = unread;   // SPEC §14.1: read as the type they show, and what they hide is said
+  const alone = out.budgets.filter((b) => b.budget.length || b.recurrence.length).map((b) => b.open[0]);
+  if (alone.length) out.prior_not_stated = alone;   // 1.17.0 — SPEC §14.7: this verifier takes no earlier payments
 }
 function main(argv) {
   // 1.5.2 review: a usage line that stderr does not take (/dev/full) is 74, as in the Python CLI (console.error dropped the error and exited 2)

@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.17.0 — unreleased
+
+- **A time-stamp token with a malformed certificate is refused (SPEC §3.2).** With `--tsa-cert`, a certificate of the token whose
+  key is not admitted, or is not read, was left out before openssl saw the token: a malformed one that the check did not need
+  was accepted, `tsa_verified: true`. The token is now read whole, as received, and such a one is `tsa_verified: false` with its
+  reason. A well-formed certificate more than needed is still accepted. The same for a malformed status beside the token
+  (`PKIStatusInfo`). Both are under no signature; the signature of the TSA was checked before and is now. **A pack whose token
+  was altered there goes from `true` to `false`**, and fails under `--require-anchor --tsa-cert`.
+
+No state, no `met` and no exit code of `payments` changes. The next three points were asked by lifst-coder in
+google-agentic-commerce/AP2 #338.
+
+- **A payment that names its checkout mandate as issued, beside the form presented (SPEC §14.3).** The form presented with
+  fewer disclosures, another checkout mandate and none gave one reason, `checkout_not_in_pack`. When an open checkout mandate
+  of the pack withholds a disclosure the reason is now `checkout_may_be_undisclosed:<names>`: it could be the one, or not.
+  Both verifiers. `build` says it when the pack is made: `payment_references_not_in_pack` in its result. With
+  `--one-transaction` a closed checkout mandate that withholds its `checkout_jwt` gives the same reason (§15.3). **A program
+  that compares the reason with `checkout_not_in_pack` has one more to read.**
+- **A missing receipt is named (SPEC §15.3).** With `--one-transaction`, `receipts_missing` lists each closed mandate that no
+  receipt of the pack names, and is `[]` when each has one. Who signed the receipt is not judged. `met` does not change for it: §15.3 has the reasons for and against.
+- **A budget judged on the pack alone says so (SPEC §14.7).** Without `--prior`, `prior_not_stated` names each open payment
+  mandate with a budget or a recurrence. Both verifiers. The entries of `budgets` do not change.
+- Conformance set: 96 vectors (+ 1, `make_vectors_1170.py`). Every earlier vector is unchanged.
+- SPEC §3.2 cites ETSI TS 119 312 V2.2.1 (December 2026), which takes the place of V2.1.1: the keys admitted today, and their
+  dates, are the same. The copy of the common core still cites V2.1.1.
+- **How the user of an EU wallet was authenticated (SPEC §15.5).** With `--transaction-data`, when an object of the request
+  has a `type` that begins with `urn:eudi:sca:`, a check `sca` follows: the verified KB-JWT must carry `jti`,
+  `response_mode` and an `amr` with at least two different categories among `knowledge`, `possession` and `inherence`, each
+  method among those TS12 1.0.1 §3.6 defines, and no `jti` twice among the presentations compared. The methods are listed in
+  the result. A pack read with such a request, whose wallet does not state them, is no longer `valid`: 1.16.0 did not look.
+  Tested on invented data: no presentation made by a real wallet has been read yet.
+- **A request with a decimal amount is read.** An object of `transaction_data` with a number like `12.50` was taken as one that
+  names no hash algorithm: a right answer in `sha-384`, asked for by the request, was refused as `hash_alg_not_requested`.
+  An object that is no base64url JSON object is now said, in `objects_unread`.
+
 ## 1.16.0 — 2026-12-31
 
 **A time-stamp token whose genTime cannot be read is refused (with `--tsa-cert`).** Its certificates were judged at the

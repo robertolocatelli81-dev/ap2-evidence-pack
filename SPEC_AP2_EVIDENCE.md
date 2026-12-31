@@ -1,7 +1,15 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright 2026 Roberto Locatelli -->
 
-# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.16.0 (2026-12-31)
+# ap2-evidence-pack — normative format v1.0 (2026-09-05), specification revision 1.17.0 (unreleased)
+
+> Revision 1.17.0 (unreleased): §14.3, a `payment.reference` that no open checkout mandate of the pack has is told apart by its
+> reason when one of them withholds a disclosure (`checkout_may_be_undisclosed`), and `build` says it
+> (`payment_references_not_in_pack`); §14.2, `prior_not_stated`; §15.3, `receipts_missing`; §15.5 (new), how the user of an EU
+> wallet was authenticated. No state and no `met` of §14 changes; one vector is added. With `--transaction-data`, a request
+> of type `urn:eudi:sca:` asks for more than 1.16.0 did: a pack 1.16.0 called `valid` can be refused. §3.2, a
+> token that openssl does not read whole, as received, is `tsa_verified: false`: up to 1.16.0 a malformed certificate that the
+> check did not need, or a malformed status beside the token, was not seen.
 
 > Revision 1.16.0 (2026-12-31): §3.2, a token whose `genTime` is absent or out of form is `tsa_verified: false`, and so is
 > the token of a response whose status is not granted; a token whose signature and path pass must also hold rule 10 of
@@ -916,12 +924,23 @@ openssl's `TRUSTED CERTIFICATE` form, whose trust settings the core does not rea
 stands there. A response whose status is not granted or grantedWithMods holds no token (RFC 3161 §2.4.2): the token
 beside it is `tsa_verified: false`.
 
+**The token is read whole (1.17.0, 2026-12-31).** The steps above give openssl the token with only the certificates whose key
+is admitted (below), and the field `certificates` of SignedData is under no signature (RFC 5652 §5.1). Up to 1.16.0 a member
+of that field that was left out was therefore read by nobody, and a token with a malformed one was `tsa_verified: true`. Now a
+token taken by the steps above MUST also be read whole, as received, by `openssl cms -cmsout -inform DER`; one that is not is
+`tsa_verified: false`, and the note says that a certificate it carries is malformed, not needed by the check and not covered
+by the TSA's signature. A certificate that is well formed and not needed is no refusal, whatever its key, and neither is an
+attribute certificate (RFC 5652 §10.2.2), whose inside is not read. The status of the response is under no signature either:
+one with a member that RFC 3161 §2.4.2 does not give it, or of another type, is `tsa_verified: false` with that reason. This is about the form of what is archived, not about who
+signed: the signature, the imprint and the path are checked as before.
+
 **The keys of the path (1.14.0, 2026-12-22).** Every certificate of the TSA path, in both forms of `sid` — the TSA's
 own, each intermediate and the root of `--tsa-cert` it ends at — MUST hold a key admitted on the day of the check (the
 UTC day of the verifier's clock: the token proves when the evidence existed, not that its own keys were reliable later,
 and this format carries no time-stamp over the token). The rule is rule 6 of omega-nucleo-comune 0.11.1 (0.9.0 in 1.14.0)
-(`path_key_problem`, run from `ap2_nucleo/`), after ECCG Agreed Cryptographic Mechanisms v3.0, ETSI TS 119 312 V2.1.1
-and EU DSS 6.5.2 as that core cites them: admitted on every day RSA (rsaEncryption or RSASSA-PSS) of 3000 bits or more,
+(`path_key_problem`, run from `ap2_nucleo/`), after ECCG Agreed Cryptographic Mechanisms v3.0, ETSI TS 119 312 V2.2.1
+(2026-12, read on 2026-12-31: clause 8.4, Table 6; the core cites V2.1.1; the keys admitted
+today and the date 2028-12-31 below are the same in both) and EU DSS 6.5.2 as that core cites them: admitted on every day RSA (rsaEncryption or RSASSA-PSS) of 3000 bits or more,
 ECDSA on P-256, P-384, P-521, brainpoolP256r1, brainpoolP384r1 or brainpoolP512r1, Ed25519, Ed448, ML-DSA-44/65/87 and
 pure SLH-DSA of 192 or 256 bits; RSA of 1900 to 2999 bits on a day before 2029-01-01 (an RSA key of 2048 bits up to
 2028-12-31); RSA of 1024 to 1899 bits on a day before 2019-10-01; every RSA exponent odd, 2^16 < e < 2^256; anything
@@ -1574,7 +1593,8 @@ openssl ABSENT is neither: as in 1.5.x the field is `null` (`tsa_verified`, `cha
 Run every `spec/vectors/ap2/<name>.json` under the policy in
 `<name>.expected.json` and reproduce the `normative` block exactly
 (`run_ap2_conformance.py` does this for the reference; exit 0 = conformant).
-The set contains ninety-five vectors (1.15.0: + 5, `make_vectors_1150.py` — §14.1: `payments_undisclosed`, valid and `met`, two
+The set contains ninety-six vectors (1.17.0: + 1, `make_vectors_1170.py` — §14.3: `payments_checkout_may_be_undisclosed`, valid
+and not `met`; 1.15.0: + 5, `make_vectors_1150.py` — §14.1: `payments_undisclosed`, valid and `met`, two
 artifacts named in `undisclosed`; §16, no key given — `ucp_binding_no_key`, valid,
 and `ucp_checkout_hash_mismatch`, `ucp_merchant_authorization_missing`, `ucp_merchant_authorization_alg`, not `valid`; 1.12.0: + 29, `make_vectors_1120.py`, each expected block written by hand from the
 sections it states — §2.2: `mandate_type_declared`, valid, and `mandate_type_mismatch`, `mandate_type_version_suffix`,
@@ -2512,6 +2532,7 @@ once, from a private copy, as §11.2) and returns:
 | `budgets` | one entry per open payment mandate with payments: `open` (the artifact names carrying it), `open_issuer_jwt_hash`, `payments` (each: `closed`, `amount`, `iat`, `issuer_jwt_hash`, `same_payment`), `order` (`iat` / `unknown`), `budget` and `recurrence` (one object per such constraint: `currency`, `max`, `max_minor`, `spent_minor`, `at` / `frequency`, `max_occurrences`, `count`, `at`) |
 | `met` | `true` iff `evaluations` is non-empty and every entry is `verified` |
 | `undisclosed` | 1.15.0, present only when not empty: the names, in artifact order, of the artifacts that hold a digest with no disclosure and are neither `closed` nor `open` of an entry (§14.1); it does not change `met` |
+| `prior_not_stated` | 1.17.0, present only when not empty: one name (the first of `open`) for each entry of `budgets` that has a `budget` or a `recurrence` and for which the caller stated no earlier payments (§14.7); it does not change `met` |
 
 Each result is `{"check", "at", "state", "reason"}` (`at` a path in the open content; `reason` `null` when verified, or a
 note on a verified check). An entry's `state` is the highest of its results: `contradicted` > `not_evaluated` >
@@ -2541,8 +2562,24 @@ constraint (§11) is reported (`restriction_record_reported`) and judged by `res
 | `payment.allowed_payment_instruments` | C's `payment_instrument` (`closed_missing`) has a string `id` equal to the `id` of an element (`not_allowed`) — the SDK's rule |
 | `payment.allowed_pisps` | "The PISP facilitating the transaction MUST be present in the `allowed` array": C's `pisp` (`closed_missing`) equal to an element on `domain_name`, `legal_name`, `brand_name`, three strings as `types/pisp.json` requires (`not_allowed`) — the SDK's rule |
 | `payment.execution_date` | C's `execution_date` "MUST be later than or equal to `not_before` … and earlier than or equal to `not_after`" (`before_window`, `after_window`); absent: `not_evaluated` / `execution_date_absent` (AP2 does not say); a bound in the other of the two §11.4 forms, or not a date: `not_evaluated` / `date_form` |
-| `payment.reference` | "The Checkout Mandate for the approved order MUST contain an open Checkout Mandate with a matching hash": an artifact of the pack whose content is `mandate.checkout.open.1` and whose hash under either form of §4.1 equals `conditional_transaction_id` (the reason names it and the form, `co/issuer_jwt`); none: `not_evaluated` / `checkout_not_in_pack` (the checkout may be outside the pack). SHA-256 only |
+| `payment.reference` | "The Checkout Mandate for the approved order MUST contain an open Checkout Mandate with a matching hash": an artifact of the pack whose content is `mandate.checkout.open.1` and whose hash under either form of §4.1 equals `conditional_transaction_id` (the reason names it and the form, `co/issuer_jwt`); none: `not_evaluated`, with the reason `checkout_may_be_undisclosed:<names>` (1.17.0) when open checkout mandates of the pack hold a digest with no disclosure, else `checkout_not_in_pack` (the checkout may be outside the pack). SHA-256 only |
 | `payment.agent_recurrence` without `payment.budget` in O | `recurrence_without_budget` — AP2: budget "Defines the maximum total amount that can be spent when using the `payment.agent_recurrence` constraint"; the SDK and ap2-protocol-js refuse it too |
+
+**`checkout_may_be_undisclosed` (1.17.0).** A reference may be the SHA-256 of the open checkout mandate as its issuer gave
+it, every disclosure included, and AP2 asks the agent to present fewer: "Shopping Agents MUST present only the disclosures
+from the open Mandates needed in the evaluation of the closed Mandates" (`specification.md` at `e1ea56d`, read on
+2026-12-31). The form presented has another hash, and up to 1.16.0 the answer was the one of a pack with another checkout or
+none. The names after the colon, in the order of the pack, are those of the artifacts whose content shows the `vct`
+`mandate.checkout.open.1` and that hold, anywhere, a digest with no disclosure. It says that one of them could be the
+mandate referred to, not that it is: another checkout mandate with something withheld, or with a decoy digest, gives the same
+reason. What settles it is the mandate as issued, kept beside (§11.3). `checkout_not_in_pack` means that no open checkout
+mandate in the pack withholds anything and none has that hash. An artifact whose type is itself hidden is no candidate: it has
+its own entry (§14.1). The state is `not_evaluated` with either reason. A name is any string that is not empty (§2), a comma
+included: the reason is for a reader, not a list to split.
+
+`build` says it when the pack is made, while the one who builds it may still hold the missing form: member
+`payment_references_not_in_pack` of its result, one `{"mandate", "at", "reason"}` for each constraint `payment.reference` of an
+open payment mandate of the pack that has one of the two reasons; absent when there is none. The pack is written all the same.
 
 ### 14.4 Budget and recurrence, over the payments of the pack
 
@@ -2632,6 +2669,9 @@ evidence**: nothing of the pack shows it, and the receipt repeats it as given (m
 absent when nothing is stated; the other members, `spent_minor` and `count` included, keep counting the pack alone; `spent_minor` is
 `null` when a budget is not judged, as in §14.4). No
 statement is not a statement of zero: without `prior` the checks of §14.4 are unchanged and speak of the pack only.
+From 1.17.0 the answer says so itself: `prior_not_stated` (§14.2) names each open payment mandate with a budget or a recurrence
+that was judged on the pack alone. It is a member of its own beside `budgets`, whose entries do not change; `uses` 0 is a
+statement, and takes the name away. The JavaScript verifier takes no `prior`, so it names all of them.
 
 - `payment.budget`: the sum of §14.4 starts from `total_minor`. When `uses` is not 0 and `currency` is not the
   constraint's, every payment is `not_evaluated` `prior_currency_mismatch`. The range of §14.4 holds for the sum with
@@ -2723,8 +2763,9 @@ takes ASCII digits with no sign and no leading zero.
   computed), `hash_alg_not_requested`, `transaction_data_hashes_mismatch`. Declared reading: "in the order sent" is this format's reading of "maps to the
   respective transaction data object" and of IT-Wallet's "the corresponding `transaction_data` item". Not checked: the
   contents of a transaction data object other than its `transaction_data_hashes_alg` (its `type` is out of scope of
-  OpenID4VP) and `credential_ids`; a string of the context that is no base64url JSON object is read as naming no
-  algorithm.
+  OpenID4VP; from 1.17.0 it is read for one thing, whether the check of §15.5 follows) and `credential_ids`; a string of the
+  context that is no base64url JSON object is read as naming no algorithm, and from 1.17.0 its position is in
+  `objects_unread` (§15.5).
 - `time` (with `at`; one check for each verified artifact that carries a time, with `claims`, the values read): `exp`,
   `nbf` and `iat` at the top level of the artifact, the same three in each object of its `delegate_payload` (the Mandate
   Content of an AP2 mandate, named `delegate_payload[i].exp`), and `kb_jwt.iat` when the KB-JWT is verified. RFC 7519
@@ -2749,7 +2790,8 @@ takes ASCII digits with no sign and no leading zero.
     `checkout_in_pack:<names>` when it is the SHA-256 of the `checkout_jwt` of a closed checkout mandate of the pack;
     `contradicted` / `transaction_id_mismatch` when the pack holds closed checkout mandates whose `checkout_jwt` is an
     ASCII string and it names none; `not_evaluated` / `checkout_not_in_pack` when the pack holds none (a `checkout_jwt`
-    that is no ASCII string is no checkout to name; §14.5 contradicts it); `not_evaluated` / `undisclosed_digests` when
+    that is no ASCII string is no checkout to name; §14.5 contradicts it), or `checkout_may_be_undisclosed:<names>` (1.17.0) when it
+    holds none and the closed checkout mandates named have their `checkout_jwt` under a digest with no disclosure; `not_evaluated` / `undisclosed_digests` when
     the member is hidden. Only SHA-256 is computed (the schema: "the same as the sd_hash field ... or sha256 if absent").
   - member `receipts`: one entry for each artifact that shows no `vct` in its Mandate Content (§11.1; `null`, and an
     artifact with no Mandate Content, included) and carries a string `reference` at the top level of its payload (an
@@ -2763,7 +2805,32 @@ takes ASCII digits with no sign and no leading zero.
     whose value is `null` is read as absent and listed in `null_members_read_as_absent`: the AP2 SDK writes
     `"error": null` in a Success receipt (declared; under the schema `null` is not a string). Other members are not
     judged (the schemas do not close the object).
-  - `met` is then also false when a receipt is not `verified`.
+  - member `receipts_missing` (1.17.0), always present with `one_transaction`: one `{"mandate", "kind"}` for each closed mandate
+    of the pack that no entry of `receipts` names, in the order of the pack; `[]` when each has one. One mandate is one signed
+    header and payload (§14.1): presented twice it is listed once, under its first name, and a receipt that names either
+    presentation is its receipt. A receipt that names it and is `contradicted` is a receipt with a fault, not a missing one; an artifact whose
+    `reference` is withheld or is no string names no mandate.
+  - Who signed a receipt is not judged: its signature is verified under its key (§2), and nothing here says that
+    the key is the merchant's or the payment processor's. A receipt that the agent signs itself takes the mandate off
+    `receipts_missing` like any other.
+  - `met` is then also false when a receipt is not `verified`. A missing receipt does not change `met`.
+
+**Should a missing receipt take `met` away? Open; 1.17.0 does not decide it.** AP2 at `e1ea56d` (`specification.md`, read on
+2026-12-31):
+"Once the Merchant has accepted or rejected the Checkout Mandate, it MUST return a Checkout Receipt"; "Once the Merchant
+Payment Processor has accepted or rejected the Payment Mandate, a signed Payment Receipt MUST be returned to the Shopping
+Agent, Credential Provider, and possibly Networks"; in a dispute, "The Checkout Receipt `reference` MUST match the hash of the
+closed Checkout Mandate", and the same of the payment.
+
+- For: the dispute steps of AP2 have no answer without the two receipts; the caller has said that the pack is one whole
+  transaction; whoever reads only `met` or the exit code does not see what is missing.
+- Against: a mandate may be honest and its receipt not there: the transaction is not finished, or the pack is made by a
+  merchant, whom AP2 does not name among those the Payment Receipt is returned to; no receipt contradicts nothing; the same
+  pack would go from exit 0 to exit 1 for programs that read 1.13.0 to 1.16.0 answers; and who wants it can ask already, by name:
+  `verify --require-binding '<receipt>-><mandate>'` (§6.9).
+- Proposal: `met` stays, `receipts_missing` says it, and an option of its own makes the absence `not_evaluated` for those who
+  want one exit code. The option is not written.
+
 
 ### 15.4 Third-party vectors with the outcome their author expects (measured 2026-12-19; the row with the context 2026-12-25)
 
@@ -2788,6 +2855,35 @@ has no input for — the agent's key, the checkout id, the merchant id, the tota
 `--key` (1); and two cases their author marks as gaps of AP2 (`indeterminate`), accepted here. `stricter` (4):
 goodmeta's `valid_x5c`, whose certificates are base64url where RFC 7515 §4.1.6 says base64, and three of kya-bench's
 `indeterminate` this package contradicts. The 13 `incomplete` of goodmeta are bundles without the root key.
+
+### 15.5 How the user was authenticated: EUDI TS12 (check `sca`, 1.17.0)
+
+Source, read on 2026-12-30 and unchanged on 2026-12-31: "Specification of Strong Customer Authentication (SCA) Implementation with the Wallet" (TS12),
+version 1.0.1 of 2026-01-30, eu-digital-identity-wallet/eudi-doc-standards-and-technical-specifications, CC BY 4.0
+(sha256 of the file `a8a7fd73…25e2cb`), §3.6. When an object of the request's `transaction_data` has a `type` that begins with
+`urn:eudi:sca:`, the check `transaction_data` of that artifact is followed by a check `sca`, with `methods`, the list of
+`{"category", "method"}` that the verified KB-JWT states in `amr`. It is `verified` when:
+
+- the check `transaction_data` is `verified` (else `transaction_data_not_verified`): the amount and the payee the user
+  approved are the ones of the request;
+- `jti` and `response_mode` are non-empty strings (`jti_absent`, `jti_malformed`, `response_mode_absent`,
+  `response_mode_malformed`; both are REQUIRED by the text of §3.6, whose non-normative example has no `response_mode`);
+- `amr` is a non-empty array of objects of one member with a string value (`amr_absent`, `amr_malformed`), each member and value
+  among those §3.6 defines (`amr_category_unknown`, `amr_method_unknown`; `other` is one of them);
+- `amr` names at least two different categories among `knowledge`, `possession`, `inherence` (`amr_one_category`);
+- no other presentation of the pack carries the same `jti` (`jti_repeated`; only the presentations of the context are compared).
+
+An object of the request that cannot be read as a base64url JSON object has no known type: its position is listed in
+`objects_unread` of the check `transaction_data`, and no `sca` check follows from it.
+
+What it does not prove: `amr` is what the wallet states and signs, not a measure of the finger, the face or the code, and not
+that they were of the holder. Only the names of the methods are read: no biometric data is in the token or in the receipt. The
+trust in the wallet and in the issuer is the caller's choice of `--key`. The `payload` is not judged against the schema of its
+type. TS12 writes "at least two different objects representing authentication categories"; two different categories is this
+format's reading of it, so two methods of `inherence` alone are `amr_one_category`. The coming EU Payment Services Regulation has
+the same rule and one exception, Article 91(10): a payment service provider may use two elements of `inherence` if it
+demonstrates to its authority that they are independent, which no token can show (Council document 8543/1/26 REV 1; adopted
+in that wording on 2026-12-15, to be published after signature: Council document 17326/26, both read on 2026-12-31).
 
 ## 16. UCP nested binding (1.15.0, 2026-12-25; NORMATIVE for both verifiers, the business's key: reference only)
 

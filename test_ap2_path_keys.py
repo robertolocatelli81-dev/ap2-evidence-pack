@@ -516,6 +516,7 @@ class PathKeys(unittest.TestCase):
                            (["not_read"], "not_read"), (["weak_key", "a_later_reason"], "a_later_reason"),
                            (["not a file of certificates alone"], "not a file of certificates alone")):
             self.assertIn("(" + word + ";", A._refused_note(left), left)
+            self.assertTrue(A._refused_note(left).endswith("rule 6 of omega-nucleo-comune %s)" % sys.modules["ap2_nucleo"].__version__), left)   # the copy's own version, in every note
             self.assertLess(len(A._refused_note(left)), 160)
         self.assertLess(len(A._refused_note(["x" * 400])), 160)
         self.assertIn("a key that is not read, which openssl may read (not_read;", A._refused_note(["not_read", "weak_key"]))

@@ -3076,6 +3076,9 @@ _CORE_NOTE = {
     "not_read": "a member of the token is not in the form of RFC 3161",
     "gen_time": "genTime is not in the form of RFC 3161 §2.4.2",
     "critical_extension": "the token has a critical extension",
+    "certificates": ("a certificate the token carries is malformed; the check does not need it and the signature of the TSA does "
+                     "not cover it"),
+    "status": "the status of the response is malformed; the signature of the TSA does not cover it",
     "named_certificate": "the certificates the token names are not its signer and the path up from it"}
 
 
@@ -3111,6 +3114,33 @@ def _as_the_core(out: Dict, tsr: bytes, digest_hex: str, anchors: str, at: int, 
         if got == _nucleo_rfc3161.VERIFIED:
             out["tsa_verified"] = True
             out.pop("tsa_note", None)
+
+
+def _status_read(tsr: bytes) -> bool:
+    """1.17.0 (SPEC §3.2): whether the PKIStatusInfo of a TimeStampResp has the members RFC 3161 §2.4.2 gives it: status,
+    statusString (UTF8Strings), failInfo (a BIT STRING), the last two optional"""
+    try:
+        members = _ski_items(_ski_items(_ski_one(tsr, "TimeStampResp", 0x30), "TimeStampResp")[0][1], "PKIStatusInfo")[1:]
+        if members and members[0][0] == 0x30:
+            if any(t != 0x0C for t, _ in _ski_items(members.pop(0)[1], "statusString")):
+                return False
+        return not members or len(members) == 1 and members[0][0] == 0x03 and members[0][1][:1] in [bytes([n]) for n in range(8)]
+    except ValueError:
+        return False
+
+
+def _read_whole(out: Dict, tsr: bytes, timeout: int, exe: str, d: str) -> None:
+    """1.17.0 (SPEC §3.2): a token taken so far is refused when its status is malformed, or openssl does not read it as
+    received. The checks before this one are given the certificates whose key is admitted: one left out, malformed or not, was
+    read by nobody; nor was the status, when the core or the check by key identifier took the token"""
+    if out["tsa_verified"] and not _status_read(tsr):
+        out["tsa_verified"], out["tsa_note"] = False, _CORE_NOTE["status"]
+    if out["tsa_verified"]:
+        whole = os.path.join(d, "whole.der")
+        _tmp_write(whole, _nucleo_rfc3161.token_of(tsr))
+        # cms, not ts: ts does not read the attribute certificates that RFC 5652 §10.2.2 allows there
+        if _run_openssl([exe, "cms", "-cmsout", "-noout", "-inform", "DER", "-in", whole], timeout).returncode != 0:
+            out["tsa_verified"], out["tsa_note"] = False, _CORE_NOTE["certificates"]
 
 
 @_timed_chain
@@ -3192,6 +3222,7 @@ def _verify_rfc3161(tsr_b64: str, expected_digest_hex: str, timeout: int = 15, t
             anchors = _admitted_anchors(exe, tsa_cert, day, d)[0]
             if anchors is not None and kept is not None:
                 _as_the_core(out, kept[0], expected_digest_hex, anchors, when, timeout, exe, d)
+            _read_whole(out, tsr, timeout, exe, d)
             return out
         at = ["-attime", str(when)]
 
@@ -3240,6 +3271,7 @@ def _verify_rfc3161(tsr_b64: str, expected_digest_hex: str, timeout: int = 15, t
             out["tsa_note"] = (r.stderr or r.stdout).strip()[-160:]
         if kept is not None and anchors is not None:
             _as_the_core(out, kept[0], expected_digest_hex, anchors, when, timeout, exe, d)
+        _read_whole(out, tsr, timeout, exe, d)
     except Ap2WriteError as e:   # 1.6.0 (SPEC §6.10): not run here = not measured (None), never a failed TSA
         out["tsa_verified"] = None; out["tsa_note"] = f"check not run here: {e}"; out["_not_run"] = str(e)
     except Exception as e:  # noqa: BLE001
@@ -3568,6 +3600,7 @@ def _build_evidence(artifacts: List[Dict], out_path: str,
             raise Ap2EvidenceError(f"artifact {e['name']!r}: {ex} (build refused)") from ex
         snapshots.append(dict(sorted(snap.items())))
     refs = receipt_references(for_bindings)
+    absent = _references_not_in_pack(for_bindings)
     evidence = {
         "evidence_format": EVIDENCE_FORMAT, "subject": subject,
         "created_utc": created, "artifacts": entries,
@@ -3633,6 +3666,7 @@ def _build_evidence(artifacts: List[Dict], out_path: str,
             **({"status_not_captured": not_captured} if not_captured else {}),
             **({"receipt_references": refs} if refs else {}),   # 1.12.0 (SPEC §4.1)
             **({"ucp_binding": ucp} if ucp else {}),   # 1.15.0 (SPEC §16)
+            **({"payment_references_not_in_pack": absent} if absent else {}),   # 1.17.0 (SPEC §14.3)
             **({"key_material_not_used": not_used} if not_used else {}),   # 1.7.3 (SPEC §2 (d))
             **({"key_members_not_sealed": not_sealed} if not_sealed else {}),   # 1.11.2 (SPEC §2)
             **({"reserved_names_in_clear": in_clear} if in_clear else {})}   # SPEC §6 step 2: reported, not refused
@@ -3795,15 +3829,49 @@ CONTEXT_KEYS = ("at", "aud", "nonce", "transaction_data", "ucp_merchant_keys")  
 TRANSACTION_DATA_HASHES = {"sha-256": "sha256", "sha-384": "sha384", "sha-512": "sha512"}   # IANA Named Information names -> hashlib
 
 
+# 1.17.0 (SPEC §15.5): EUDI TS12 1.0.1 §3.6, the keys and values it defines for `amr` in the KB-JWT
+SCA_TYPE_PREFIX = "urn:eudi:sca:"
+SCA_METHODS = {
+    "knowledge": ("pin_less_than_6_digits", "pin_6_or_more_digits", "passphrase_less_than_8_chars", "passphrase_8_to_11_chars",
+                  "passphrase_12_or_more_chars", "pattern", "other"),
+    "possession": ("key_in_remote_wscd", "key_in_local_external_wscd", "key_in_local_internal_wscd", "key_in_local_native_wscd", "other"),
+    "inherence": ("fingerprint_device", "fingerprint_external", "face_device", "face_external", "other")}
+
+
+def _transaction_object(s: str) -> Optional[Dict]:
+    """The transaction data object a string of the request holds, or None when it is no base64url JSON object. Its numbers
+    may have a fraction: TS12 writes an amount as a JSON number, 12.50 (1.17.0: such an object was read as none at all)."""
+    try:
+        obj = _loads_segment(_b64url_decode(s), "transaction_data", decimals=True)
+    except ValueError:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def _sca_methods(claims: Dict):
+    """SPEC §15.5: (the methods `amr` states, reason) of a VERIFIED KB-JWT; reason None when TS12 §3.6 is met."""
+    for k in ("jti", "response_mode"):
+        if not (isinstance(claims.get(k), str) and claims[k]):
+            return [], k + ("_malformed" if k in claims else "_absent")
+    amr = claims.get("amr")
+    if "amr" not in claims:
+        return [], "amr_absent"
+    if not (type(amr) is list and amr and all(isinstance(o, dict) and len(o) == 1 and isinstance(next(iter(o.values())), str) for o in amr)):
+        return [], "amr_malformed"
+    said = [next(iter(o.items())) for o in amr]
+    if any(c not in SCA_METHODS for c, _ in said):
+        return [], "amr_category_unknown"
+    if any(m not in SCA_METHODS[c] for c, m in said):
+        return [], "amr_method_unknown"
+    return [{"category": c, "method": m} for c, m in said], None if len({c for c, _ in said}) > 1 else "amr_one_category"
+
+
 def _requested_hash_algs(s: str):
     """OpenID4VP 1.0 B.3.3.1: the `transaction_data_hashes_alg` a transaction data object of the request names, or None when
     it names none (then the hash MUST be sha-256). A string that is no base64url JSON object is read as naming none
     (declared, SPEC §15.2); a member that is present and not a non-empty array of strings is the caller's error."""
-    try:
-        obj = _loads_segment(_b64url_decode(s), "transaction_data")
-    except ValueError:
-        return None
-    if not isinstance(obj, dict) or "transaction_data_hashes_alg" not in obj:
+    obj = _transaction_object(s)
+    if obj is None or "transaction_data_hashes_alg" not in obj:
         return None
     v = obj["transaction_data_hashes_alg"]
     if not (type(v) is list and v and all(isinstance(x, str) and x for x in v)):
@@ -3869,6 +3937,7 @@ def check_context(context: Dict, art_results: List[Dict], verified_arts: List[Di
                 row["state"] = "verified"
             else:
                 row["reason"] = claim + "_mismatch"
+    jtis: Dict[str, str] = {}
     for name, sent in sorted((context.get("transaction_data") or {}).items()):   # OpenID4VP 1.0 Appendix B.3.3
         row = {"artifact": name, "check": "transaction_data", "state": "failed", "reason": None, "read_from": "kb_jwt"}
         checks.append(row)
@@ -3897,6 +3966,17 @@ def check_context(context: Dict, art_results: List[Dict], verified_arts: List[Di
                 row["reason"] = "transaction_data_hashes_mismatch"   # each hash "maps to the respective transaction data object": in order
             else:
                 row["state"] = "verified"
+        objs = [_transaction_object(x) for x in sent]
+        if None in objs:   # its type is not known: said, so that a missing `sca` check is not read as «not asked»
+            row["objects_unread"] = [i for i, o in enumerate(objs) if o is None]
+        if any(o is not None and isinstance(o.get("type"), str) and o["type"].startswith(SCA_TYPE_PREFIX) for o in objs):   # 1.17.0 — SPEC §15.5
+            sca = {"artifact": name, "check": "sca", "state": "failed", "reason": "transaction_data_not_verified", "read_from": "kb_jwt", "methods": []}
+            if row["state"] == "verified":
+                sca["methods"], sca["reason"] = _sca_methods(payload)
+                if sca["reason"] is None and jtis.setdefault(payload["jti"], compact.rsplit("~", 1)[1]) != compact.rsplit("~", 1)[1]:
+                    sca["reason"] = "jti_repeated"   # "SHALL be unique for each presentation"
+                sca["state"] = "failed" if sca["reason"] else "verified"
+            checks.append(sca)
     of_mandate = {u["mandate"]: u for u in ucp}
     for name in sorted(context.get("ucp_merchant_keys") or {}):   # 1.15.0 — SPEC §16.3
         u = of_mandate.get(name) or {"state": None, "reason": "not_closed_checkout_mandate" if name in by_name else "artifact_not_verified"}
@@ -5741,6 +5821,37 @@ def _eval_pair(o: Dict, c: Dict, res: List[Dict]) -> None:
                 r("mandate_time", at, "verified")
 
 
+def _checkout_named(ref: str, arts: List[Dict]) -> Tuple[str, str]:
+    """SPEC §14.3, `payment.reference`: (state, reason) of the hash `ref` among the open checkout mandates of `arts`."""
+    opens = [a for a in arts if a["vct"] == "mandate.checkout.open.1"]
+    hits = [f"{a['name']}/{d}" for a in opens for d, h in (("issuer_jwt", a["issuer_jwt_hash"]), ("sd_hash", a["sd_hash_form"])) if h == ref]
+    if hits:
+        return "verified", "checkout_in_pack:" + ",".join(hits)
+    held = [a["name"] for a in opens if a["keep"]]   # 1.17.0: with what it withholds, one may have this hash; a decoy digest looks the same
+    return "not_evaluated", "checkout_may_be_undisclosed:" + ",".join(held) if held else "checkout_not_in_pack"
+
+
+def _references_not_in_pack(arts: List[Dict]) -> List[Dict]:
+    """SPEC §14.3 (1.17.0), for `build`: the `payment.reference` of the open payment mandates of `arts` ({name, compact,
+    resolved_claims, hidden}) that no open checkout mandate among them has."""
+    seen = []
+    for a in arts:
+        content = _mandate_form(a["resolved_claims"])[1] if isinstance(a["resolved_claims"], dict) else None
+        if isinstance(content, dict) and content.get("vct") in ("mandate.payment.open.1", "mandate.checkout.open.1"):
+            c = a["compact"]
+            seen.append({"name": a["name"], "vct": content["vct"], "content": content, "keep": a["hidden"], "issuer_jwt_hash": issuer_jwt_hash(c),
+                         "sd_hash_form": _sha256_b64url(c[:c.rindex("~") + 1].encode("ascii"))})
+    out = []
+    for a in seen:
+        cons = a["content"].get("constraints") if a["vct"] == "mandate.payment.open.1" else None
+        for i, x in enumerate(cons if isinstance(cons, list) else []):
+            if isinstance(x, dict) and x.get("type") == "payment.reference" and _constraint_shape(x)[0] == "ok":
+                state, why = _checkout_named(x["conditional_transaction_id"], seen)
+                if state != "verified":
+                    out.append({"mandate": a["name"], "at": f"constraints[{i}]", "reason": why})
+    return out
+
+
 def _eval_payment(o: Dict, c: Dict, arts: List[Dict], res: List[Dict], hidden: set) -> None:
     """SPEC §14.3: the constraints of the open payment mandate content `o` and its preset properties against the closed
     content `c`, one result per check into `res` ({"check", "at", "state", "reason"}). Budget and recurrence are counted
@@ -5843,10 +5954,7 @@ def _eval_payment(o: Dict, c: Dict, arts: List[Dict], res: List[Dict], hidden: s
             r(t, at, *(("verified",) if verdict == "verified" else ("not_evaluated", "date_form") if verdict == "date_form"
                        else ("contradicted", verdict)))
         elif t == "payment.reference":
-            hits = [(a["name"], d) for a in arts if a.get("vct") == "mandate.checkout.open.1"
-                    for d, h in (("issuer_jwt", a["issuer_jwt_hash"]), ("sd_hash", a["sd_hash_form"])) if h == x["conditional_transaction_id"]]
-            r(t, at, *(("verified", "checkout_in_pack:" + ",".join(f"{n}/{d}" for n, d in hits)) if hits
-                       else ("not_evaluated", "checkout_not_in_pack")))
+            r(t, at, *_checkout_named(x["conditional_transaction_id"], arts))
 
 
 def _eval_checkout(o: Dict, c: Dict, res: List[Dict], hidden: set, merchant_key: Optional[Dict] = None) -> None:
@@ -6280,8 +6388,11 @@ def _evaluate_payments(ev: Dict, out: Dict, one_transaction: bool, merchant_keys
                         st, why = "not_evaluated", "undisclosed_digests"
                     elif named:
                         st, why = "verified", "checkout_in_pack:" + ",".join(named)
-                    else:
-                        st, why = ("contradicted", "transaction_id_mismatch") if cjs else ("not_evaluated", "checkout_not_in_pack")
+                    elif cjs:
+                        st, why = "contradicted", "transaction_id_mismatch"
+                    else:   # 1.17.0: a closed checkout whose checkout_jwt is withheld may be the one
+                        held = [a["name"] for a in arts if a["vct"] == "mandate.checkout.1" and "checkout_jwt" not in a["content"] and id(a["content"]) in a["hidden"]]
+                        st, why = "not_evaluated", "checkout_may_be_undisclosed:" + ",".join(held) if held else "checkout_not_in_pack"
                     res.append({"check": "transaction_id", "at": "transaction_id", "state": st, "reason": why})
                 # one open mandate = one signed header.payload, whatever chain of the pack carries it (each payment is its own
                 # chain) and whatever its signature: from an ES256 (r, s) anyone makes the equally valid (r, n - s)
@@ -6322,6 +6433,9 @@ def _evaluate_payments(ev: Dict, out: Dict, one_transaction: bool, merchant_keys
     unread = [x["name"] for x in arts if x["keep"] and x["name"] not in said]
     if unread:   # SPEC §14.1: read as the type they show, and what they hide is said
         out["undisclosed"] = unread
+    alone = [b["open"][0] for b in out["budgets"] if (b["budget"] or b["recurrence"]) and "prior" not in b]
+    if alone:   # 1.17.0 — SPEC §14.7: judged on the pack alone, and it says so
+        out["prior_not_stated"] = alone
     stray = sorted(n for n in merchant_keys if n not in by_name or by_name[n]["vct"] != "mandate.checkout.1")
     if stray:   # a key for something that is not a closed checkout of this pack is the caller's error, never a key not used in silence
         raise ValueError(f"merchant_keys: {_nameable(stray[0])} is not a closed checkout mandate of this pack (SPEC §15.3)")
@@ -6344,6 +6458,13 @@ def _evaluate_payments(ev: Dict, out: Dict, one_transaction: bool, merchant_keys
                     entry["null_members_read_as_absent"] = nulls
             out["receipts"].append(entry)
         out["met"] = out["met"] and all(e["state"] == "verified" for e in out["receipts"])
+        named = {e["mandate"] for e in out["receipts"]}   # 1.17.0 — SPEC §15.3: said, and `met` is not changed by it
+        done = {a["signed"] for a in closed if a["name"] in named}   # one mandate = one signed header.payload (SPEC §14.1)
+        out["receipts_missing"] = []
+        for a in closed:
+            if a["signed"] not in done:
+                done.add(a["signed"])
+                out["receipts_missing"].append({"mandate": a["name"], "kind": a["vct"].split(".")[1]})
 
 
 # ────────────────────────────────────────────────────────── CLI

@@ -46,7 +46,7 @@ Mandate token of AP2's documentation (google-agentic-commerce/AP2 at `e1ea56d`, 
 `test_ap2_restriction.py`):
 
 ```bash
-pip install ap2-evidence-pack==1.16.0
+pip install ap2-evidence-pack==1.17.0
 git clone --depth 1 https://github.com/robertolocatelli81-dev/ap2-evidence-pack && cd ap2-evidence-pack/spec/vectors/beacon
 python3 -c "import json, ap2_nist_beacon as B; L=lambda f: json.load(open(f))['pulse']; c=open('cert_chain2.pem').read(); [print(B.verify_pair(L(a), L(b), c, B.PINNED)['reason'] or 'verified', a) for a, b in (('chain2_2030310.json', 'chain2_2030309.json'), ('chain2_2030309.json', 'chain2_2030310.json'))]"
 cd ../../.. && python3 -c "import base64, json, ap2_evidence as A, test_ap2_restriction as T; h = json.loads(base64.urlsafe_b64decode(T.AP2_PAY_OPEN.split('.')[0] + '==')); print(h); print(A.check_jose_header(h, 'example+sd-jwt', ['ES256'])); print(A.check_jose_profile(h, 'sd-jwt-vc', ['ES256']))"
@@ -230,6 +230,9 @@ and lists the payment, 2500 USD minor units.
 - `payments` judges each closed mandate of a valid pack against the open mandates it descends from: AP2's ten constraint
   types, the preset properties, the open mandate's `exp` and `iat`, and the budget and recurrence counted over every payment
   of the pack under the same open mandate (§14). The JS verifier has it as a library function, `evaluatePayments`.
+- A payment that names its checkout mandate as issued, beside the form presented with fewer disclosures, is
+  `not_evaluated` with a reason of its own, `checkout_may_be_undisclosed:<names>` (1.17.0): one of those could be the mandate
+  named. `build` says it too, in `payment_references_not_in_pack`: keep the mandate as issued in the pack (§11.3, §14.3).
 
 What it does not say: a payment left out of the pack is not counted, and one pack holds fewer than 1000 payments under one
 open mandate (64 MiB, SPEC §14.4); the times are the `iat` the agent signed; the
@@ -253,12 +256,18 @@ python3 ap2_evidence.py payments pack.json --prior chain.0=2,5002,EUR   # you st
 - The receipt carries `context` (each check with its state and reason); an expectation not met is `policy.unmet`
   `context` and exit 1.
 - `--transaction-data`: the file is the JSON array of strings the verifier sent as `transaction_data`; the KB-JWT, whose
-  signature must have verified, must carry their hashes in `transaction_data_hashes`, in the order sent.
+  signature must have verified, must carry their hashes in `transaction_data_hashes`, in the order sent. When the request
+  is one of the EU wallet's payment confirmations (1.17.0: a `type` that begins with `urn:eudi:sca:`, TS12 1.0.1), the result also says how the wallet states it authenticated the user
+  (`amr`: a code, a key in the device, a fingerprint, a face) and refuses fewer than two different categories (SPEC §15.5).
+  It is what the wallet signs, not a proof about the person; only the names of the methods are read, never biometric data.
 - `--one-transaction`: each payment's `transaction_id` must be the hash of the `checkout_jwt` of a closed checkout
-  mandate of the pack, and each AP2 receipt is read against AP2's receipt schema.
+  mandate of the pack, and each AP2 receipt is read against AP2's receipt schema. `receipts_missing` (1.17.0) names each
+  closed mandate that no receipt in the pack names; `met` and the exit code do not change for it (SPEC §15.3 says why, and what
+  could change). Who signed a receipt is not judged.
 - `--merchant-key`: the merchant's signature on the `checkout_jwt` is verified under the key given.
 - `--prior` (1.15.0, SPEC §14.7): the payments made under an open mandate before those of the pack, as you state them; the
   budget and the recurrence count them and the result repeats the statement. It is your word, not evidence in the pack.
+  Without it, `prior_not_stated` (1.17.0) names each open mandate whose budget or recurrence was judged on the pack alone.
 
 Measured on 2026-12-25 on 104 vectors of three other projects and of this one, against the outcome each author expects
 (`verifiers/third_party_vectors.py`, SPEC §15.4): with nothing told 56 agree, 28 are accepted here and refused by their
@@ -427,8 +436,8 @@ python3 spec/vectors/ap2/run_ap2_conformance.py   # exit 0 = conformant
 
 | Implementation | Runtime / deps | Status |
 |---|---|---|
-| `ap2_evidence.py` | Python 3 + `cryptography`; `openssl` for `--tsa-cert` / `--trust-anchor` | reference — conformant 95/95 (1.16.0); ACVP ML-DSA-65 sigVer 15/15 |
-| `verifiers/js/ap2-verify.mjs` | Node with OpenSSL ≥ 3.5 for ML-DSA-65 (measured: Node 22.23.2 / OpenSSL 3.5.7 locally, Node 24 in CI), `node:crypto` only; on an older build ML-DSA-65 is SKIP = incomplete, never a pass, and the ML-DSA vectors are not measured (the JS conformance test skips, it does not pass); no TSA signature check — `tsa_verified` null, `time_anchor` `instrument_failure`; no x5c chain validation — `--trust-anchor` is a usage error (1.6.0) | independent — conformant on 88/95 (1.15.0) on every normative field, the `report` and the `states` block, through `run_ap2_conformance.run(verify_fn=…, payments_fn=…)` (`test_ap2_conformance.py`); the 7 vectors whose `requires` lists openssl are SKIP (1.6.0: the five under `tsa_cert` / `trust_anchor`, and `anchor_invalid`, which the differential oracle runs in both verifiers; 1.10.0: `issuer_x5c_key_purpose_not_signing`) |
+| `ap2_evidence.py` | Python 3 + `cryptography`; `openssl` for `--tsa-cert` / `--trust-anchor` | reference — conformant 96/96 (1.17.0); ACVP ML-DSA-65 sigVer 15/15 |
+| `verifiers/js/ap2-verify.mjs` | Node with OpenSSL ≥ 3.5 for ML-DSA-65 (measured: Node 22.23.2 / OpenSSL 3.5.7 locally, Node 24 in CI), `node:crypto` only; on an older build ML-DSA-65 is SKIP = incomplete, never a pass, and the ML-DSA vectors are not measured (the JS conformance test skips, it does not pass); no TSA signature check — `tsa_verified` null, `time_anchor` `instrument_failure`; no x5c chain validation — `--trust-anchor` is a usage error (1.6.0) | independent — conformant on 89/96 (1.17.0) on every normative field, the `report` and the `states` block, through `run_ap2_conformance.run(verify_fn=…, payments_fn=…)` (`test_ap2_conformance.py`); the 7 vectors whose `requires` lists openssl are SKIP (1.6.0: the five under `tsa_cert` / `trust_anchor`, and `anchor_invalid`, which the differential oracle runs in both verifiers; 1.10.0: `issuer_x5c_key_purpose_not_signing`) |
 
 **Closed schema (1.4.0, SPEC §9; 1.4.1).** Measured on 1.3.0 on 2026-10-10: a key nobody had defined, written inside
 `rfc3161_timestamp`, `producer_signatures` or a `signatures[i]` entry, was `valid: true` in both verifiers with nothing in
@@ -739,7 +748,7 @@ python3 test_ap2_ed25519_order.py     # 1.13.0: SPEC §5, an Ed25519 key of mixe
 python3 test_ap2_tsa_token_digest.py   # 1.13.0: SPEC §3.2, a TSA token signed over SHA-1, MD5 or any digest outside SHA-2/SHA-3 is tsa_verified false, both forms of sid (red on 1.12.0); 1.14.0: the digests of 224 bits have a day
 python3 test_ap2_path_keys.py          # 1.14.0: SPEC §3.2 and §6 step 7, every key of a TSA path and of an x5c chain admitted on its day (rule 6 of omega-nucleo-comune 0.11.1, eddsa_point and rsa_key included; red on 1.13.0)
 python3 test_ap2_tsa_ess_ids.py        # 1.9.0: a TSA token whose ESS attribute lists more than one ESSCertID (RFC 2634 §5.4 / RFC 5035), with a local TSA (red on 1.8.x)
-python3 test_ap2_tsa_rule10.py         # 1.16.0: genTime out of form or not read, an unknown critical extension, the certificates named, the status of the response, in both forms of sid (local TSA; red on 1.15.1)
+python3 test_ap2_tsa_rule10.py         # 1.16.0: genTime out of form or not read, an unknown critical extension, the certificates named, the status of the response, in both forms of sid (local TSA; red on 1.15.1); 1.17.0: a certificate of the token that the check does not need, malformed (refused) or not (red on 1.16.0)
 python3 test_ap2_secrets.py            # 1.11.2: a canary in every input that takes a key or a URL, searched in every output of both verifiers and of build
 python3 test_ap2_depth.py              # 1.7.1: generated chains of nested disclosures around 512 and 1000 levels, up to 20000 — library, build, both verifiers; the 64 MiB bound at the byte for build, and stamp and sign_evidence on a pack 200 bytes under it (red on 1.7.0)
 python3 verifiers/schema_mutants.py --full   # the release measurement (16 503 mutations in 1.5.0); --py-root/--js point it at an older checkout = positive control

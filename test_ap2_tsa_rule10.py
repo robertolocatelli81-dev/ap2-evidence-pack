@@ -3,7 +3,7 @@
 # Copyright 2026 Roberto Locatelli
 """1.16.0, SPEC §3.2: what a good signature and a good path do not say of a time-stamp token, rule 10 of the common core
 (omega-nucleo-comune, README): the form of genTime, a critical extension, the certificates the token
-names. Tokens signed here with the key of a test TSA by `openssl dgst`, in both forms of `sid`; every fault alone and with
+names. 1.17.0: a certificate the check does not need, malformed or not. Tokens signed here with the key of a test TSA by `openssl dgst`, in both forms of `sid`; every fault alone and with
 each of the others. The bench is that of omega-evidence's tests/test_tsa_rule10_20261229.py, by the same author."""
 import base64
 import hashlib
@@ -68,7 +68,7 @@ class Rule10(unittest.TestCase):
     def run_(*a, **k):
         return subprocess.run([EXE, *a], check=True, capture_output=True, timeout=60, **k).stdout
 
-    def token(self, when=None, ext=b"", names=("tsa",), certs=("tsa", "sub"), key_id=False):
+    def token(self, when=None, ext=b"", names=("tsa",), certs=("tsa", "sub"), key_id=False, more=b""):
         tst = tlv(0x30, b"\x02\x01\x01" + oid("2a0304") + tlv(0x30, SHA256 + tlv(0x04, DIGEST)) + b"\x02\x01\x07"
                   + tlv(0x18, self.now if when is None else when) + ext)
         ids = b"".join(tlv(0x30, tlv(0x04, hashlib.sha256(self.der[n]).digest())) for n in names)
@@ -81,7 +81,7 @@ class Rule10(unittest.TestCase):
                b"\x02\x01\x01" + tlv(0x30, tlv(0x30, tbs[3][1]) + tlv(0x02, tbs[1][1])))
         signer = tlv(0x30, sid + SHA256 + tlv(0xA0, attrs) + tlv(0x30, oid("2a8648ce3d040302")) + tlv(0x04, signature))
         sd = tlv(0x30, b"\x02\x01\x03" + tlv(0x31, SHA256) + tlv(0x30, oid("2a864886f70d0109100104") + tlv(0xA0, tlv(0x04, tst)))
-                 + tlv(0xA0, b"".join(self.der[c] for c in certs)) + tlv(0x31, signer))
+                 + tlv(0xA0, b"".join(self.der[c] for c in certs) + more) + tlv(0x31, signer))
         return tlv(0x30, b"\x30\x03\x02\x01\x00" + tlv(0x30, oid("2a864886f70d010702") + tlv(0xA0, sd)))
 
     def ask(self, anchors=("root",), **token):
@@ -187,6 +187,103 @@ class Rule10(unittest.TestCase):
                     with mock.patch.object(A._nucleo_rfc3161, "token_check", wraps=A._nucleo_rfc3161.token_check) as core:
                         self.assertIs(self.verify(self.token(key_id=key_id))["tsa_verified"], False)
                     self.assertEqual(core.call_count > 0, asked)
+
+    def unneeded(self):
+        """certificates of no path to the TSA, made for the test, (well-formed, malformed): with a key admitted and with one that
+        is not"""
+        if not os.path.exists(self.p("weak.der")):
+            self.run_("req", "-x509", "-newkey", "rsa:1024", "-nodes", "-keyout", self.p("weak.key"), "-subj", "/CN=weak", "-days", "2",
+                      "-config", self.p("c.cnf"), "-extensions", "ca", "-outform", "DER", "-out", self.p("weak.der"))
+        with open(self.p("weak.der"), "rb") as f:
+            weak = f.read()
+        good, bad = {"admitted": self.der["stranger"], "weak": weak}, {}
+        for name, cert in good.items():
+            body, algorithm, signature = A._ski_items(A._ski_one(cert, "c", 0x30), "c")
+            tbs = A._ski_items(body[1], "t")
+            self.assertEqual([t for t, _ in tbs[:7]], [0xA0, 0x02, 0x30, 0x30, 0x30, 0x30, 0x30])
+
+            def made(changed, tag=0x30, end=b""):
+                fields = b"".join(tlv(*changed.get(i, f)) for i, f in enumerate(tbs))
+                return tlv(0x30, tlv(tag, fields) + tlv(*algorithm) + tlv(*signature) + end)
+            self.assertEqual(made({}), cert)
+            bad.update({(name, "tbs is a SET"): made({}, 0x31), (name, "a member too many"): made({}, end=b"\x05\x00"),
+                        (name, "no dates"): made({4: (0x30, b"")}), (name, "a serial number of no octets"): made({1: (2, b"")}),
+                        (name, "a key without its bits"): made({6: (0x30, A._ski_items(tbs[6][1], "k")[0][1])}),
+                        (name, "a SET"): b"\x31" + cert[1:], (name, "another choice"): b"\xa4" + cert[1:]})
+        bad.update({"empty": b"\x30\x00", "NULL": b"\x05\x00"})
+        # RFC 5652 10.2.2: an attribute certificate may be there; openssl cms takes it as a SEQUENCE, and does not read inside
+        return {**good, "attribute certificate": tlv(0xA2, b"\x05\x00")}, bad
+
+    MALFORMED = "a certificate the token carries is malformed; the check does not need it and the signature of the TSA does not cover it"
+
+    def test_a_certificate_more_than_needed(self):
+        good = self.unneeded()[0]
+        for name, cert in good.items():
+            for more in (cert, cert * 2, cert + good["weak"]):
+                with self.subTest(name):
+                    self.assertIs(self.ask(more=more)[0], True)
+
+    def test_a_malformed_certificate_not_needed(self):
+        good, bad = self.unneeded()
+        twice = [(n, bad[n]) for n in (("weak", "no dates"), ("admitted", "no dates"))]
+        for (name, cert), (other, beside) in itertools.product(bad.items(), [("nothing", b""), *good.items(), *twice]):
+            with self.subTest(name=name, beside=other):
+                taken, why = self.ask(more=cert + beside)
+                self.assertEqual((taken, why[0]), (False, self.MALFORMED))
+                if why[1] != self.MALFORMED:   # by key identifier openssl was given an admitted one, and said so in its own words
+                    self.assertIn("admitted", (name[0], other[0]))
+                    self.assertIn(":asn1 encoding routines:", why[1])
+
+    def test_a_malformed_certificate_and_another_fault(self):
+        """every other fault with a malformed certificate beside: still refused, and for the fault that was there"""
+        cert = self.unneeded()[1]["weak", "no dates"]
+        for fault in ({"when": self.now[:-3] + b"Z"}, {"ext": extension("2a0305")}, {"names": ("tsa", "sub", "stranger")},
+                      {"anchors": ("root2",)}):
+            for more in (b"", cert):
+                with self.subTest(fault, more=bool(more)):
+                    ok, why = self.ask(more=more, **fault)
+                    self.assertIs(ok, False)
+                    self.assertNotIn(self.MALFORMED, why)
+
+    def test_a_malformed_status(self):
+        """the status is under no signature and openssl ts reads it for one form of sid alone: the same answer for both, that of openssl"""
+        text, bits = tlv(0x30, tlv(0x0C, b"ok")), b"\x03\x02\x00\x01"
+        with open(self.p("roots.pem"), "wb") as f:
+            f.write(A._ski_pem(self.der["root"]))
+        for more, want in ((b"", True), (text, True), (tlv(0x30, tlv(0x0C, b"a") * 2), True), (bits, True), (text + bits, True), (b"\x03\x02\x07\x80", True), (b"\x30\x00", True),
+                           (tlv(0x30, b"\x05\x00"), False), (tlv(0x30, tlv(0x0C, b"a") + b"\x05\x00"), False), (tlv(0x30, b"\x0c\x05a"), False),
+                           (b"\x05\x00", False), (bits + text, False), (text * 2, False), (bits * 2, False), (text + bits + b"\x05\x00", False),
+                           (b"\x03\x00", False), (b"\x03\x02\x08\x01", False), (b"\x0c\x01a", False), (b"\x04\x02\x00\x01", False), (b"\x30", False)):
+            for key_id in (False, True):
+                _, token = A._ski_items(A._ski_one(self.token(key_id=key_id), "r", 0x30), "r")
+                reply = tlv(0x30, tlv(0x30, b"\x02\x01\x00" + more) + tlv(*token))
+                with self.subTest(more=more, key_id=key_id):
+                    r = self.verify(reply)
+                    self.assertIs(r["tsa_verified"], want, r)
+                    if not want and more not in (b"\x30", tlv(0x30, b"\x0c\x05a")):   # not DER: refused before, in other words
+                        self.assertEqual(r["tsa_note"], A._CORE_NOTE["status"])
+                    if not key_id:
+                        with open(self.p("reply"), "wb") as f:
+                            f.write(reply)
+                        o = subprocess.run([EXE, "ts", "-verify", "-digest", DIGEST.hex(), "-in", self.p("reply"), "-CAfile", self.p("roots.pem")],
+                                           capture_output=True, timeout=60)
+                        self.assertIs(b"Verification: OK" in o.stdout + o.stderr, want, o)
+
+    def test_a_signature_that_is_not_the_tsa_s(self):
+        """the certificates are under no signature, the rest is: one changed bit in serialNumber, genTime or the signature, alone
+        and with a certificate more (well formed, malformed), is refused, in both forms of sid"""
+        good, bad = self.unneeded()
+        with open(self.p("roots.pem"), "wb") as f:
+            f.write(A._ski_pem(self.der["root"]))
+        for key_id, more in itertools.product((False, True), (b"", good["weak"], bad["weak", "no dates"])):
+            reply = self.token(key_id=key_id, more=more)
+            times = reply.index(tlv(0x18, self.now))
+            for part, at in (("serialNumber", times - 1), ("genTime", times + len(self.now)), ("signature", len(reply) - 1)):
+                forged = reply[:at] + bytes([reply[at] ^ 1]) + reply[at + 1:]
+                with self.subTest(key_id=key_id, more=len(more), part=part):
+                    r = self.verify(forged)
+                    self.assertEqual((r["verified"], r["tsa_verified"]), (True, False), r)
+                    self.assertNotEqual(r["tsa_note"], self.MALFORMED)
 
     def test_a_core_without_an_answer_is_a_check_not_run(self):
         """for a token refused so far the core is asked: no answer from it is not a refusal"""

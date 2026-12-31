@@ -51,6 +51,10 @@ The Ed25519 point checks in verifiers/js/ap2-verify.mjs (edDecode to ed25519RPro
 verifiers/js/cvverify.mjs (commit 1493494, AGPL-3.0-or-later there, same author), relicensed here by the copyright holder.
 The NIST beacon serialization in ap2_nist_beacon.py was cross-checked with clcert/beacon-verifier (MIT); no code of it
 is copied. Independent implementations used as oracles in tests and measurements are credited in README.md ("Credits").
+SPEC §15.5 quotes a sentence, and ap2_evidence.py (SCA_METHODS) carries the names of the authentication methods, of "Specification
+of Strong Customer Authentication (SCA) Implementation with the Wallet" (TS12) 1.0.1, © European Union, 2025-2026, CC BY 4.0
+(creativecommons.org/licenses/by/4.0/), eu-digital-identity-wallet/eudi-doc-standards-and-technical-specifications, commit
+9090fe2; the names are as there, arranged as a table; no file of it is copied.
 SPEC §15 quotes sentences of OpenID for Verifiable Presentations 1.0 (OpenID Foundation, Final, 2025-07-09), of
 AP2's schemas (google-agentic-commerce/AP2, Apache-2.0, commit e1ea56db…) and quotes and names rules of the IT-Wallet technical
 documentation (italia/eid-wallet-it-docs, CC0-1.0); no file of them is copied. verifiers/third_party_vectors.py reads, from a

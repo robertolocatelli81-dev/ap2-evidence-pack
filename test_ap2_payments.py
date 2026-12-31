@@ -12,6 +12,7 @@ on v1.11.1 (no `evaluate_payments`, no `payments` command)."""
 import contextlib
 import copy
 import io
+import itertools
 import json
 import os
 import pathlib
@@ -71,7 +72,7 @@ class Packs:
         for n, tok, jwk in extra:
             arts.append({"name": n, "sd_jwt": tok}); keys[n] = jwk
         out = os.path.join(self.d, name + ".json")
-        ap2.build_evidence(arts, out, keys=keys)
+        self.built = ap2.build_evidence(arts, out, keys=keys)
         return out
 
 
@@ -245,6 +246,48 @@ class Payments(unittest.TestCase):
                           [(closed_pay(1), days[2])], name="prior-od")
         self.assertTrue(ap2.evaluate_payments(od, prior={"p0.0": {"uses": 1, "total_minor": 0, "currency": "EUR"}})["met"])
 
+    def test_a_withheld_checkout_has_its_own_reason(self):
+        """1.17.0, SPEC §14.3 (asked by lifst-coder, AP2 #338): the form presented, another checkout and no checkout gave one
+        reason. Every set of up to two open checkouts, in both orders, for three references; `build` says the same of the pack
+        it writes, and so does the JS verifier (tearDown). Mandates and shops invented for the test."""
+        usk, ujwk = _make_signer()
+        pub = {k: ujwk[k] for k in ("kty", "crv", "x", "y")}
+        shops = [{"id": f"invented-{i}", "name": f"Invented Shop {i}"} for i in (1, 2)]
+
+        def issued(salt, decoy=()):
+            ds = [_disclosure(salt + str(i), None, s) for i, s in enumerate(shops)]
+            co = {"vct": "mandate.checkout.open.1", "constraints": [{"type": "checkout.allowed_merchants", "allowed": [{"...": ap2._disclosure_digest(x)} for x in ds] + list(decoy)}]}
+            return self.p.m.token(usk, "ap2-mandate+sd-jwt", co) + "".join(x + "~" for x in ds), ds
+        full, ds = issued("a")
+        other, odd = issued("b")
+        toks = {"issued": full, "presented": full.replace(ds[1] + "~", ""), "other": other, "other_held": other.replace(odd[0] + "~", ""),
+                "decoy": issued("c", [{"...": "A" * 43}])[0]}
+        hides = {"presented", "other_held", "decoy"}
+        refs = {"sd_hash": (ap2._sha256_b64url(full.encode()), {"issued"}), "issuer_jwt": (ap2.issuer_jwt_hash(full), {"issued", "presented"}), "none": ("x" * 43, set())}
+        seen = set()
+        for form, (value, has) in refs.items():
+            for names in [()] + [(n,) for n in toks] + list(itertools.permutations(toks, 2)):
+                r = self.ev(self.open_({"type": "payment.reference", "conditional_transaction_id": value}), [(closed_pay(1), 1700000000)], extra=[(n, toks[n], pub) for n in names])
+                hit, held = [f"{n}/{form}" for n in names if n in has], [n for n in names if n in hides]
+                want = "checkout_in_pack:" + ",".join(hit) if hit else "checkout_may_be_undisclosed:" + ",".join(held) if held else "checkout_not_in_pack"
+                e = r["evaluations"][0]["results"][-1]
+                self.assertEqual((e["check"], e["state"], e["reason"], r["met"]), ("payment.reference", "verified" if hit else "not_evaluated", want, bool(hit)), (form, names))
+                self.assertEqual(self.p.built.get("payment_references_not_in_pack"), None if hit else [{"mandate": "p0.0", "at": "constraints[0]", "reason": want}], (form, names))
+                seen.add(want.split(":")[0])
+        self.assertEqual(seen, {"checkout_in_pack", "checkout_may_be_undisclosed", "checkout_not_in_pack"})
+        for vct in ("mandate.checkout.1", "mandate.payment.1", "mandate.invented.open.1"):   # no open checkout mandate: neither found nor named, whatever it withholds
+            x = self.p.m.token(usk, "ap2-mandate+sd-jwt", {"vct": vct, "invented": [{"...": "A" * 43}]})
+            for value in (ap2.issuer_jwt_hash(x), ap2._sha256_b64url(x.encode()), "x" * 43):
+                r = self.ev(self.open_({"type": "payment.reference", "conditional_transaction_id": value}), [(closed_pay(1), 1700000000)], extra=[("x", x, pub)])
+                self.assertEqual([e["reason"] for v in r["evaluations"] for e in v["results"] if e["check"] == "payment.reference" and e["state"] == "not_evaluated"], ["checkout_not_in_pack"], vct)
+        for cons in ([], [{"type": "payment.reference"}], [{"type": "payment.reference", "conditional_transaction_id": 5}], [5], {"a": 1}):   # nothing to say, and never a crash
+            self.ev(dict(self.open_(), constraints=cons), [(closed_pay(1), 1700000000)], extra=[("co", toks["presented"], pub)])
+            self.assertNotIn("payment_references_not_in_pack", self.p.built, cons)
+        one, two = ({"type": "payment.reference", "conditional_transaction_id": c * 43} for c in "xy")   # each reference at its place
+        rng = {"type": "payment.amount_range", "currency": "EUR", "max": 5000}
+        self.ev(self.open_(rng, one, dict(one, invented=1), two), [(closed_pay(1), 1700000000)], extra=[("co", toks["presented"], pub)])
+        self.assertEqual(self.p.built["payment_references_not_in_pack"], [{"mandate": "p0.0", "at": f"constraints[{i}]", "reason": "checkout_may_be_undisclosed:co"} for i in (1, 3)])
+
     def test_a_whole_transaction_of_the_ap2_sdk(self):
         """sdk_transaction.json: both chains and both receipts by Google's SDK, whose own answers are in `sdk_verdicts`"""
         with open(os.path.join(_HERE, "spec", "vectors", "ap2_chains", "sdk_transaction.json"), encoding="utf-8") as f:
@@ -268,6 +311,11 @@ class Payments(unittest.TestCase):
                                        ("payment, 3 uses before", 3, 0, ["occurrences_exceeded"])):
             r, bad = run(arts, prior={"payment.0": {"uses": uses, "total_minor": total, "currency": "EUR"}})
             self.assertEqual((r["met"], bad, bool(sdk[name])), (not why, why, bool(why)), name)
+            self.assertNotIn("prior_not_stated", r)
+        for left, missing in ((arts, []), (["checkout", "payment", "payment_receipt"], ["checkout"]), (["checkout", "payment", "checkout_receipt"], ["payment"]),
+                              (["checkout", "payment"], ["checkout", "payment"])):   # 1.17.0, SPEC §15.3: said, and `met` stays
+            r, bad = run(left)
+            self.assertEqual((r["met"], bad, r["receipts_missing"], r["prior_not_stated"]), (True, [], [{"mandate": m + ".1", "kind": m} for m in missing], ["payment.0"]), left)
         r, bad = run(["payment", "payment_receipt"], mk=False)   # control: a part of the transaction is not the whole
         self.assertEqual((r["met"], bad), (False, ["checkout_not_in_pack"]))
 
@@ -333,6 +381,28 @@ class Payments(unittest.TestCase):
                      ["--prior", "p0.0=2,5000,EUR,1,1"], ["--prior", "x=1,1,EUR"], ["--prior"], ["--prior", "p0.0=1,1,EUR", "--prior", "p0.0=1,1,EUR"]):
             rc, out, err = cli(*args)
             self.assertEqual((rc, out), (2, ""), args); self.assertIn("prior", err)
+
+    def test_prior_not_stated_is_said(self):
+        """1.17.0, SPEC §14.7: a budget or a recurrence judged on the pack alone is named, once for each open mandate, and
+        `met` does not change; the JS verifier, which takes no `prior`, says the same (tearDown)"""
+        t, B, R = ts("2026-03-01T00:00:00Z"), {"type": "payment.budget", "currency": "EUR", "max": 100}, {"type": "payment.agent_recurrence", "frequency": "ON_DEMAND"}
+        rng = {"type": "payment.amount_range", "currency": "EUR", "max": 5000}
+        for cons, said in (((B,), ["p0.0"]), ((B, R), ["p0.0"]), ((R,), ["p0.0"]), ((rng, B), ["p0.0"]), ((rng,), None), ((), None),
+                           ((dict(B, max="x"),), None)):   # malformed: refuted, and no budget was judged
+            r = self.ev(self.open_(*cons), [(closed_pay(1), t), (closed_pay(2), t + 1)])
+            self.assertEqual((r.get("prior_not_stated"), r["met"]), (said, cons not in ((R,), (dict(B, max="x"),))), cons)
+            if said:
+                path = self.paths[-1][1]
+                for name in ("p0.0", "p1.0"):   # either name of the one mandate; zero is a statement
+                    got = ap2.evaluate_payments(path, prior={name: {"uses": 0, "total_minor": 0, "currency": "EUR"}})
+                    self.assertNotIn("prior_not_stated", got)
+                    self.assertEqual(got["met"], r["met"])
+        a, b = (self.p.m.chain([self.open_(B), closed_pay(1)], iats=[t, t + 1]) for _ in "ab")
+        out = os.path.join(self.d, "two.json")   # two open mandates: the one with no statement is named
+        ap2.build_evidence([{"name": n, "sd_jwt": c[2]} for n, c in (("a", a), ("b", b))], out, keys={n: {k: c[0][k] for k in ("kty", "crv", "x", "y")} for n, c in (("a", a), ("b", b))})
+        self.paths.append(("two", out))
+        self.assertEqual(ap2.evaluate_payments(out)["prior_not_stated"], ["a.0", "b.0"])
+        self.assertEqual(ap2.evaluate_payments(out, prior={"a.0": {"uses": 1, "total_minor": 1, "currency": "EUR"}})["prior_not_stated"], ["b.0"])
 
     def test_recurrence(self):
         o = self.open_({"type": "payment.budget", "currency": "EUR", "max": 1000},

@@ -197,6 +197,86 @@ class ExpectedContext(Base):
                 self.assertEqual(r["valid"], reason is None)
                 self.assertEqual(r["policy"]["unmet"], [] if reason is None else ["context"])
 
+    def test_a_request_with_a_decimal_amount_names_its_algorithm(self):
+        """1.17.0: 12.50 made the whole object unread, and a right sha-384 answer was refused as not requested."""
+        for amount in ("12", "12.50", "0.1", "1e2"):
+            td = [b64u(b'{"type":"x","amount":%s,"transaction_data_hashes_alg":["sha-384"]}' % amount.encode())]
+            for alg, name, reason in (("sha384", "sha-384", None), ("sha256", "sha-256", "hash_alg_not_requested")):
+                r = ap2.verify_evidence(self.presentation({"transaction_data_hashes": hashes(td, alg), "transaction_data_hashes_alg": name}),
+                                        context={"transaction_data": {"vp": td}})
+                self.assertEqual((self.row(r, "transaction_data")["reason"], r["valid"]), (reason, reason is None), amount)
+
+    # TS12 1.0.1 §3.6, copied by hand from the text and not from the module
+    TS12 = {"knowledge": "pin_less_than_6_digits pin_6_or_more_digits passphrase_less_than_8_chars passphrase_8_to_11_chars passphrase_12_or_more_chars pattern other",
+            "possession": "key_in_remote_wscd key_in_local_external_wscd key_in_local_internal_wscd key_in_local_native_wscd other",
+            "inherence": "fingerprint_device fingerprint_external face_device face_external other"}
+    # invented test data: no real payee, amount or person
+    PAY = {"type": "urn:eudi:sca:payment:1", "credential_ids": ["sca"], "payload": {
+        "transaction_id": "invented-1", "payee": {"name": "Invented Shop", "id": "INVENTED"}, "currency": "EUR", "amount": 12.5}}
+
+    def sca(self, amr, td=None, drop=(), **more):
+        td = td or [b64u(json.dumps(self.PAY).encode())]
+        claims = dict({"jti": "j-1", "response_mode": "direct_post.jwt", "amr": amr, "transaction_data_hashes": hashes(td)}, **more)
+        r = ap2.verify_evidence(self.presentation({k: v for k, v in claims.items() if k not in drop}), context={"transaction_data": {"vp": td}})
+        row = self.row(r, "sca")
+        self.assertEqual((r["valid"], row["state"]), (True, "verified") if row["reason"] is None else (False, "failed"))
+        return row
+
+    def test_sca_each_pair_of_methods(self):
+        every = [(c, m) for c, ms in self.TS12.items() for m in ms.split()]
+        self.assertEqual({c: " ".join(ms) for c, ms in ap2.SCA_METHODS.items()}, self.TS12)
+        for a in every:
+            for b in every:
+                row = self.sca([dict([a]), dict([b])])
+                self.assertEqual(row["reason"], None if a[0] != b[0] else "amr_one_category", (a, b))
+                self.assertEqual(row["methods"], [{"category": c, "method": m} for c, m in (a, b)])
+
+    def test_sca_what_ts12_does_not_define_is_refused(self):
+        k, i = {"knowledge": "pattern"}, {"inherence": "face_device"}
+        for amr, reason in (([k], "amr_one_category"), ([], "amr_malformed"), (None, "amr_malformed"), ("face", "amr_malformed"), ({"knowledge": "pattern"}, "amr_malformed"),
+                            ([dict(k, **i)], "amr_malformed"), ([k, i, {}], "amr_malformed"), ([k, "face"], "amr_malformed"), ([k, {"inherence": 1}], "amr_malformed"),
+                            ([k, {"inherence": ["face_device"]}], "amr_malformed"), ([k, {"location": "home"}], "amr_category_unknown"), ([k, i, {"location": "home"}], "amr_category_unknown"),
+                            ([k, {"Inherence": "face_device"}], "amr_category_unknown"), ([k, {"inherence": "iris"}], "amr_method_unknown"),
+                            ([k, i, {"inherence": "iris"}], "amr_method_unknown"), ([k, {"inherence": "pattern"}], "amr_method_unknown")):
+            row = self.sca(amr)
+            self.assertEqual(row["reason"], reason, amr)
+            self.assertEqual(row["methods"], [{"category": "knowledge", "method": "pattern"}] if reason == "amr_one_category" else [])
+        for name, *more in (("jti",), ("response_mode",), ("amr",), ("jti", "response_mode")):   # of two, the first in the order of TS12
+            self.assertEqual(self.sca([k, i], drop=(name, *more))["reason"], name + "_absent")
+        for name in ("jti", "response_mode"):
+            for bad in ("", None, 1, ["a"], {}):
+                self.assertEqual(self.sca([k, i], **{name: bad})["reason"], name + "_malformed")
+        self.assertEqual(self.sca([k, i], transaction_data_hashes=hashes(["b3RoZXI"]))["reason"], "transaction_data_not_verified")
+
+    def test_sca_is_asked_by_the_type_of_the_request(self):
+        def td(**k):
+            return b64u(json.dumps(dict(self.PAY, **k)).encode())
+        k, i = {"knowledge": "pattern"}, {"inherence": "face_device"}
+        for kind in ("payment:1", "login_risk_transaction:1", "account_access:1", "emandate:1", "later:9"):
+            self.assertIsNone(self.sca([k, i], td=[td(type="urn:eudi:sca:" + kind)])["reason"])
+        self.assertIsNone(self.sca([k, i], td=[td(type="x"), td()])["reason"])   # one object of the request is enough
+        for sent, unread in (([td(type="x")], None), ([td(type=1)], None), ([td(type="urn:eudi:sca")], None), ([td(type="urn:eudi:other:1")], None),
+                             ([td(type="URN:EUDI:SCA:payment:1")], None), ([td(type=["urn:eudi:sca:payment:1"])], None), (["AAAA"], [0]), ([td(type="x"), "AAAA"], [1])):
+            r = ap2.verify_evidence(self.presentation({"transaction_data_hashes": hashes(sent)}), context={"transaction_data": {"vp": sent}})
+            self.assertEqual([c["check"] for c in r["context"]["checks"]], ["transaction_data"])
+            self.assertEqual(self.row(r, "transaction_data").get("objects_unread"), unread)
+
+    def test_sca_jti_of_two_presentations(self):
+        isk, ijwk = _make_signer()
+        hsk, hjwk = _make_signer()
+        td = [b64u(json.dumps(self.PAY).encode())]
+        sd = _sign_jwt(isk, {"alg": "ES256", "typ": "dc+sd-jwt"}, {"iss": "https://issuer.example", "cnf": {"jwk": hjwk}}) + "~"
+
+        def kb(jti, nonce):
+            return sd + _sign_jwt(hsk, {"alg": "ES256", "typ": "kb+jwt"}, {
+                "aud": "a", "nonce": nonce, "iat": AT, "jti": jti, "response_mode": "dc_api", "transaction_data_hashes": hashes(td),
+                "amr": [{"possession": "other"}, {"inherence": "other"}], "sd_hash": b64u(hashlib.sha256(sd.encode()).digest())})
+        one = kb("j-1", "1")
+        for second, reason in ((kb("j-1", "2"), "jti_repeated"), (kb("j-2", "2"), None), (one, None)):
+            out = self.build([{"name": "a", "sd_jwt": one}, {"name": "b", "sd_jwt": second}], {"a": _pub(ijwk), "b": _pub(ijwk)})
+            r = ap2.verify_evidence(out, context={"transaction_data": {"a": td, "b": td}})
+            self.assertEqual((self.row(r, "sca", "a")["reason"], self.row(r, "sca", "b")["reason"], r["valid"]), (None, reason, reason is None))
+
     def test_transaction_data_after_a_disclosure(self):
         """The KB-JWT is the last segment of an SD-JWT that also carries disclosures (NEMESIS 2026-12-19: a mutant reading
         the segment before it lived, every presentation of this file having none)."""
@@ -441,10 +521,10 @@ class OneTransaction(Base):
         self.assertEqual(ap2.receipt_contents("payment", {"status": "Error", "iss": "m", "iat": True, "reference": "r", "psp_confirmation_id": "p"}),
                          ["missing:payment_id", "missing:error", "missing:error_description", "wrong_type:iat", "not_with_status_Error:psp_confirmation_id"])
 
-    def transaction(self, tid=None, merchant_alg="ES256", checkout=True, hide=None, checkout_jwt=None):
+    def transaction(self, tid=None, merchant_alg="ES256", checkout=True, hide=None, checkout_jwt=None, closed_checkout=None):
         """One pack: a checkout chain and a payment chain; -> (pack, merchant key, closed checkout name, checkout_jwt).
         `hide`: a member of the closed payment mandate made selectively disclosable and not disclosed; `checkout_jwt`:
-        the value the closed checkout mandate carries instead of the merchant's JWT."""
+        the value the closed checkout mandate carries instead of the merchant's JWT; `closed_checkout`: its whole content."""
         m = Mandates(7)
         usk, ujwk = _make_signer()
         ask, ajwk = _make_signer()
@@ -462,7 +542,7 @@ class OneTransaction(Base):
             keys[name] = _pub(ujwk)
         if checkout:
             chain("c", {"vct": "mandate.checkout.open.1", "constraints": [{"type": "checkout.allowed_merchants", "allowed": [merchant]}]},
-                  {"vct": "mandate.checkout.1", "checkout_jwt": cj if checkout_jwt is None else checkout_jwt,
+                  closed_checkout or {"vct": "mandate.checkout.1", "checkout_jwt": cj if checkout_jwt is None else checkout_jwt,
                    "checkout_hash": ap2._sha256_b64url(cj.encode())})
         chain("p", {"vct": "mandate.payment.open.1", "constraints": [{"type": "payment.allowed_payees", "allowed": [merchant]}]},
               {"vct": "mandate.payment.1", "transaction_id": ap2._sha256_b64url(cj.encode()) if tid is None else tid, "payee": merchant,
@@ -502,6 +582,77 @@ class OneTransaction(Base):
             out, _, _, _ = self.transaction(checkout_jwt=value)
             r = ap2.evaluate_payments(out, one_transaction=True)
             self.assertEqual(self.check(r, "transaction_id"), ("not_evaluated", "checkout_not_in_pack"), value)
+
+    def test_a_closed_checkout_that_withholds_its_jwt(self):
+        """1.17.0, SPEC §15.3: the checkout_jwt under a digest with no disclosure may be the one the payment names"""
+        for hide, want in (("checkout_jwt", "checkout_may_be_undisclosed:c.1"), ("checkout_hash", "checkout_in_pack:c.1")):
+            out, _, _, _ = self.transaction(hide=hide)
+            r = ap2.evaluate_payments(out, one_transaction=True)
+            self.assertEqual(self.check(r, "transaction_id"), ("verified" if hide == "checkout_hash" else "not_evaluated", want))
+            self.assertFalse(r["met"])
+        out, _, _, _ = self.transaction(hide="checkout_hash", checkout_jwt=5)   # shown, and no string: nothing withheld could be it
+        self.assertEqual(self.check(ap2.evaluate_payments(out, one_transaction=True), "transaction_id"), ("not_evaluated", "checkout_not_in_pack"))
+        digest = {"_sd": ["A" * 43]}   # absent and not withheld: a digest elsewhere is not one of the mandate's own members
+        for content, why in (({}, "checkout_not_in_pack"), ({"invented": digest}, "checkout_not_in_pack"), (digest, "checkout_may_be_undisclosed:c.1")):
+            out, _, _, _ = self.transaction(closed_checkout=dict(content, vct="mandate.checkout.1"))
+            self.assertEqual(self.check(ap2.evaluate_payments(out, one_transaction=True), "transaction_id"), ("not_evaluated", why), content)
+        with open(out, encoding="utf-8") as h:
+            art = {a["name"]: a for a in json.load(h)["artifacts"]}
+        names = ("z", "a", "m")   # every one of them, in the order of the pack
+        out = self.build([{"name": n, "sd_jwt": art[s + ".0"]["sd_jwt_compact"][:-1] + "~~" + art[s + ".1"]["sd_jwt_compact"]} for n, s in [*((n, "c") for n in names), ("p", "p")]],
+                         {**{n: art["c.0"]["key"]["jwk"] for n in names}, "p": art["p.0"]["key"]["jwk"]})
+        self.assertEqual(self.check(ap2.evaluate_payments(out, one_transaction=True), "transaction_id"), ("not_evaluated", "checkout_may_be_undisclosed:z.1,a.1,m.1"))
+
+    def test_a_missing_receipt_is_named(self):
+        """1.17.0, SPEC §15.3 (asked by lifst-coder, AP2 #338): each of the two receipts absent, right (by either definition of
+        its reference) or with a fault, in every pair; `met` is false for a fault and not for an absence. Invented data."""
+        rsk, rjwk = _make_signer()
+        base, _, _, _ = self.transaction()
+        with open(base, encoding="utf-8") as h:
+            art = {a["name"]: a for a in json.load(h)["artifacts"]}
+        kinds = {"c": ("checkout", {"order_id": "o"}), "p": ("payment", {"payment_id": "i", "psp_confirmation_id": "s", "network_confirmation_id": "n"})}
+        chains = {n: (art[n + ".0"]["sd_jwt_compact"][:-1] + "~~" + art[n + ".1"]["sd_jwt_compact"], art[n + ".0"]["key"]["jwk"]) for n in kinds}
+
+        def ask(refs, arts):
+            keys = {n: jwk for n, (_, jwk) in arts.items()}
+            toks = [{"name": n, "sd_jwt": t} for n, (t, _) in arts.items()]
+            for n, (ref, drop) in refs.items():
+                claims = dict({"status": "Success", "iss": "invented", "iat": AT, "reference": ref}, **kinds[n][1])
+                toks.append({"name": "r_" + n, "sd_jwt": _sign_jwt(rsk, {"alg": "ES256"}, {k: v for k, v in claims.items() if k != drop}) + "~"})
+                keys["r_" + n] = _pub(rjwk)
+            out = self.build(toks, keys)
+            plain = ap2.evaluate_payments(out)
+            self.assertTrue(plain["met"]); self.assertNotIn("receipts_missing", plain)   # control: only with the declaration
+            return ap2.evaluate_payments(out, one_transaction=True)
+        ref = {n: {"sd_hash": ap2._sha256_b64url(art[n + ".1"]["sd_jwt_compact"].encode()), "issuer_jwt": ap2.issuer_jwt_hash(art[n + ".1"]["sd_jwt_compact"])} for n in kinds}
+        states = ("absent", "sd_hash", "issuer_jwt", "fault")
+        for c in states:
+            for p in states:
+                said = (("c", c), ("p", p))
+                got = ask({n: (ref[n].get(s, ref[n]["sd_hash"]), "iss" if s == "fault" else None) for n, s in said if s != "absent"}, chains)
+                self.assertEqual(got["receipts_missing"], [{"mandate": n + ".1", "kind": kinds[n][0]} for n, s in said if s == "absent"], said)
+                self.assertEqual((got["met"], len(got["receipts"])), ("fault" not in (c, p), 2 - (c, p).count("absent")), said)
+        twice = dict(chains, p2=chains["p"])   # one mandate presented twice: missing once, and its receipt is one
+        self.assertEqual([x["mandate"] for x in ask({}, twice)["receipts_missing"]], ["c.1", "p.1"])
+        self.assertEqual([x["mandate"] for x in ask({"p": (ref["p"]["sd_hash"], None)}, twice)["receipts_missing"]], ["c.1"])
+        stray = ask({"p": ("x" * 43, None)}, chains)   # a receipt of another mandate is not the receipt of this one
+        self.assertEqual((stray["met"], [x["mandate"] for x in stray["receipts_missing"]]), (False, ["c.1", "p.1"]))
+
+    def test_the_receipt_of_either_presentation(self):
+        """1.17.0, SPEC §15.3: the closed mandate with and without one disclosure is one mandate with two sd_hash"""
+        out, _, _, _ = self.transaction(hide="payment_instrument")
+        with open(out, encoding="utf-8") as h:
+            art = {a["name"]: a for a in json.load(h)["artifacts"]}
+        opened, less, jwk = art["p.0"]["sd_jwt_compact"], art["p.1"]["sd_jwt_compact"], art["p.0"]["key"]["jwk"]
+        more = less + _disclosure("h", "payment_instrument", {"id": "pi-1", "type": "card"}) + "~"
+        rsk, rjwk = _make_signer()
+        for name, named in (("less", less), ("more", more)):
+            rec = {"status": "Success", "iss": "invented", "iat": AT, "reference": ap2._sha256_b64url(named.encode()), "payment_id": "i",
+                   "psp_confirmation_id": "s", "network_confirmation_id": "n"}
+            two = self.build([{"name": n, "sd_jwt": opened[:-1] + "~~" + t} for n, t in (("less", less), ("more", more))]
+                             + [{"name": "r", "sd_jwt": _sign_jwt(rsk, {"alg": "ES256"}, rec) + "~"}], {"less": jwk, "more": jwk, "r": _pub(rjwk)})
+            r = ap2.evaluate_payments(two, one_transaction=True)
+            self.assertEqual((r["receipts"][0]["mandate"], r["receipts_missing"]), (name + ".1", []))
 
     def test_merchant_signature(self):
         out, mkey, closed, _ = self.transaction()
@@ -611,7 +762,7 @@ class CommandLine(Base):
             json.dump(mkey, h)
         rc, so, _ = self.run_cli("payments", out, "--one-transaction", "--merchant-key", closed + "=" + k)
         r = json.loads(so)
-        self.assertEqual((rc, r["met"], r["one_transaction"], r["receipts"]), (0, True, True, []))
+        self.assertEqual((rc, r["met"], r["one_transaction"], r["receipts"], [x["mandate"] for x in r["receipts_missing"]]), (0, True, True, [], ["c.1", "p.1"]))
         got = {x["check"]: x["reason"] for e in r["evaluations"] for x in e["results"] if x["check"] in ("checkout_jwt", "transaction_id")}
         self.assertEqual(got, {"checkout_jwt": "merchant_signature_verified", "transaction_id": "checkout_in_pack:c.1"})
         rc, so, _ = self.run_cli("payments", out)
