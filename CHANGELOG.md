@@ -9,6 +9,22 @@
   (`PKIStatusInfo`). Both are under no signature; the signature of the TSA was checked before and is now. **A pack whose token
   was altered there goes from `true` to `false`**, and fails under `--require-anchor --tsa-cert`.
 
+- **Security: a private key given on the command line by mistake is not repeated (SPEC §2).** A key typed, or expanded by the
+  shell from its file, came out whole on stderr, and so could stay in a log, in the place of the command, of the evidence file
+  of `verify`, `restriction` and `payments`, of an artifact of `build`, and of the value of `--tsa-cert`, `--trust-anchor`,
+  `--min-anchors`, `--require-binding` and `--at`. Now an argument with the form of a
+  private key (a PEM, 43 or more hexadecimal or base64 digits, a list of 31 or more bytes), where the command takes none as
+  public, ends it with exit 2 before a file is read or written, and is not repeated. If it happened with a real key, treat that
+  key as disclosed and replace it. The JavaScript verifier did not repeat it. **What a caller must know:** `build` refuses a
+  new pack named like a key (64 hexadecimal digits); write `./` before it. Such an argument is exit 2 also where it was 1: the file
+  of `stamp`, a name of `--mandate-type` or of `--status-fetch`. **A path of yours can have that form**: 43 or more letters,
+  digits, `/`, `_` or `-` in a row, of both cases, with no extension right after them, in a folder that is not there (a
+  temporary folder of macOS already removed, a disk not mounted). Then `build` is exit 2, where it was 74, and the error does
+  not name the path: make the folder, or write `./` before a relative path and `/./` before an absolute one. A path whose folder
+  is there is not touched, nor is one that ends with `.json` right after those characters.
+  A key given as `--subject`, `--expect-nonce` or another public value is taken as that value. Rule and limits: `ap2_nucleo/`, now omega-nucleo-comune 0.11.2 (commit
+  4362d25), with one more file, `ap2_nucleo/arguments.py`.
+
 No state, no `met` and no exit code of `payments` changes. The next three points were asked by lifst-coder in
 google-agentic-commerce/AP2 #338.
 
@@ -23,6 +39,9 @@ google-agentic-commerce/AP2 #338.
 - **A budget judged on the pack alone says so (SPEC §14.7).** Without `--prior`, `prior_not_stated` names each open payment
   mandate with a budget or a recurrence. Both verifiers. The entries of `budgets` do not change.
 - Conformance set: 96 vectors (+ 1, `make_vectors_1170.py`). Every earlier vector is unchanged.
+- The licence of the package is stated as PEP 639 asks (`License-Expression: Apache-2.0`), with the LICENSE and NOTICE of
+  `ap2_nucleo/` among its licence files: setuptools says that from 2027-02-18 it may not build the form used up to 1.16.0. Who
+  builds the package from its source needs setuptools 77.0.1 or later; the wheel holds the same modules.
 - SPEC §3.2 cites ETSI TS 119 312 V2.2.1 (December 2026), which takes the place of V2.1.1: the keys admitted today, and their
   dates, are the same. The copy of the common core still cites V2.1.1.
 - **How the user of an EU wallet was authenticated (SPEC §15.5).** With `--transaction-data`, when an object of the request

@@ -23,15 +23,15 @@ import zipfile
 sys.dont_write_bytecode = True
 ROOT = os.path.dirname(os.path.abspath(__file__))
 WANT = ["ap2_pqcrypto/vectors/acvp_mldsa65_sigver_pure.jsonl", "ap2_pqcrypto/vectors/NIST-ACVP-NOTICE.txt",
-        "ap2_nucleo/openssl.py", "ap2_nucleo/rfc3161.py", "ap2_nucleo/programs.py", "ap2_nucleo/LICENSE", "ap2_nucleo/NOTICE",
+        "ap2_nucleo/openssl.py", "ap2_nucleo/arguments.py", "ap2_nucleo/rfc3161.py", "ap2_nucleo/programs.py", "ap2_nucleo/LICENSE", "ap2_nucleo/NOTICE",
         "ap2_nucleo/NUCLEO_MANIFEST.json", "ap2_nucleo/ed25519_order.py"]   # 1.13.0: the copy of the common core with its licence and manifest
 
 
 def _can_build():
     try:
         import build  # noqa: F401
-        import setuptools  # noqa: F401
-        return True
+        import setuptools
+        return int(setuptools.__version__.split(".")[0]) >= 77   # 1.17.0: pyproject.toml's floor (PEP 639)
     except ImportError:
         return False
 
@@ -84,7 +84,7 @@ class SkipCondition(unittest.TestCase):
             self.assertIn("OK (skipped=2)", r.stderr)
 
 
-@unittest.skipUnless(_can_build() and _in_work_tree(), "needs the build and setuptools modules, and a git work tree that tracks them")
+@unittest.skipUnless(_can_build() and _in_work_tree(), "needs the build and setuptools (77.0.1 or later) modules, and a git work tree that tracks them")
 class WheelContents(unittest.TestCase):
     def test_vectors_in_the_wheel_and_the_installed_test_passes(self):
         with tempfile.TemporaryDirectory() as td:

@@ -285,6 +285,43 @@ class Rule10(unittest.TestCase):
                     self.assertEqual((r["verified"], r["tsa_verified"]), (True, False), r)
                     self.assertNotEqual(r["tsa_note"], self.MALFORMED)
 
+    def test_a_token_not_read_whole_for_another_reason_is_a_check_not_run(self):
+        """`openssl cms` is exit 2 also when it cannot open its file, and the folder may be full: no refusal of the token"""
+        with open(self.p("roots.pem"), "wb") as f:
+            f.write(A._ski_pem(self.der["root"]))
+        real_run, real_open = subprocess.run, open
+
+        def cannot_open(cmd, *a, **k):
+            if "-cmsout" in cmd:
+                seen.append(cmd)
+                cmd = [*cmd[:-1], self.p("no such file")]
+            return real_run(cmd, *a, **k)
+
+        def no_answer(cmd, *a, **k):
+            if "-cmsout" in cmd:
+                seen.append(cmd)
+                raise subprocess.TimeoutExpired(cmd, 1)
+            return real_run(cmd, *a, **k)
+
+        def full(path, mode="r", *a, **k):
+            if "whole" in os.path.basename(str(path)) and "w" in mode:
+                seen.append(path)
+                raise OSError(28, "No space left on device")
+            return real_open(path, mode, *a, **k)
+        for what, patch, why in (("not opened", mock.patch.object(subprocess, "run", cannot_open), "cannot run openssl here"),
+                                 ("no answer", mock.patch.object(subprocess, "run", no_answer), "cannot run openssl here: no answer within"),
+                                 ("full", mock.patch("builtins.open", full), "cannot write a temporary file for openssl")):
+            for key_id in (False, True):
+                seen = []
+                reply = self.token(key_id=key_id)
+                with self.subTest(what, key_id=key_id):
+                    with patch:
+                        r = self.verify(reply)
+                    self.assertEqual(len(seen), 1)
+                    self.assertEqual((r["tsa_verified"], "_not_run" in r), (None, True), r)
+                    self.assertTrue(r["tsa_note"].startswith("check not run here: " + why), r)
+                    self.assertIs(self.verify(reply)["tsa_verified"], True)
+
     def test_a_core_without_an_answer_is_a_check_not_run(self):
         """for a token refused so far the core is asked: no answer from it is not a refusal"""
         with open(self.p("roots.pem"), "wb") as f:

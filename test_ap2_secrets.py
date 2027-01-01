@@ -451,10 +451,10 @@ class Inputs112(Base):
         tok, k, sk = self.file("t.sdjwt", root), self.file("k.json", json.dumps(pub)), self.file("s.json", json.dumps(dict(spub, d=self.d64)))
         st = self.file("st.jwt", sm.token())
         for args, rc in ((["--status-key", "o=" + sk, "--status-token", "o=" + st], 1), (["--status-key", "o=" + json.dumps(dict(spub, d=self.d64)), "--status-token", "o=" + st], 2),
-                         (["--status-key", self.d64, "--status-token", "o=" + st], 2), (["--status-token", "o=" + self.d64], 2), (["--mandate-type", self.d64 + "=x"], 1),
-                         (["--mandate-type", self.d64 + "=x", "--mandate-type", self.d64 + "=x"], 2), (["--status-fetch", self.d64], 1),
+                         (["--status-key", self.d64, "--status-token", "o=" + st], 2), (["--status-token", "o=" + self.d64], 2), (["--mandate-type", self.d64 + "=x"], 2),
+                         (["--mandate-type", self.d64 + "=x", "--mandate-type", self.d64 + "=x"], 2), (["--status-fetch", self.d64], 2),
                          (["--status-key", self.d64 + "=" + sk, "--status-key", self.d64 + "=" + sk], 2), (["--status-fetch", self.d64, "--status-fetch", self.d64], 2),
-                         (["--mandate-type", "o=" + self.d64], 1)):
+                         (["--mandate-type", "o=" + self.d64], 2)):   # 1.17.0: 2, an argument with the form of a private key; it was 1 for three of these
             p = self.cli("build", self.pack, "o=" + tok, "--key", "o=" + k, *args)
             self.assertEqual(p.returncode, rc, (args[0], p.stderr)); self.none(args[0], p.stdout, p.stderr); self.assertEqual(os.listdir(self.out), [])
         for opt, v in (("--mandate-type", self.d64 + "=x"), ("--status-fetch", self.d64), ("--status-key", self.d64 + "=" + sk), ("--status-token", self.d64 + "=" + st)):

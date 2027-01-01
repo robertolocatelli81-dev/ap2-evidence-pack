@@ -9,7 +9,8 @@
 > wallet was authenticated. No state and no `met` of §14 changes; one vector is added. With `--transaction-data`, a request
 > of type `urn:eudi:sca:` asks for more than 1.16.0 did: a pack 1.16.0 called `valid` can be refused. §3.2, a
 > token that openssl does not read whole, as received, is `tsa_verified: false`: up to 1.16.0 a malformed certificate that the
-> check did not need, or a malformed status beside the token, was not seen.
+> check did not need, or a malformed status beside the token, was not seen. §2, an argument with the form of a private key is
+> a usage error and is not repeated.
 
 > Revision 1.16.0 (2026-12-31): §3.2, a token whose `genTime` is absent or out of form is `tsa_verified: false`, and so is
 > the token of a response whose status is not granted; a token whose signature and path pass must also hold rule 10 of
@@ -284,6 +285,13 @@ RFC 9864, which does not touch §6), RFC 3986 (Internet Standard; updated by RFC
   such a URL was sealed: in `rfc3161_timestamp.note` when the URL had no port, whole in `tsa_url` when a proxy answered
   (measured on 1.8.0, 1.10.0 and 1.11.1 from PyPI).
 - A usage error of `--key`, `--jwks-url`, `--tsa` and `--trusted-producer-key` does not repeat the value given.
+- 1.17.0: an argument of any command with the form of a private key is a usage error (exit 2) before a file is read or written,
+  and is not repeated: the rule "A private key on the command line" of omega-nucleo-comune 0.11.2 (`private_keys`, run from
+  `ap2_nucleo/`), which lists the forms and what is not recognised. The values taken as public, which may have that form, are
+  those of `--trusted-producer-key`, `--expect-nonce`, `--expect-aud`, `--jwks-url`, `--tsa` and `--subject`: a secret given
+  there is not recognised, unless it is a PEM. Up to 1.16.0 a key came out whole on stderr in the place of the command, of the
+  evidence file of `verify`, `restriction` and `payments`, of an artifact of `build`, and of the value of `--tsa-cert`,
+  `--trust-anchor`, `--min-anchors`, `--require-binding` and `--at`.
 
 1.7.3 — the key the caller names is the policy (NORMATIVE for a producer; the reference `build`). draft-ietf-oauth-sd-jwt-vc-27
 (16 November 2026, the current revision on the IETF datatracker, read on 2026-11-17; the sentences quoted here are the
@@ -852,7 +860,7 @@ absent such a token is `false` too, and a token inside the list is `null` there 
 signature identifier written there is no digest: openssl reads sha1WithRSAEncryption (1.2.840.113549.1.1.5) as SHA-1
 and md5WithRSAEncryption as MD5. Up to 1.12.0 a token signed over SHA-1 or MD5 under a SHA-256 chain, in either form,
 and one whose digestAlgorithm is sha1WithRSAEncryption or md5WithRSAEncryption, was `tsa_verified: true` (measured
-with OpenSSL 3.0.22 on 2026-12-17). The rule is omega-nucleo-comune's rule 5 (`weak_token_signature`; 0.7.0, 0.9.0 from 1.14.0, below, 0.10.0 from 1.15.0 and 0.11.1 from 1.16.0), and the reference runs that code: `ap2_nucleo/` is
+with OpenSSL 3.0.22 on 2026-12-17). The rule is omega-nucleo-comune's rule 5 (`weak_token_signature`; 0.7.0, 0.9.0 from 1.14.0, below, 0.10.0 from 1.15.0, 0.11.1 from 1.16.0 and 0.11.2 from 1.17.0), and the reference runs that code: `ap2_nucleo/` is
 an unmodified copy of it.
 A system policy that allows SHA-1 (Red Hat's `update-crypto-policies`) prevails for SHA-1, not for MD5. When a
 chain is refused and the file holds more than one certificate, the same check is made again with one path
@@ -913,7 +921,7 @@ that states 2020 without the seconds, under a certificate valid only since the d
 Revocation is not checked (declared).
 
 **What a good signature and a good path do not say (1.16.0, 2026-12-30).** For both forms of `sid`, a token whose signature
-and path passed MUST also hold rule 10 of omega-nucleo-comune 0.11.1 (`token_problem`, run from `ap2_nucleo/`, whose
+and path passed MUST also hold rule 10 of omega-nucleo-comune 0.11.2 (`token_problem`, run from `ap2_nucleo/`, whose
 README has the sources): genTime in its form; policy, serialNumber, ordering and nonce in DER; no critical extension of the TSTInfo (a choice of
 that core, no RFC asks it of a token); and, when a signingCertificate(V2) names more than the signer, a valid path for which
 every issuer that is not an anchor is named (RFC 5035 §3) and every certificate named is on that path (not in the RFC: a
@@ -924,12 +932,13 @@ openssl's `TRUSTED CERTIFICATE` form, whose trust settings the core does not rea
 stands there. A response whose status is not granted or grantedWithMods holds no token (RFC 3161 §2.4.2): the token
 beside it is `tsa_verified: false`.
 
-**The token is read whole (1.17.0, 2026-12-31).** The steps above give openssl the token with only the certificates whose key
+**The token is read whole (1.17.0, 2027-01-01).** The steps above give openssl the token with only the certificates whose key
 is admitted (below), and the field `certificates` of SignedData is under no signature (RFC 5652 §5.1). Up to 1.16.0 a member
 of that field that was left out was therefore read by nobody, and a token with a malformed one was `tsa_verified: true`. Now a
 token taken by the steps above MUST also be read whole, as received, by `openssl cms -cmsout -inform DER`; one that is not is
 `tsa_verified: false`, and the note says that a certificate it carries is malformed, not needed by the check and not covered
-by the TSA's signature. A certificate that is well formed and not needed is no refusal, whatever its key, and neither is an
+by the TSA's signature. The reference runs `token_read_whole` of that core; an openssl that ends without saying that it did not
+read the token is a check not run (§6.10). A certificate that is well formed and not needed is no refusal, whatever its key, and neither is an
 attribute certificate (RFC 5652 §10.2.2), whose inside is not read. The status of the response is under no signature either:
 one with a member that RFC 3161 §2.4.2 does not give it, or of another type, is `tsa_verified: false` with that reason. This is about the form of what is archived, not about who
 signed: the signature, the imprint and the path are checked as before.
@@ -937,7 +946,7 @@ signed: the signature, the imprint and the path are checked as before.
 **The keys of the path (1.14.0, 2026-12-22).** Every certificate of the TSA path, in both forms of `sid` — the TSA's
 own, each intermediate and the root of `--tsa-cert` it ends at — MUST hold a key admitted on the day of the check (the
 UTC day of the verifier's clock: the token proves when the evidence existed, not that its own keys were reliable later,
-and this format carries no time-stamp over the token). The rule is rule 6 of omega-nucleo-comune 0.11.1 (0.9.0 in 1.14.0)
+and this format carries no time-stamp over the token). The rule is rule 6 of omega-nucleo-comune 0.11.2 (0.9.0 in 1.14.0)
 (`path_key_problem`, run from `ap2_nucleo/`), after ECCG Agreed Cryptographic Mechanisms v3.0, ETSI TS 119 312 V2.2.1
 (2026-12, read on 2026-12-31: clause 8.4, Table 6; the core cites V2.1.1; the keys admitted
 today and the date 2028-12-31 below are the same in both) and EU DSS 6.5.2 as that core cites them: admitted on every day RSA (rsaEncryption or RSASSA-PSS) of 3000 bits or more,

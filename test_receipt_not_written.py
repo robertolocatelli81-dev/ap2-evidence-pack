@@ -858,7 +858,7 @@ class TestPackWrittenWholeOrNotAtAll(unittest.TestCase):
         """stderr's own error handler (backslashreplace) decides how a character it cannot encode is written: a pack path
         with a non-ASCII character under PYTHONIOENCODING=ascii still gives the whole line, escaped as the text layer
         escapes it, and 74 — never a line lost to a strict encoder."""
-        out = os.path.join(self.d, "no_such_d\u00fcr", "ev.json")
+        out = os.path.join("no_such_d\u00fcr", "ev.json")   # 1.17.0: relative, since a long path not there may have the form of a key (macOS)
         p = subprocess.run(_PY + ["build", out, "checkout=checkout.sdjwt", "payment=payment.sdjwt"], cwd=self.d,
                            stdin=subprocess.DEVNULL, capture_output=True, env=dict(os.environ, PYTHONIOENCODING="ascii"), timeout=300)
         self.assertEqual((p.returncode, p.stdout), (74, b""), p.stderr)

@@ -99,7 +99,7 @@ class TestWheelContents(unittest.TestCase):
 
     def test_wheel_has_ap2_pqcrypto_and_no_pqcrypto(self):
         try:
-            import build  # noqa: F401  (python -m build, as the release procedure does; isolated: needs setuptools>=68 reachable)
+            import build  # noqa: F401  (python -m build, as the release procedure does; isolated: needs setuptools>=77.0.1 reachable)
             if getattr(build, "__file__", None) is None:   # 1.7.2: a stray build/ folder (left by `python -m build`) imports as a
                 raise ImportError("build/ is a folder, not the package")   # namespace package and is not the tool
         except ImportError:
